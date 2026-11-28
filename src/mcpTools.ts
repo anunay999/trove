@@ -28,6 +28,7 @@ import { forget, ingest, readAny, remember } from "./agentOps.js";
 import type { GraphStore } from "./graphCore.js";
 import { toolDescription, TROVE_AGENT_DOCTRINE, visibleTiers } from "./toolDefinitions.js";
 import { getSkill } from "./skills.js";
+import type { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
 
 /**
@@ -43,6 +44,8 @@ import { buildObsidianVaultExport } from "./obsidianExport.js";
 export type TroveMcpServerOptions = {
   era?: "legacy" | "modern";
   tasks?: boolean;
+  /** Skills extension catalog (SEP-2640), loaded once by the entry point. */
+  skills?: SkillsExtension | null;
 };
 
 export function createTroveMcpServer(
@@ -83,6 +86,7 @@ export function createTroveMcpServer(
 
   registerTroveResources(server, store, authContext, operationContext);
   registerTrovePrompts(server);
+  options.skills?.attach(server);
 
   // ---- core: the everyday agent vocabulary --------------------------------
   // Descriptions come from toolDefinitions (shared with GET /v1/tools).

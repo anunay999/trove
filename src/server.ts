@@ -11,7 +11,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import { Hono, type Context as HonoContext } from "hono";
 import { cors } from "hono/cors";
-import { getSkill, llmsTxt, skillsIndexMarkdown } from "./skills.js";
+import { getSkill, llmsTxt, loadMcpSkillCatalog, skillsIndexMarkdown } from "./skills.js";
 import { z } from "zod";
 import {
   annotateInputSchema,
@@ -141,10 +141,13 @@ const taskStore = process.env.DATABASE_URL
 /** Identity the server stamps in every result's _meta (2026-07-28 SHOULD). */
 const TROVE_MCP_SERVER_INFO = { name: "trove", version: "0.2.0" };
 
+const mcpSkills = await loadMcpSkillCatalog();
+
 const mcpHandler = createMcpHandler(
   (ctx) => createTroveMcpServer(store, mcpAuthContextFrom(ctx.authInfo), {
     era: ctx.era,
     tasks: taskStore !== null,
+    skills: mcpSkills,
   }),
   { onerror: (error) => console.error("[mcp]", error) },
 );

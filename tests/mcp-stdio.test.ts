@@ -2,6 +2,8 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
+import { readFileSync } from "node:fs";
 
 describe("mcp stdio server", () => {
   let client: Client;
@@ -87,5 +89,19 @@ describe("mcp stdio server", () => {
       const result = await client.request({ method: "tools/call", params: { name, arguments: args } });
       assert.ok(result.content.length > 0, `tool ${name} returned no content`);
     }
+  });
+
+  it("serves every skills/*/SKILL.md through the MCP Skills extension", async () => {
+    const skills = new SkillsClient(client);
+    const { skills: entries } = await skills.list();
+    const names = entries.map((entry) => entry.frontmatter.name).sort();
+    for (const expected of ["trove", "trove-curate", "trove-ingest", "trove-lint", "trove-recall", "trove-remember"]) {
+      assert.ok(names.includes(expected), `${expected} missing from skills/list (got ${names.join(", ")})`);
+    }
+    const curate = entries.find((entry) => entry.frontmatter.name === "trove-curate");
+    assert.ok(curate, "trove-curate entry");
+    // read() verifies size, digest and frontmatter against the listed entry.
+    const file = await skills.read(curate);
+    assert.equal("text" in file ? file.text : undefined, readFileSync("skills/trove-curate/SKILL.md", "utf8"));
   });
 });
