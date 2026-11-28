@@ -59,10 +59,11 @@ describe("choosing the space for a write", () => {
   it("refuses an explicit team write with no team", () => {
     assert.throws(() => contextForSpace("team", base, "fact"), (error: unknown) => error instanceof TeamSpaceError && error.code === "no_team");
   });
-  it("refuses a credential on the way into the team, but not into the private space", () => {
+  it("refuses a credential in every space, the private one included", () => {
     const secret = "password = Zx81QWERtyuiop12AsdfGhjk";
     assert.throws(() => contextForSpace("team", inTeam, secret), (error: unknown) => error instanceof TeamSpaceError && error.code === "credential_in_team_write");
-    assert.equal(contextForSpace("mine", inTeam, secret)?.ownerId, "private-1");
+    assert.throws(() => contextForSpace("mine", inTeam, secret), (error: unknown) => error instanceof TeamSpaceError && error.code === "secret_in_write");
+    assert.throws(() => contextForSpace(undefined, base, secret), (error: unknown) => error instanceof TeamSpaceError && error.code === "secret_in_write");
   });
 });
 
