@@ -632,7 +632,7 @@ function jsonToolResult(value: unknown) {
     content: [
       {
         type: "text" as const,
-        text: JSON.stringify(value, null, 2),
+        text: JSON.stringify(value),
       },
     ],
   };
@@ -644,7 +644,7 @@ function jsonResource(uri: URL, value: unknown) {
       {
         uri: uri.toString(),
         mimeType: "application/json",
-        text: JSON.stringify(value, null, 2),
+        text: JSON.stringify(value),
       },
     ],
   };

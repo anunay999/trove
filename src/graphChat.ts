@@ -108,7 +108,7 @@ type Unstamped<T> = T extends unknown ? Omit<T, "elapsedMs"> : never;
 /** Ranked candidates put on the wire. The tail is scored but never packed. */
 const RANK_WIRE_LIMIT = 50;
 
-function nodeRef(node: GraphNode): ChatNodeRef {
+function nodeRef(node: Pick<GraphNode, "id" | "slug" | "title" | "type">): ChatNodeRef {
   return { id: node.id, slug: node.slug, title: node.title, type: node.type };
 }
 
@@ -204,6 +204,9 @@ export async function* runGraphChat(
       try {
         emit({ type: "start", query: input.query });
 
+        // The pack's atoms are lean (bodies live in its context); the panel's
+        // summaries come from the ranked candidates the trace already carries.
+        const summaries = new Map<string, string | null>();
         const recall = await store.recall({
           query: input.query,
           tokenBudget: input.tokenBudget,
@@ -220,6 +223,7 @@ export async function* runGraphChat(
                 nodes: event.nodes.map((reached) => ({ ...nodeRef(reached.node), hops: reached.hops })),
               });
             } else {
+              for (const ranked of event.nodes) summaries.set(ranked.node.id, ranked.node.summary);
               emit({
                 type: "rank",
                 reranked: event.reranked,
@@ -243,7 +247,7 @@ export async function* runGraphChat(
             score: Number(atom.score.toFixed(4)),
             tokens: atom.tokens,
             provenance: atom.provenance,
-            summary: atom.node.summary,
+            summary: summaries.get(atom.node.id) ?? null,
           })),
           tokenBudget: recall.tokenBudget,
           spentTokens: recall.spentTokens,

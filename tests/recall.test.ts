@@ -72,8 +72,9 @@ describe("recall", () => {
   });
 
   it("respects a tight budget, truncates, and still packs the best hub", async () => {
-    const tight = await store.recall({ query: "recall smoke", tokenBudget: 160 });
-    assert.ok(tight.spentTokens <= 160, "tight recall must stay within budget");
+    // 220 tokens is the whole response, JSON included: room for the hub and little else.
+    const tight = await store.recall({ query: "recall smoke", tokenBudget: 220 });
+    assert.ok(tight.spentTokens <= 220, "tight recall must stay within budget");
     assert.ok(tight.truncated, "tight recall must report truncation");
     assert.ok(tight.atoms.some((atom) => atom.node.id === hubId), "tight recall must still pack the best-matching hub");
     assert.ok(

@@ -92,4 +92,50 @@ describe("mcp stdio server", () => {
       assert.ok(result.content.length > 0, `tool ${name} returned no content`);
     }
   });
+
+  it("keeps the recall tool result within tokenBudget as the client receives it", async () => {
+    // Enough body text that even a 32k pack has to choose: 70 notes x ~2.4k chars.
+    const marker = `wirebudget${Date.now()}`;
+    for (let index = 0; index < 70; index += 1) {
+      await client.request({
+        method: "tools/call",
+        params: {
+          name: "remember",
+          arguments: {
+            title: `Wire budget note ${index} ${marker}`,
+            type: "pattern",
+            summary: `How ${marker} workflow ${index} hits its limits, in one line.`,
+            content: `${marker} step ${index}: "check" the queue, then the dialer.\n`.repeat(40),
+          },
+        },
+      });
+    }
+    for (const tokenBudget of [2000, 8000, 32000]) {
+      const result = await client.request({
+        method: "tools/call",
+        params: { name: "recall", arguments: { query: `${marker} workflow limits`, tokenBudget } },
+      });
+      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+      // Tokens estimated as chars/4 on the exact text the client is handed.
+      const clientTokens = Math.ceil(text.length / 4);
+      assert.ok(clientTokens <= tokenBudget, `budget ${tokenBudget}: client received ${clientTokens} tokens`);
+      const pack = JSON.parse(text) as { spentTokens: number; atoms: Array<{ node: Record<string, unknown> }>; context: string };
+      assert.equal(pack.spentTokens, clientTokens, `budget ${tokenBudget}: spentTokens must report what was sent`);
+      assert.ok(pack.atoms.length > 0, `budget ${tokenBudget}: pack must not be empty`);
+      // Bodies travel once: in context, not again in atoms[].node.
+      for (const atom of pack.atoms) {
+        assert.equal(atom.node.content, undefined, "lean atoms carry no content");
+        assert.equal(atom.node.summary, undefined, "lean atoms carry no summary");
+      }
+      assert.ok(pack.context.includes(`${marker} step`), "bodies are in context");
+    }
+    const old = await client.request({
+      method: "tools/call",
+      params: { name: "recall", arguments: { query: `${marker} workflow limits`, tokenBudget: 8000, bodies: true } },
+    });
+    const oldText = old.content[0]?.type === "text" ? old.content[0].text : "";
+    assert.ok(Math.ceil(oldText.length / 4) <= 8000, "bodies: true still fits the budget");
+    const oldPack = JSON.parse(oldText) as { atoms: Array<{ node: { content?: string; summary?: string } }> };
+    assert.ok(oldPack.atoms.some((atom) => (atom.node.content ?? "").includes(marker)), "bodies: true restores atom bodies");
+  });
 });

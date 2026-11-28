@@ -361,8 +361,18 @@ export type GraphLintReport = {
   findings: GraphLintFinding[];
 };
 
+/**
+ * The note an atom points at. Lean by default — id, type, slug, title,
+ * revision and date — because the packed body is already in `context`; with
+ * `bodies: true` it is the whole node with `content` set to the packed slice.
+ */
+export type RecallNode = Pick<GraphNode, "id" | "type" | "slug" | "title" | "revisionId" | "updatedAt"> & Partial<GraphNode>;
+
+/** An evidence span the pack quoted. Lean by default (its text is in `context`); full with `bodies: true`. */
+export type RecallEvidence = Pick<TextUnit, "id" | "sourceId" | "ordinal" | "sectionPath"> & Partial<TextUnit>;
+
 export type RecallAtom = {
-  node: GraphNode;
+  node: RecallNode;
   /** Whether this atom is backed by a resolvable text-unit citation or is explicitly inference. */
   provenance: "citation" | "agent_inference";
   score: number;
@@ -398,10 +408,14 @@ export type RecallResult = {
   context: string;
   atoms: RecallAtom[];
   edges: GraphEdge[];
-  evidence: TextUnit[];
+  evidence: RecallEvidence[];
   citations: RecallCitation[];
   tokenBudget: number;
+  /** The whole serialized response (compact JSON), estimated as chars/4. Never above tokenBudget. */
   spentTokens: number;
+  /** The `context` text alone, estimated as chars/4. */
+  contextTokens: number;
+  /** True when a candidate, an evidence span, or part of a packed body did not fit. */
   truncated: boolean;
   temporalScope?: RecallTemporalScope;
 };

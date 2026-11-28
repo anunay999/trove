@@ -63,11 +63,11 @@ describe("recall diversity", () => {
   });
 
   it("drops the near-duplicate first when the budget only fits two atoms", async () => {
-    // 300 tokens is room for two of these three atoms and no more (the whole
-    // pack costs 227 in context and about 400 on the wire). The length
-    // assertion is part of the test: if the fixture ever grows, this fails
-    // loudly instead of passing for the wrong reason.
-    const tight = await performRecall(store, { ...recallInput, tokenBudget: 300 }, context, { reranker });
+    // 400 tokens of whole response is room for two of these three atoms and no
+    // more (two fit from 360 to 480). The length assertion is part of the
+    // test: if the fixture ever grows, this fails loudly instead of passing
+    // for the wrong reason.
+    const tight = await performRecall(store, { ...recallInput, tokenBudget: 400 }, context, { reranker });
     const packed = tight.atoms.map((atom) => atom.node.id);
     assert.equal(packed.length, 2, "the budget did not cut exactly one atom");
     assert.deepEqual(packed, [id("best"), id("different")], "the restatement survived the cut");
