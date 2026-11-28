@@ -417,6 +417,12 @@ export type RecallResult = {
   contextTokens: number;
   /** True when a candidate, an evidence span, or part of a packed body did not fit. */
   truncated: boolean;
+  /**
+   * True when no direct hit holds a quarter of the question's distinctive
+   * terms and nothing is semantically close: the graph probably does not hold
+   * an answer, and the atoms are leads, not answers. The context says so too.
+   */
+  weakMatch: boolean;
   temporalScope?: RecallTemporalScope;
 };
 

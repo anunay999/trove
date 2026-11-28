@@ -497,7 +497,7 @@ describe("graph chat model plumbing", () => {
         },
         provenance: "citation", score: 1, hops: 0, tokens: 10, contentTruncated: false,
       }],
-      edges: [], evidence: [], citations: [], tokenBudget: 4000, spentTokens: 10, contextTokens: 10, truncated: false,
+      edges: [], evidence: [], citations: [], tokenBudget: 4000, spentTokens: 10, contextTokens: 10, truncated: false, weakMatch: false,
     });
     assert.equal(messages.length, 2);
     assert.match(messages[0]!.content, /Answer ONLY from the context/);

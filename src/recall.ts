@@ -18,7 +18,7 @@ import type {
   RecallTrace,
   RecallTraceEvent,
 } from "./graphCore.js";
-import { contentTerms } from "./queryNormalize.js";
+import { contentTerms, normalizeMatchToken, tokenizeForMatch } from "./queryNormalize.js";
 import {
   mmrOrder,
   RERANK_MAX_CANDIDATES,
@@ -96,6 +96,80 @@ function rescoreForTemporalScope<T extends { node: GraphNode; score: number }>(
       return { ...candidate, score: candidate.score + TEMPORAL_SCOPE_WEIGHT * (affinity ?? TEMPORAL_NEUTRAL_AFFINITY) };
     })
     .sort((left, right) => right.score - left.score);
+}
+
+/**
+ * Weights of the hand blend, measured on bench/retrieval-eval (2026-11-28).
+ * Before: match rank 0.35, alignment 0.30, activation 0.20, degree 0.15, hop-0
+ * 0.15 — the two popularity priors together weighed as much as the best
+ * lexical rank, so a busy hub or a much-read note that shared the question's
+ * common words took rank 1 on every broad question (0/10 answered at rank 1).
+ * Relevance now carries the score; popularity breaks ties.
+ */
+const BLEND = {
+  // On an OR-fallback query the lexical rank orders by term frequency — the
+  // signal coverage replaces — so it only breaks ties now.
+  matchRank: 0.10,
+  coverage: 0.50,
+  alignment: 0.20,
+  activation: 0.05,
+  degree: 0.05,
+  directHit: 0.10,
+} as const;
+
+/**
+ * Weak-match floor on the best direct hit's term coverage. On
+ * bench/retrieval-eval (2026-11-28) answerable broad questions bottomed out
+ * at 0.50 and unanswerable ones topped out at 0.09; 0.25 sits clear of both.
+ */
+const WEAK_COVERAGE = 0.25;
+/**
+ * A semantic hit this close vetoes the weak flag: a note can answer in other
+ * words. Borrowed from reconcile's SKIP_DISTANCE, which was calibrated on
+ * note-to-note pairs; it is NOT calibrated for question-to-note distance.
+ */
+const STRONG_SEMANTIC_DISTANCE = 0.45;
+
+/** Body slice term coverage reads: enough for a runbook's opening, bounded on a giant page. */
+const COVERAGE_TEXT_CHARS = 4_000;
+
+/**
+ * How much of the question each candidate holds: the IDF-weighted share of the
+ * question's content terms found in its title, summary and opening body.
+ *
+ * Rank position alone could not tell a note that matched the question's rare
+ * words from one that matched its common ones. "Where are we hitting limits in
+ * our agent workflows…" OR-matched every note that said "agent" or "workflow",
+ * and those ranked by how often they said it. IDF is taken over the candidate
+ * pool — the population recall actually chooses from — so a word every
+ * candidate has ("agent") is worth little and a word two have ("limits") a lot.
+ * A question term no candidate holds keeps the highest weight: it is either
+ * filler or the concept the graph is missing, and the weak-match flag reads
+ * exactly that.
+ */
+export function termCoverage(query: string, nodes: GraphNode[]): Map<string, number> {
+  const terms = [...new Set(contentTerms(query).map(normalizeMatchToken))];
+  const coverage = new Map<string, number>();
+  if (terms.length === 0) {
+    for (const node of nodes) coverage.set(node.id, 0);
+    return coverage;
+  }
+  const vocabularies = nodes.map((node) => tokenizeForMatch(
+    `${node.title}\n${node.summary ?? ""}\n${(node.content ?? "").slice(0, COVERAGE_TEXT_CHARS)}`,
+  ));
+  const weights = terms.map((term) => {
+    const documentFrequency = vocabularies.filter((vocabulary) => vocabulary.has(term)).length;
+    // Lucene's BM25 idf: always positive, and a word half the pool holds is
+    // worth a fraction of one that two notes hold.
+    return Math.log(1 + (nodes.length - documentFrequency + 0.5) / (documentFrequency + 0.5));
+  });
+  const total = weights.reduce((left, right) => left + right, 0);
+  nodes.forEach((node, index) => {
+    const vocabulary = vocabularies[index]!;
+    const held = terms.reduce((sum, term, termIndex) => sum + (vocabulary.has(term) ? weights[termIndex]! : 0), 0);
+    coverage.set(node.id, total > 0 ? held / total : 0);
+  });
+  return coverage;
 }
 
 /** Cosine distance (0..2; lower = closer) → alignment in [0,1] (higher = closer). */
@@ -369,19 +443,26 @@ async function performRecallInner(
     (left.node.content?.length ?? 0) - (right.node.content?.length ?? 0) ||
     left.node.slug.localeCompare(right.node.slug);
   type Scored = Candidate & { score: number };
+  const coverage = termCoverage(searchQuery, [...candidates.values()].map((candidate) => candidate.node));
   const blended = [...candidates.values()]
     .map((candidate) => {
       const align = candidate.distance !== undefined
         ? semanticAlignment(candidate.distance)
         : neutralAlignment;
+      const covered = coverage.get(candidate.node.id) ?? 0;
       return {
         ...candidate,
         score:
-          (candidate.matchRank === null ? 0 : 0.35 / (1 + candidate.matchRank)) +
-          0.30 * align +
-          0.20 * activationScore(candidate.node, nowMs) +
-          0.15 * (candidate.degree / maxDegree) +
-          (candidate.hops === 0 ? 0.15 : 0) -
+          (candidate.matchRank === null ? 0 : BLEND.matchRank / (1 + candidate.matchRank)) +
+          BLEND.coverage * covered +
+          BLEND.alignment * align +
+          // Popularity amplifies relevance, it never stands in for it: a busy
+          // hub that holds a quarter of the question gets a quarter of the lift.
+          covered * (
+            BLEND.activation * activationScore(candidate.node, nowMs) +
+            BLEND.degree * (candidate.degree / maxDegree)
+          ) +
+          (candidate.hops === 0 ? BLEND.directHit : 0) -
           giantContentPenalty(candidate.node),
       };
     })
@@ -467,10 +548,18 @@ async function performRecallInner(
     });
   }
 
+  // A pack that cannot answer must say so rather than return a confident list.
+  const directHits = scored.filter((candidate) => candidate.hops === 0);
+  const bestCoverage = Math.max(0, ...directHits.map((candidate) => coverage.get(candidate.node.id) ?? 0));
+  const nearestDistance = Math.min(Infinity, ...directHits.map((candidate) => candidate.distance ?? Infinity));
+  const weakMatch = directHits.length === 0 || (bestCoverage < WEAK_COVERAGE && nearestDistance > STRONG_SEMANTIC_DISTANCE);
+
   // The header names the scope so the pack itself says which time it answers
   // about; an agent reading only the context text can then say "as of January".
   const header = `Recall: ${input.query}\n${temporal.scope
     ? `Temporal scope: ${temporal.scope.label} — ranked toward facts true then; use read/neighborhood asOf for exact history.\n`
+    : ""}${weakMatch
+    ? "Weak match: no note here covers most of this question. Treat these as leads, not answers — the graph may not hold this yet.\n"
     : ""}`;
   const temporalField = temporal.scope
     ? { temporalScope: { ...temporal.scope, applied: "reweight" as const, searchQuery } }
@@ -553,7 +642,11 @@ async function performRecallInner(
   const citationKeys = new Set<string>();
   const citationKey = (citation: RecallCitation): string => `${citation.nodeId}:${citation.sourceId}:${citation.textUnitId}`;
 
+  // The primary is packed first for budget, but the pack reads in rank order:
+  // a summary-only note that outranks it must not be listed below it.
+  const rankOf = new Map(scored.map((candidate, index) => [candidate.node.id, index]));
   const build = (): RecallResult => {
+    packed.sort((left, right) => (rankOf.get(left.candidate.node.id) ?? 0) - (rankOf.get(right.candidate.node.id) ?? 0));
     const context = [header, ...packed.map((entry) => entry.rendered.block), ...packedEvidence.map((entry) => entry.block)]
       .join("\n").trimEnd();
     const seen = new Set<string>();
@@ -575,6 +668,7 @@ async function performRecallInner(
       spentTokens: input.tokenBudget,
       contextTokens: estimateTokens(context),
       truncated,
+      weakMatch,
       ...temporalField,
     };
   };

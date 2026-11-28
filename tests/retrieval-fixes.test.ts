@@ -191,16 +191,20 @@ describe("retrieval fixes", () => {
     const offTopic = await store.capture({
       title: `${marker} operations`,
       type: "community",
-      summary: "which the and fillerone fillertwo fillerthree",
+      summary: `${marker} which the and fillerone fillertwo fillerthree ${marker}`,
       content: `${marker} fillerfour fillerfive fillersix fillerseven fillereight extranine extraten extraeleven`,
       evidence: [],
       links: [],
     }, context);
+    // Both hold the question's one distinctive term (the marker), so term
+    // coverage ties and alignment is what must decide. Before 2026-11-28 the
+    // aligned note lacked the marker and won on "which the and" alone: shared
+    // filler outranking the only word that carried meaning.
     const aligned = await store.capture({
       title: `Aligned recall candidate ${stamp}`,
       type: "community",
       summary: "which the and which the and",
-      content: "which the and",
+      content: `which the and, ${marker}`,
       evidence: [],
       links: [],
     }, context);
@@ -233,18 +237,19 @@ describe("retrieval fixes", () => {
       `fixture: aligned distance ${alignedDistance} must beat weaker distance ${offTopicDistance}`,
     );
 
-    const hybrid = await store.search({
+    // With coverage tied, the lexical order (marker in the weaker note's
+    // title) favours the weaker candidate; alignment is what must reverse it.
+    const lexical = await store.search({
       query,
       types: ["community"],
       includeTextUnits: false,
-      mode: "hybrid",
+      mode: "lexical",
       limit: 10,
-      maxSemanticDistance: 0.8,
     }, context);
-    const hybridIds = hybrid.nodes.map((node) => node.id);
+    const lexicalIds = lexical.nodes.map((node) => node.id);
     assert.ok(
-      hybridIds.indexOf(offTopic.id) < hybridIds.indexOf(aligned.id),
-      "fixture: ordinal hybrid rank must initially favor the weaker candidate",
+      lexicalIds.includes(aligned.id) && lexicalIds.indexOf(offTopic.id) < lexicalIds.indexOf(aligned.id),
+      "fixture: lexical rank must initially favor the weaker candidate",
     );
 
     const pack = await store.recall({
