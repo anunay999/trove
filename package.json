@@ -39,6 +39,7 @@
     "jobs:run:prod": "node dist/scripts/runJobs.js",
     "db:clean:smoke": "tsx scripts/cleanupSmokeData.ts",
     "secrets": "tsx scripts/secrets.ts",
+    "links:audit": "tsx scripts/linkAudit.ts",
     "db:schema": "tsx scripts/applySchema.ts",
     "db:migrate": "tsx scripts/applyMigrations.ts",
     "db:migrate:prod": "node dist/scripts/applyMigrations.js",
