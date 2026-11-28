@@ -11,6 +11,8 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
+import { loadSkills as loadSkillCatalog } from "@modelcontextprotocol/server/ext/skills/node";
 
 export type Skill = {
   name: string;
@@ -73,6 +75,25 @@ function skills(): Map<string, Skill> {
   const directory = skillsDirectory();
   if (!cache || cache.directory !== directory) cache = { directory, skills: loadSkills(directory) };
   return cache.skills;
+}
+
+/**
+ * The same folder as an MCP Skills extension catalog (SEP-2640): `skills/list`,
+ * `skills/get` and `skill://` resources. Loaded once at startup and attached to
+ * every per-request server. Null when the folder cannot be read, so a missing
+ * directory degrades to "no skills" exactly as the routes above do.
+ */
+export async function loadMcpSkillCatalog(): Promise<SkillCatalog | null> {
+  try {
+    return await loadSkillCatalog(skillsDirectory(), {
+      // Identical for every caller and public at /skills/*.md already.
+      cacheHint: { ttlMs: 3_600_000, cacheScope: "public" },
+      onWarning: (warning) => console.warn(`[skills] ${warning.path}: ${warning.message}`),
+    });
+  } catch (error) {
+    console.warn("[skills] MCP skills catalog not loaded:", error instanceof Error ? error.message : error);
+    return null;
+  }
 }
 
 /** Test seam: forget the cached directory listing. */

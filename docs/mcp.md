@@ -117,6 +117,7 @@ MCP clients do **not** need Claude skills. Doctrine is baked into the server:
 2. **Resource `trove://doctrine`** — same text; agents can `resources/read` it at session start if instructions are ignored.
 3. **Tool descriptions** — each tool states when to use it (shared source: `src/toolDefinitions.ts`, used by both MCP and `GET /v1/tools`).
 4. **Prompts** — `trove-recall`, `trove-remember`, `trove-session` for structured workflows.
+5. **Skills extension** — every `skills/<name>/SKILL.md` is served over MCP itself (see [Skills](#skills)), so a client that speaks the extension gets the companion skills without `npx skills add`.
 
 **Session loop:** load before re-deriving → work → capture crystallised beliefs mid-session (several small linked atoms) → supersede corrections → close with 3–8 atoms, never one mega-node.
 
@@ -174,6 +175,15 @@ Agents should prefer resources for read-only context and tools for operations th
 - `trove-recall` - answer a question with grep/read/recall routing + citations
 - `trove-remember` - save with ingest→remember→connect discipline
 - `trove-session` - full boot→work→capture→close loop for a task
+
+## Skills
+
+The server speaks the MCP Skills extension (SEP-2640, `io.modelcontextprotocol/skills`, SDK 2.4 `ext/skills`, marked experimental upstream). The catalog is the repo's `skills/` folder (override with `TROVE_SKILLS_DIR`), loaded once at startup — the same files behind `npx skills add`, `/skills/<name>.md` and the `trove-curate` prompt, so the copies cannot drift.
+
+- `skills/list` — one entry per skill: `skill://<name>/SKILL.md`, its frontmatter, and each file's size and SHA-256 digest.
+- `skills/get` and `resources/read` on `skill://<name>/SKILL.md` — the file verbatim.
+- Cache hint: `ttlMs` 1 hour, `cacheScope: "public"` (skills are identical for every caller).
+- Visible to every credential, read-only keys included. A missing folder logs a warning and the server starts without the extension.
 
 ## Obsidian Projection
 
