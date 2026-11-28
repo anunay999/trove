@@ -115,6 +115,34 @@ describe("team writes through remember and ingest", { skip: databaseUrl ? false 
     assert.equal(second.node.id, first.node.id, "a teammate made a second team note instead of revising");
   });
 
+  it("a team note can link by slug to the writer's private note, and only the writer sees that link", async () => {
+    const mine = await remember(store, { title: `My runbook draft ${MARK}`, summary: "Alice's own notes.", space: "mine" } as RememberInput, alice);
+    const hub = await remember(store, { title: `Payments hub ${MARK}`, summary: "Team hub.", space: "team" } as RememberInput, alice);
+    const note = await remember(store, {
+      title: `Payments retries ${MARK}`,
+      summary: "Retries back off for an hour.",
+      space: "team",
+      links: [{ toSlug: mine.node.slug, predicate: "relates_to" }, { toSlug: hub.node.slug, predicate: "part_of" }],
+    } as RememberInput, alice);
+    assert.equal(note.complete, true, JSON.stringify(note.linkRejected));
+    assert.deepEqual(note.linkedPrivately, [{ toSlug: mine.node.slug, predicate: "relates_to" }]);
+
+    const edges = await pool.query(
+      "select to_node_id, owner_id from edge where from_node_id = $1 and deleted_at is null and expired_at is null order by predicate",
+      [note.node.id],
+    );
+    assert.deepEqual(
+      edges.rows.map((row) => [String(row.to_node_id), String(row.owner_id)]),
+      [[hub.node.id, teamId], [mine.node.id, alice.ownerId]],
+      "the team-to-team link is the team's; the link to a private note is the writer's own",
+    );
+    const aliceView = await store.neighborhood({ nodeId: note.node.id, depth: 1, includeExpired: false }, alice);
+    const bobView = await store.neighborhood({ nodeId: note.node.id, depth: 1, includeExpired: false }, bob);
+    assert.ok(aliceView.nodes.some((node) => node.id === mine.node.id), "the writer sees their private link");
+    assert.ok(!bobView.nodes.some((node) => node.id === mine.node.id), "a teammate never sees the private end");
+    assert.ok(bobView.nodes.some((node) => node.id === hub.node.id), "a teammate sees the team link");
+  });
+
   it("space mine keeps the note private", async () => {
     const result = await remember(store, { title: `My editor setup ${MARK}`, summary: "I use vim keys.", space: "mine" } as RememberInput, alice);
     assert.equal(await ownerOf(result.node.id), alice.ownerId);

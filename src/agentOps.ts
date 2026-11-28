@@ -76,6 +76,12 @@ export type RememberResult = {
   evidenceStale?: Array<{ sourceId: string | null; textUnitId: string; staleTerms: string[]; reason: string }>;
   /** Requested links that could not be attached after the node mutation landed. */
   linkRejected?: Array<{ toSlug: string; predicate: string; reason: string }>;
+  /**
+   * Links made as the caller's own edge because the target sits in another
+   * space they can see (a team note linking to their private note). Only the
+   * caller sees these, exactly as with connect. Present only when non-empty.
+   */
+  linkedPrivately?: Array<{ toSlug: string; predicate: string }>;
 };
 
 export type ForgetResult = {
@@ -332,19 +338,39 @@ export async function remember(
   }
 
   const links: CaptureInput["links"] = [];
+  // A team write runs as the team space, which cannot see the writer's own
+  // private notes, so a team note linking to one used to fail "target not
+  // found" although connect makes the same link. Such a link is made after
+  // the write as the caller's own edge: only they see it.
+  const crossSpaceLinks: Array<{ toSlug: string; toNodeId: string; predicate: string }> = [];
+  const linkedPrivately: NonNullable<RememberResult["linkedPrivately"]> = [];
   for (const link of input.links ?? []) {
     const predicate = link.predicate ?? "relates_to";
     const found = await store.read({ slug: link.toSlug }, context, { trackAccess: false });
-    if (!found) {
-      linkRejected.push({
-        toSlug: link.toSlug,
-        predicate,
-        reason: `Link target not found: ${link.toSlug}. Remember the target first, then retry this link.`,
-      });
+    if (found) {
+      links.push({ toSlug: link.toSlug, predicate });
       continue;
     }
-    links.push({ toSlug: link.toSlug, predicate });
+    const visibleToCaller = context !== callerContext
+      ? await store.read({ slug: link.toSlug }, callerContext, { trackAccess: false })
+      : null;
+    if (visibleToCaller) {
+      crossSpaceLinks.push({ toSlug: link.toSlug, toNodeId: visibleToCaller.id, predicate });
+      continue;
+    }
+    linkRejected.push({
+      toSlug: link.toSlug,
+      predicate,
+      reason: `Link target not found: ${link.toSlug}. Remember the target first, then retry this link.`,
+    });
   }
+  const linkAcrossSpaces = async (fromNodeId: string): Promise<void> => {
+    for (const link of crossSpaceLinks) {
+      const edge = await store.link({ fromNodeId, toNodeId: link.toNodeId, predicate: link.predicate, weight: 1 }, callerContext);
+      if (edge) linkedPrivately.push({ toSlug: link.toSlug, predicate: link.predicate });
+      else linkRejected.push({ toSlug: link.toSlug, predicate: link.predicate, reason: `Link to ${link.toSlug} could not be made across spaces.` });
+    }
+  };
 
   const scoreSupport = (node: GraphNode): void => {
     if (hasResolvedQuote || attachedRawUnits.length === 0) return;
@@ -369,7 +395,7 @@ export async function remember(
     }
   };
   const finish = (
-    result: Omit<RememberResult, "complete" | "evidenceRejected" | "evidenceUnserved" | "evidenceUnsupported" | "evidenceStale" | "linkRejected">,
+    result: Omit<RememberResult, "complete" | "evidenceRejected" | "evidenceUnserved" | "evidenceUnsupported" | "evidenceStale" | "linkRejected" | "linkedPrivately">,
   ): RememberResult => ({
     ...result,
     ...(callerContext?.sharedOwnerIds?.length && input.space ? { space: input.space } : {}),
@@ -384,6 +410,7 @@ export async function remember(
     ...(evidenceUnsupported.length > 0 ? { evidenceUnsupported } : {}),
     ...(evidenceStale.length > 0 ? { evidenceStale } : {}),
     ...(linkRejected.length > 0 ? { linkRejected } : {}),
+    ...(linkedPrivately.length > 0 ? { linkedPrivately } : {}),
   });
 
   if (!target) {
@@ -396,6 +423,7 @@ export async function remember(
       links,
     }, context);
     scoreSupport(node);
+    await linkAcrossSpaces(node.id);
     return finish({ action: "created", node, similar });
   }
 
@@ -417,6 +445,7 @@ export async function remember(
     throw new Error(`remember: update of ${target.id} kept conflicting; re-read and retry.`);
   }
   scoreSupport(updated);
+  await linkAcrossSpaces(updated.id);
   if (updated.revisionId !== target.revisionId) {
     const previousText = `${target.title}\n${target.summary ?? ""}\n${(target.content ?? "").slice(0, 2000)}`;
     const revisedText = `${updated.title}\n${updated.summary ?? ""}\n${(updated.content ?? "").slice(0, 2000)}`;
