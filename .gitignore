@@ -21,3 +21,6 @@ bench/data/
 .agents/
 skills/
 .claude/skills/
+
+# Private retrieval-eval questions: slugs from a real graph never enter the repo.
+bench/retrieval-eval/private/
