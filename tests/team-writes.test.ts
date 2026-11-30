@@ -5,7 +5,7 @@ import { createGraphStore } from "../src/createStore.js";
 import { UserStore } from "../src/users.js";
 import type { GraphStore } from "../src/graphCore.js";
 import { TeamSpaceError, contextForSpace, looksLikeCredential } from "../src/spaces.js";
-import { ingest, remember } from "../src/agentOps.js";
+import { exportGraphSpaces, forget, ingest, lintSpaces, remember } from "../src/agentOps.js";
 import { createViewInputSchema, SPACE_RULES, type RememberInput } from "../src/contracts.js";
 import { closeStore, isolateDatabase } from "./helpers.js";
 
@@ -137,5 +137,30 @@ describe("team writes through remember and ingest", { skip: databaseUrl ? false 
     await assert.rejects(ingest(store, { kind: "paste", title: `Creds ${MARK}`, contentText: secret, metadata: {}, space: "team" }, alice), TeamSpaceError);
     const leaked = await pool.query("select count(*)::int as n from node where owner_id = $1 and title like $2", [teamId, `Prod DB ${MARK}%`]);
     assert.equal(leaked.rows[0].n, 0);
+  });
+
+  it("a teammate's forget retires a team note, and the link they made to it", async () => {
+    const old = await remember(store, { title: `Retry budget old ${MARK}`, summary: "Retry three times.", space: "team" } as RememberInput, alice);
+    const canonical = await remember(store, { title: `Retry budget ${MARK}`, summary: "Retry five times.", space: "team" } as RememberInput, alice);
+    // connect has no space: bob's supersede link lives in bob's private space.
+    const link = await store.link({ fromNodeId: canonical.node.id, toNodeId: old.node.id, predicate: "supersedes", weight: 1 }, bob);
+    assert.ok(link, "bob could not link the two team notes");
+    const result = await forget(store, { slugs: [old.node.slug] }, bob);
+    assert.equal(result.tombstoned, 1, "the team note was not tombstoned");
+    assert.equal(result.skipped, undefined);
+    assert.equal(await store.read({ nodeId: old.node.id }, alice), null, "the retired note is still readable");
+    const edge = await pool.query("select expired_at from edge where id = $1", [link.id]);
+    assert.notEqual(edge.rows[0].expired_at, null, "bob's link to the retired note stayed active");
+  });
+
+  it("lint and the graph snapshot see the team's notes, tagged by space", async () => {
+    const note = await remember(store, { title: `Lint sees team ${MARK}`, summary: "Orphan on purpose.", space: "team" } as RememberInput, alice);
+    const report = await lintSpaces(store, bob);
+    assert.ok(report.spaces, "a team member's lint has no per-space counts");
+    assert.ok(report.spaces.team.nodes > 0, "lint counted no team notes");
+    assert.ok(report.findings.some((finding) => finding.entityId === note.node.id && finding.space === "team"), "team orphan missing from lint");
+    const graph = await exportGraphSpaces(store, bob);
+    assert.ok(graph.nodes.some((node) => node.id === note.node.id), "graph snapshot is missing the team note");
+    assert.ok(graph.teamNodeIds?.includes(note.node.id));
   });
 });
