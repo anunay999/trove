@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getSkill, listSkills, llmsTxt, resetSkillsCache, skillsIndexMarkdown } from "../src/skills.js";
+import { getSkill, listSkills, llmsTxt, loadMcpSkillCatalog, resetSkillsCache, skillsIndexMarkdown } from "../src/skills.js";
+import { InMemoryGraphStore } from "../src/store.js";
+import { createTroveMcpServer } from "../src/mcpTools.js";
 
 describe("skills: the repo's own skills directory", () => {
   before(() => {
@@ -77,5 +79,36 @@ describe("skills: an arbitrary directory", () => {
     assert.equal(getSkill("alpha")?.body, "# alpha\n\nBody.");
     assert.equal(getSkill("no-frontmatter")?.body.trim(), "# bare\n\nJust a body.");
     assert.equal(getSkill("Not_Valid"), null);
+  });
+});
+
+describe("skills: the MCP Skills extension catalog", () => {
+  before(() => {
+    delete process.env.TROVE_SKILLS_DIR;
+    resetSkillsCache();
+  });
+
+  it("loads the same skills the routes serve", async () => {
+    const catalog = await loadMcpSkillCatalog();
+    assert.ok(catalog, "catalog should load from the repo's skills/");
+    const names = catalog.entries.map((entry) => entry.frontmatter.name).sort();
+    assert.deepEqual(names, listSkills().map((skill) => skill.name).sort());
+  });
+
+  it("advertises the skills extension next to the tasks extension", async () => {
+    const catalog = await loadMcpSkillCatalog();
+    const server = createTroveMcpServer(new InMemoryGraphStore(), undefined, { era: "modern", tasks: true, skills: catalog });
+    const extensions = server.server.getCapabilities().extensions ?? {};
+    assert.ok("io.modelcontextprotocol/skills" in extensions, "skills extension missing");
+    assert.ok(Object.keys(extensions).some((id) => id.includes("tasks")), "tasks extension lost when skills attached");
+  });
+
+  it("degrades to no catalog when the folder is missing", async () => {
+    process.env.TROVE_SKILLS_DIR = join(tmpdir(), "trove-skills-does-not-exist");
+    try {
+      assert.equal(await loadMcpSkillCatalog(), null);
+    } finally {
+      delete process.env.TROVE_SKILLS_DIR;
+    }
   });
 });

@@ -2,6 +2,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { AuthContext } from "./auth.js";
 import { createGraphStore } from "./createStore.js";
 import { createTroveMcpServer } from "./mcpTools.js";
+import { loadMcpSkillCatalog } from "./skills.js";
 
 const { store, driver } = createGraphStore();
 const localStdioAuthContext: AuthContext = {
@@ -27,7 +28,8 @@ async function main(): Promise<void> {
   // connection. The same factory serves both eras; the tasks extension is
   // not advertised here because its methods are dispatched at the HTTP seam
   // only (see src/mcpTasks.ts).
-  serveStdio(() => createTroveMcpServer(store, localStdioAuthContext), {
+  const skills = await loadMcpSkillCatalog();
+  serveStdio(() => createTroveMcpServer(store, localStdioAuthContext, { skills }), {
     onerror: (error) => console.error("[mcp-stdio]", error),
   });
   console.error(`Trove MCP server running on stdio (${driver})`);

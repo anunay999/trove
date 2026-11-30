@@ -24,12 +24,13 @@ import {
   runJobInputSchema,
 } from "./contracts.js";
 import { assertScopes, operationContextFromAuth, type AuthContext, type TroveScope } from "./auth.js";
-import { forget, ingest, readAny, remember } from "./agentOps.js";
+import { exportGraphSpaces, forget, ingest, lintSpaces, readAny, remember } from "./agentOps.js";
 import { ownerScope, type GraphStore } from "./graphCore.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
 import { toolDescription, TROVE_AGENT_DOCTRINE, visibleTiers } from "./toolDefinitions.js";
 import { getSkill } from "./skills.js";
+import type { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
 
 /**
@@ -45,6 +46,8 @@ import { buildObsidianVaultExport } from "./obsidianExport.js";
 export type TroveMcpServerOptions = {
   era?: "legacy" | "modern";
   tasks?: boolean;
+  /** Skills extension catalog (SEP-2640), loaded once by the entry point. */
+  skills?: SkillsExtension | null;
 };
 
 export function createTroveMcpServer(
@@ -85,6 +88,7 @@ export function createTroveMcpServer(
 
   registerTroveResources(server, store, authContext, operationContext);
   registerTrovePrompts(server);
+  options.skills?.attach(server);
 
   // ---- core: the everyday agent vocabulary --------------------------------
   // Descriptions come from toolDefinitions (shared with GET /v1/tools).
@@ -302,7 +306,7 @@ export function createTroveMcpServer(
         title: "Lint Graph",
         description: toolDescription("lint"),
       },
-      async () => withScopes(authContext, ["graph:read"], async () => jsonToolResult(await store.lint(operationContext))),
+      async () => withScopes(authContext, ["graph:read"], async () => jsonToolResult(await lintSpaces(store, operationContext))),
     );
 
     server.registerTool(
@@ -427,7 +431,7 @@ function registerTroveResources(
       mimeType: "application/json",
     },
     async (uri) => withScopes(authContext, ["graph:read"], async () =>
-      jsonResource(uri, await store.lint(operationContext))),
+      jsonResource(uri, await lintSpaces(store, operationContext))),
   );
 
   server.registerResource(
@@ -475,7 +479,7 @@ function registerTroveResources(
       mimeType: "application/json",
     },
     async (uri) => withScopes(authContext, ["graph:read"], async () =>
-      jsonResource(uri, await store.exportGraph(operationContext))),
+      jsonResource(uri, await exportGraphSpaces(store, operationContext))),
   );
 }
 
