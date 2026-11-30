@@ -133,6 +133,7 @@ describe("team writes through remember and ingest", { skip: databaseUrl ? false 
     const canonical = await remember(store, { title: `Retry budget ${MARK}`, summary: "Retry five times.", space: "team" } as RememberInput, alice);
     // connect has no space: bob's supersede link lives in bob's private space.
     const link = await store.link({ fromNodeId: canonical.node.id, toNodeId: old.node.id, predicate: "supersedes", weight: 1 }, bob);
+    assert.ok(link, "bob could not link the two team notes");
     const result = await forget(store, { slugs: [old.node.slug] }, bob);
     assert.equal(result.tombstoned, 1, "the team note was not tombstoned");
     assert.equal(result.skipped, undefined);
