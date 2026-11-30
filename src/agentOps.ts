@@ -1,6 +1,15 @@
 import { SPACE_RULES } from "./contracts.js";
 import type { CaptureInput, ForgetInput, GraphEdge, GraphNode, GraphSource, IngestInput, QuoteEvidenceRef, ReadAnyInput, RememberInput, TextUnit } from "./contracts.js";
-import type { GraphOperationContext, GraphSourceDocument, GraphStore, ReadResult, TextQuoteMatch } from "./graphCore.js";
+import type {
+  GraphLintFinding,
+  GraphLintReport,
+  GraphOperationContext,
+  GraphSnapshot,
+  GraphSourceDocument,
+  GraphStore,
+  ReadResult,
+  TextQuoteMatch,
+} from "./graphCore.js";
 import { evidenceSupportScore, WEAK_EVIDENCE_FLOOR } from "./graphCore.js";
 import { slugify } from "./slug.js";
 
@@ -66,6 +75,64 @@ export function contextForSpace(
   return { ...context, ownerId: team, sharedOwnerIds: undefined };
 }
 
+/**
+ * The caller's team space as a context, or null outside a team. For calls that
+ * act on notes that already exist (forget, lint, the graph snapshot), where the
+ * space is the note's own rather than one the caller picks.
+ */
+export function teamContext(context: GraphOperationContext | undefined): GraphOperationContext | null {
+  const team = context?.sharedOwnerIds?.[0];
+  if (!context?.ownerId || context.superuser || !team || team === context.ownerId) return null;
+  return { ...context, ownerId: team, sharedOwnerIds: undefined };
+}
+
+type SpaceTag = { space?: "mine" | "team" };
+
+export type SpacesLintReport = Omit<GraphLintReport, "findings"> & {
+  findings: Array<GraphLintFinding & SpaceTag>;
+  /** Per-space counts, present when the caller is in a team. */
+  spaces?: { mine: GraphLintReport["summary"]; team: GraphLintReport["summary"] };
+};
+
+/** Lint every space the caller can read: their own and, in a team, the team's. */
+export async function lintSpaces(store: GraphStore, context?: GraphOperationContext): Promise<SpacesLintReport> {
+  const team = teamContext(context);
+  const mine = await store.lint(context);
+  if (!team) return mine;
+  const shared = await store.lint(team);
+  const sum = (key: keyof GraphLintReport["summary"]) => mine.summary[key] + shared.summary[key];
+  return {
+    generatedAt: mine.generatedAt,
+    summary: { nodes: sum("nodes"), edges: sum("edges"), findings: sum("findings"), errors: sum("errors"), warnings: sum("warnings") },
+    findings: [
+      ...mine.findings.map((finding) => ({ ...finding, space: "mine" as const })),
+      ...shared.findings.map((finding) => ({ ...finding, space: "team" as const })),
+    ],
+    spaces: { mine: mine.summary, team: shared.summary },
+  };
+}
+
+/**
+ * The graph snapshot across the caller's spaces, like the dashboard's "all"
+ * scope: each edge lives in one space, and a private edge may point at a team
+ * note, so the union holds both ends. teamNodeIds marks the team's notes.
+ */
+export async function exportGraphSpaces(
+  store: GraphStore,
+  context?: GraphOperationContext,
+): Promise<GraphSnapshot & { teamNodeIds?: string[] }> {
+  const team = teamContext(context);
+  const mine = await store.exportGraph(context);
+  if (!team) return mine;
+  const shared = await store.exportGraph(team);
+  return {
+    nodes: [...mine.nodes, ...shared.nodes],
+    edges: [...mine.edges, ...shared.edges],
+    ...(mine.views ? { views: mine.views } : {}),
+    teamNodeIds: shared.nodes.map((node) => node.id),
+  };
+}
+
 export async function ingest(
   store: GraphStore,
   input: IngestInput,
@@ -127,6 +194,8 @@ export type ForgetResult = {
   }>;
   /** Nodes the forget targets (previews on dryRun, tombstoned on apply). */
   nodes: Array<{ nodeId: string; slug: string; title: string }>;
+  /** Targeted nodes that were not tombstoned, and why. Absent when every one was. */
+  skipped?: Array<{ nodeId: string; slug: string; reason: string }>;
 };
 
 export type ReadAnyResult =
@@ -496,12 +565,19 @@ export async function forget(
     }
   }
 
+  // A team member reads both spaces but each row is written by its own space,
+  // so every write below runs as the space that owns the row.
+  const team = teamContext(context);
+  const invalidate = async (edgeId: string, validUntil?: string) =>
+    (await store.invalidateEdge({ edgeId, validUntil }, context))
+    ?? (team ? await store.invalidateEdge({ edgeId, validUntil }, team) : null);
+
   const edges: ForgetResult["edges"] = [];
   let retired = 0;
   for (const [edgeId, known] of candidates) {
     let edge = known;
     if (!dryRun) {
-      const result = await store.invalidateEdge({ edgeId, validUntil: input.validUntil }, context);
+      const result = await invalidate(edgeId, input.validUntil);
       if (result) {
         retired += 1;
         edge = result;
@@ -521,12 +597,33 @@ export async function forget(
 
   const nodes = [...targeted.values()].map((node) => ({ nodeId: node.id, slug: node.slug, title: node.title }));
   let tombstoned = 0;
+  let skipped: ForgetResult["skipped"];
   if (!dryRun && targeted.size > 0) {
-    const result = await store.tombstoneNodes([...targeted.keys()], context);
-    tombstoned = result.tombstoned.length;
+    const ids = [...targeted.keys()];
+    const teamIds = team && store.teamNoteIds ? await store.teamNoteIds(ids, context) : new Set<string>();
+    const done = new Set<string>();
+    const mineIds = ids.filter((id) => !teamIds.has(id));
+    if (mineIds.length > 0) for (const id of (await store.tombstoneNodes(mineIds, context)).tombstoned) done.add(id);
+    if (team && teamIds.size > 0) {
+      // Tombstoning in the team space expires the team's links; the caller's
+      // own links to these notes (a supersede link, say) live in their private
+      // space, so expire those first or they would point at a retired note.
+      for (const id of teamIds) {
+        const around = await store.neighborhood({ nodeId: id, depth: 1, includeExpired: false }, context);
+        for (const edge of around.edges) {
+          if (!edge.expiredAt && (edge.fromNodeId === id || edge.toNodeId === id)) await store.invalidateEdge({ edgeId: edge.id }, context);
+        }
+      }
+      for (const id of (await store.tombstoneNodes([...teamIds], team)).tombstoned) done.add(id);
+    }
+    tombstoned = done.size;
+    const missed = nodes.filter((node) => !done.has(node.nodeId));
+    if (missed.length > 0) {
+      skipped = missed.map((node) => ({ ...node, reason: "not in a space you can write to, or already retired" }));
+    }
   }
 
-  return { dryRun, retired, tombstoned, edges, nodes };
+  return { dryRun, retired, tombstoned, edges, nodes, ...(skipped ? { skipped } : {}) };
 }
 
 /** Read anything by id or slug: nodes first, then raw sources. */
