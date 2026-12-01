@@ -228,6 +228,21 @@ export function grepUnitSql(operator: GrepOperator, prefilter: boolean): string 
         limit $2`;
 }
 
+/** Full-text vectors: stored by migration 028, or computed from the text as before it (until the backfill has filled every row). */
+export type SearchVectors = "stored" | "computed";
+const searchVector = (vectors: SearchVectors, column: string, expression: string): string =>
+  vectors === "stored" ? column : expression;
+const nodeVector = (vectors: SearchVectors) =>
+  searchVector(vectors, "n.search_tsv", "to_tsvector('english', coalesce(n.title, '') || ' ' || coalesce(n.summary, ''))");
+const revisionVector = (vectors: SearchVectors) =>
+  searchVector(vectors, "nr.search_tsv", "to_tsvector('english', coalesce(nr.content, ''))");
+const unitVector = (vectors: SearchVectors, alias = "") =>
+  searchVector(vectors, `${alias}search_tsv`, `to_tsvector('english', ${alias}text)`);
+/** Partial indexes on `search_tsv is null` make this an index probe. */
+export const SEARCH_VECTORS_FILLED_SQL = `select not exists (select 1 from text_unit where search_tsv is null)
+          and not exists (select 1 from node where search_tsv is null)
+          and not exists (select 1 from node_revision where search_tsv is null) as filled`;
+
 // The match predicate is an OR across node and node_revision, and no index can
 // serve a disjunction that spans a join: before `hits`, every hybrid search
 // hashed all current revisions and recomputed to_tsvector over each. `hits`
@@ -240,14 +255,14 @@ export function grepUnitSql(operator: GrepOperator, prefilter: boolean): string 
 /** The question names this note by its title: $8 is namedTitlePatterns(query). */
 const TITLE_NAMED_SQL = `n.title ilike any($8::text[])`;
 
-export const LEXICAL_NODE_SEARCH_SQL = `with q as (select $7::tsquery as query),
+export const lexicalNodeSearchSql = (vectors: SearchVectors): string => `with q as (select $7::tsquery as query),
        hits as (
          select n.id
          from node n
          cross join q
          where n.deleted_at is null
            and (
-             to_tsvector('english', coalesce(n.title, '') || ' ' || coalesce(n.summary, '')) @@ q.query
+             ${nodeVector(vectors)} @@ q.query
              or n.slug = lower(replace($1, ' ', '-'))
              or n.title ilike $4
              or ${TITLE_NAMED_SQL}
@@ -257,13 +272,13 @@ export const LEXICAL_NODE_SEARCH_SQL = `with q as (select $7::tsquery as query),
          select nr.node_id as id
          from node_revision nr
          cross join q
-         where to_tsvector('english', coalesce(nr.content, '')) @@ q.query
+         where ${revisionVector(vectors)} @@ q.query
             or nr.content ilike $4
        )
        select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
               greatest(
-                ts_rank_cd(to_tsvector('english', coalesce(n.title, '') || ' ' || coalesce(n.summary, '')), q.query),
-                ts_rank_cd(to_tsvector('english', coalesce(nr.content, '')), q.query),
+                ts_rank_cd(${nodeVector(vectors)}, q.query),
+                ts_rank_cd(${revisionVector(vectors)}, q.query),
                 case when n.slug = lower(replace($1, ' ', '-')) then 1.0 else 0 end,
                 case when ${TITLE_NAMED_SQL} then 0.6 else 0 end,
                 case when n.title ilike $4 then 0.2 else 0 end,
@@ -286,8 +301,8 @@ export const LEXICAL_NODE_SEARCH_SQL = `with q as (select $7::tsquery as query),
            or ${TITLE_NAMED_SQL}
          )
          and (
-           to_tsvector('english', coalesce(n.title, '') || ' ' || coalesce(n.summary, '')) @@ q.query
-           or to_tsvector('english', coalesce(nr.content, '')) @@ q.query
+           ${nodeVector(vectors)} @@ q.query
+           or ${revisionVector(vectors)} @@ q.query
            or n.slug = lower(replace($1, ' ', '-'))
            or ${TITLE_NAMED_SQL}
            or n.title ilike $4
@@ -297,16 +312,16 @@ export const LEXICAL_NODE_SEARCH_SQL = `with q as (select $7::tsquery as query),
        order by rank desc, n.updated_at desc
        limit $3`;
 
-export const LEXICAL_UNIT_SEARCH_SQL = `with q as (select $5::tsquery as query)
+export const lexicalUnitSearchSql = (vectors: SearchVectors): string => `with q as (select $5::tsquery as query)
        select id, source_id, ordinal, section_path, char_start, char_end, text, content_sha256,
               greatest(
-                ts_rank_cd(to_tsvector('english', text), q.query),
+                ts_rank_cd(${unitVector(vectors)}, q.query),
                 case when text ilike $2 then 0.05 else 0 end
               ) as rank
        from text_unit
        cross join q
        where ($3 or owner_id = any($4::uuid[])) and (
-         to_tsvector('english', text) @@ q.query
+         ${unitVector(vectors)} @@ q.query
           or text ilike $2
        )
        order by rank desc, created_at desc, ordinal
@@ -494,6 +509,8 @@ export class PgGraphStore implements GraphStore {
   private servedUnits = new ServedUnitLog();
   /** Resolved once per store: whether pgvector is 0.8+ (hnsw.iterative_scan). */
   private iterativeScanSupport: Promise<boolean> | null = null;
+  /** Set once the search_tsv backfill is complete; triggers keep every later write filled, so it never unsets. */
+  private searchVectorsFilled = false;
   /**
    * Read strengthening, batched. One `update` per tracked read was one round
    * trip, one transaction and one dead tuple on the hottest table in the graph;
@@ -518,6 +535,15 @@ export class PgGraphStore implements GraphStore {
     this.pool.on("error", (error) => {
       console.error("[pg-pool] idle client error:", error.message);
     });
+  }
+
+  /** Stored vectors once every row has one, computed ones until then: the same results either way. */
+  private async searchVectors(): Promise<SearchVectors> {
+    if (!this.searchVectorsFilled) {
+      const { rows } = await this.pool.query(SEARCH_VECTORS_FILLED_SQL);
+      this.searchVectorsFilled = rows[0]?.filled === true;
+    }
+    return this.searchVectorsFilled ? "stored" : "computed";
   }
 
   /**
@@ -905,8 +931,9 @@ export class PgGraphStore implements GraphStore {
     }
 
     const typeFilter = input.types && input.types.length > 0 ? input.types : null;
+    const vectors = await this.searchVectors();
     const runNodeSearch = (effectiveTsquery: string) =>
-      this.pool.query(LEXICAL_NODE_SEARCH_SQL, [
+      this.pool.query(lexicalNodeSearchSql(vectors), [
         input.query, typeFilter, input.limit, `%${input.query}%`, !scope.scoped, scope.readOwnerIds, effectiveTsquery,
         namedTitlePatterns(input.query),
       ]);
@@ -919,7 +946,7 @@ export class PgGraphStore implements GraphStore {
     const nodeResult = await withOrFallback(runNodeSearch);
 
     const runUnitSearch = (effectiveTsquery: string) =>
-      this.pool.query(LEXICAL_UNIT_SEARCH_SQL, [
+      this.pool.query(lexicalUnitSearchSql(vectors), [
         input.limit, `%${input.query}%`, !scope.scoped, scope.readOwnerIds, effectiveTsquery,
       ]);
     const textUnitResult = input.includeTextUnits
@@ -1136,6 +1163,7 @@ export class PgGraphStore implements GraphStore {
       // Ranking uses the OR tsquery over the normalized query — a unit holding
       // any content term outranks one holding none (AND would rank most 0).
       const perNodeLimit = Math.max(1, Math.trunc(opts.perNodeLimit ?? 5));
+      const vectors = await this.searchVectors();
       const ranked = await this.pool.query(
         `with q as (
            select coalesce(
@@ -1147,7 +1175,7 @@ export class PgGraphStore implements GraphStore {
            select a.node_id, tu.id, tu.source_id, tu.ordinal, tu.section_path, tu.char_start, tu.char_end, tu.text, tu.content_sha256,
                   row_number() over (
                     partition by a.node_id
-                    order by ts_rank_cd(to_tsvector('english', tu.text), q.query) desc,
+                    order by ts_rank_cd(${unitVector(vectors, "tu.")}, q.query) desc,
                              tu.source_id, tu.ordinal
                   ) as per_node_rank
            from annotation a
@@ -1224,6 +1252,7 @@ export class PgGraphStore implements GraphStore {
     // as lexical search's fallback), then containment-scored in JS with the
     // helper the weak-evidence lint uses — one scoring rule, two call sites.
     if (contentTerms(input.quote).length === 0) return [];
+    const vectors = await this.searchVectors();
     const fuzzy = await this.pool.query(
       `with q as (
          select coalesce(
@@ -1233,13 +1262,13 @@ export class PgGraphStore implements GraphStore {
          ) as query
        )
        select id, source_id, ordinal, section_path, char_start, char_end, text, content_sha256,
-              ts_rank_cd(to_tsvector('english', text), q.query) as rank
+              ts_rank_cd(${unitVector(vectors)}, q.query) as rank
        from text_unit
        cross join q
        where ($2 or owner_id = any($3::uuid[]))
          and ($4::uuid is null or source_id = $4)
          and ($5::uuid is null or id = $5)
-         and to_tsvector('english', text) @@ q.query
+         and ${unitVector(vectors)} @@ q.query
        order by rank desc
        limit 25`,
       [input.quote, !scope.scoped, scope.readOwnerIds, input.sourceId ?? null, input.textUnitId ?? null],
