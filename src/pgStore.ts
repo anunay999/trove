@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { contentTerms, normalizeRetrievalQuery } from "./queryNormalize.js";
+import { contentTerms, namedTitlePatterns, normalizeRetrievalQuery } from "./queryNormalize.js";
 import type {
   AnnotateInput,
   CaptureInput,
@@ -237,6 +237,9 @@ export function grepUnitSql(operator: GrepOperator, prefilter: boolean): string 
 // outer WHERE repeats the original predicate against the current revision, so
 // the rows returned are exactly the ones the OR-chain returned, evaluated on
 // the handful of hits instead of the whole corpus.
+/** The question names this note by its title: $8 is namedTitlePatterns(query). */
+const TITLE_NAMED_SQL = `n.title ilike any($8::text[])`;
+
 export const LEXICAL_NODE_SEARCH_SQL = `with q as (select $7::tsquery as query),
        hits as (
          select n.id
@@ -247,6 +250,7 @@ export const LEXICAL_NODE_SEARCH_SQL = `with q as (select $7::tsquery as query),
              to_tsvector('english', coalesce(n.title, '') || ' ' || coalesce(n.summary, '')) @@ q.query
              or n.slug = lower(replace($1, ' ', '-'))
              or n.title ilike $4
+             or ${TITLE_NAMED_SQL}
              or n.summary ilike $4
            )
          union
@@ -261,6 +265,7 @@ export const LEXICAL_NODE_SEARCH_SQL = `with q as (select $7::tsquery as query),
                 ts_rank_cd(to_tsvector('english', coalesce(n.title, '') || ' ' || coalesce(n.summary, '')), q.query),
                 ts_rank_cd(to_tsvector('english', coalesce(nr.content, '')), q.query),
                 case when n.slug = lower(replace($1, ' ', '-')) then 1.0 else 0 end,
+                case when ${TITLE_NAMED_SQL} then 0.6 else 0 end,
                 case when n.title ilike $4 then 0.2 else 0 end,
                 case when coalesce(n.summary, '') ilike $4 then 0.1 else 0 end,
                 case when coalesce(nr.content, '') ilike $4 then 0.05 else 0 end
@@ -278,11 +283,13 @@ export const LEXICAL_NODE_SEARCH_SQL = `with q as (select $7::tsquery as query),
            coalesce(length(nr.content), 0) <= ${GIANT_CONTENT_CHARS}
            or n.title ilike $4
            or n.slug = lower(replace($1, ' ', '-'))
+           or ${TITLE_NAMED_SQL}
          )
          and (
            to_tsvector('english', coalesce(n.title, '') || ' ' || coalesce(n.summary, '')) @@ q.query
            or to_tsvector('english', coalesce(nr.content, '')) @@ q.query
            or n.slug = lower(replace($1, ' ', '-'))
+           or ${TITLE_NAMED_SQL}
            or n.title ilike $4
            or coalesce(n.summary, '') ilike $4
            or coalesce(nr.content, '') ilike $4
@@ -901,6 +908,7 @@ export class PgGraphStore implements GraphStore {
     const runNodeSearch = (effectiveTsquery: string) =>
       this.pool.query(LEXICAL_NODE_SEARCH_SQL, [
         input.query, typeFilter, input.limit, `%${input.query}%`, !scope.scoped, scope.readOwnerIds, effectiveTsquery,
+        namedTitlePatterns(input.query),
       ]);
     // Strict AND first so precision is preserved whenever every term co-occurs;
     // the looser OR form only runs when AND found nothing at all.

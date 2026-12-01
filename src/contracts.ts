@@ -192,6 +192,11 @@ export const recallInputSchema = z.object({
   includeEvidence: z.boolean().default(true),
   // Cosine-distance ceiling for semantic seed hits (0..2). See searchInputSchema.
   maxSemanticDistance: z.number().min(0).max(2).optional(),
+  // Bodies travel once, in `context`. true restores the older shape where each
+  // atom also carries its packed body and each evidence span its text; the
+  // budget still covers the whole response, so a bodies pack holds less.
+  bodies: z.boolean().default(false)
+    .describe("Also put each atom's packed body in atoms[].node and each evidence span's text in evidence[]. Default false: bodies are in context only, and the whole response fits tokenBudget either way."),
 });
 
 /**

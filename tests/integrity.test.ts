@@ -51,6 +51,7 @@ describe("integrity suite (backlog #28)", () => {
       tokenBudget: 4000,
       depth: 0,
       includeEvidence: false,
+      bodies: true,
     }, context);
     const expectedIds = new Set([cited.node.id, inferred.node.id, sourceCited.id]);
     const atoms = pack.atoms.filter((atom) => expectedIds.has(atom.node.id));
@@ -184,12 +185,15 @@ describe("integrity suite (backlog #28)", () => {
       weight: 1,
     }, context);
 
-    for (const tokenBudget of [800, 1200, 4000]) {
+    // The whole response counts now — both body copies (bodies: true) and the
+    // two supersedes edges — so the smallest budget that seats all three is 1600.
+    for (const tokenBudget of [1600, 2400, 4000]) {
       const pack = await store.recall({
         query: marker,
         tokenBudget,
         depth: 2,
         includeEvidence: false,
+        bodies: true,
       }, context);
       const supersededAtom = pack.atoms.find((atom) => atom.node.id === superseded.id);
       const successorAtom = pack.atoms.find((atom) => atom.node.id === successor.id);

@@ -24,7 +24,7 @@ describe("recall packing fixes", () => {
     await closeStore(store);
   });
 
-  it("keeps the whole serialized response within ~1.5× a small token budget", async () => {
+  it("keeps the whole serialized response within a small token budget", async () => {
     const marker = `WIREGUARD_${stamp}`;
     const hub = await store.capture({
       title: `Wire guard hub ${marker}`,
@@ -50,12 +50,13 @@ describe("recall packing fixes", () => {
     const result = await store.recall({ query: marker, tokenBudget, depth: 1, includeEvidence: false });
     const payloadTokens = estimateTokens(JSON.stringify(result));
     assert.ok(
-      payloadTokens <= Math.ceil(tokenBudget * 1.5),
-      `serialized recall response must stay within ~1.5× budget: ${payloadTokens} tokens > ${Math.ceil(tokenBudget * 1.5)}`,
+      payloadTokens <= tokenBudget,
+      `serialized recall response must stay within the budget: ${payloadTokens} tokens > ${tokenBudget}`,
     );
+    assert.equal(result.spentTokens, payloadTokens, "spentTokens reports the whole response");
     const hubAtom = result.atoms.find((atom) => atom.node.id === hub.id);
     assert.ok(hubAtom, "primary hub must still be packed");
-    assert.ok((hubAtom.node.content ?? "").length > 0, "primary match body is never cut by the wire guard");
+    assert.ok(result.context.includes(`${marker} hub body. pack the hub body`), "primary match body is never cut to nothing");
   });
 
   it("atoms carry the packed slice with contentTruncated, giants are teaser-capped", async () => {
@@ -80,14 +81,27 @@ describe("recall packing fixes", () => {
       links: [],
     }, context);
 
-    const result = await store.recall({ query: marker, tokenBudget: 8000, depth: 0, includeEvidence: false });
+    // Tight: the giant (~4.7k tokens) cannot fit, so it is cut — and cut only
+    // after the budget is spent, never with room left over. It is always a
+    // prefix of the body, and the tail never leaks.
+    const result = await store.recall({ query: marker, tokenBudget: 2400, depth: 0, includeEvidence: false, bodies: true });
     const giantAtom = result.atoms.find((atom) => atom.node.id === giant.id);
     assert.ok(giantAtom, "giant page must be packed");
     assert.equal(giantAtom.contentTruncated, true, "giant atom must report a truncated body");
     const giantSlice = giantAtom.node.content ?? "";
-    assert.ok(giantSlice.length <= 2500, `giant slice must be teaser-capped, got ${giantSlice.length} chars`);
     assert.equal(giantSlice, giantContent.slice(0, giantSlice.length), "atom content must be a prefix slice of the body");
     assert.ok(!giantSlice.includes(endMarker), "tail of the giant body must not leak into the pack");
+    assert.ok(result.spentTokens <= 2400);
+    assert.ok(2400 - result.spentTokens <= 40, `a cut body with budget unspent: ${2400 - result.spentTokens} tokens left`);
+
+    // Generous: once every note has its seat, leftover budget goes to the cut
+    // giant instead of being reported as truncated with tokens unspent.
+    const roomy = await store.recall({ query: marker, tokenBudget: 8000, depth: 0, includeEvidence: false });
+    const roomyGiant = roomy.atoms.find((atom) => atom.node.id === giant.id);
+    assert.ok(roomyGiant, "giant page must be packed");
+    assert.equal(roomyGiant.contentTruncated, false, "leftover budget must finish the giant body");
+    assert.ok(roomy.context.includes(endMarker), "the giant's tail is packed once there is room");
+    assert.equal(roomy.truncated, false, "nothing was cut, so nothing is reported truncated");
 
     const smallAtom = result.atoms.find((atom) => atom.node.id === small.id);
     assert.ok(smallAtom, "small note must be packed");
@@ -206,7 +220,43 @@ describe("recall packing fixes", () => {
 
     const peerAtom = result.atoms.find((atom) => atom.node.id === peer.id);
     assert.ok(peerAtom, "peer atom must be packed");
-    assert.equal(peerAtom.node.content, peerBody, "peer atom must keep its full body allocation");
+    assert.ok(result.context.includes(peerBody), "peer atom must keep its full body allocation");
     assert.equal(peerAtom.contentTruncated, false);
+  });
+
+  it("a note whose title the question names is a direct hit, even a giant page", async () => {
+    // Shape of the 2026-11-28 hosted report: the playbook is ~25k chars (a
+    // giant page), the question names it inside a longer sentence, and recall
+    // returned it at hop 1, cut, through a hub that links to it.
+    const title = `Watchkeeper${stamp} Playbook`;
+    const playbook = await store.capture({
+      title,
+      type: "pattern",
+      summary: "Self-contained operating playbook for the overnight watch.",
+      content: `# ${title}\n\n${"Step: read the incidents, then the dialer, then the database. ".repeat(420)}\nPLAYBOOK_END_${stamp}`,
+      evidence: [],
+      links: [],
+    }, context);
+    const hub = await store.capture({
+      title: `Overnight operations hub ${stamp}`,
+      type: "project",
+      summary: `Hub for overnight operations; the ${stamp} watch handles prod writes carefully.`,
+      evidence: [],
+      links: [],
+    }, context);
+    await store.link({ fromNodeId: hub.id, toNodeId: playbook.id, predicate: "relates_to", weight: 1 }, context);
+
+    const pack = await store.recall({
+      query: `How does the ${title} handle prod writes during the ${stamp} watch?`,
+      tokenBudget: 12000,
+      includeEvidence: false,
+    }, context);
+    const atom = pack.atoms.find((entry) => entry.node.id === playbook.id);
+    assert.ok(atom, "the named playbook must be packed");
+    assert.equal(atom.hops, 0, "a title the question names is a direct hit, not a linked neighbour");
+    assert.ok(pack.spentTokens <= 12000);
+    // ~6.4k tokens of body against a 12k budget: leftover goes to it, so it is not cut.
+    assert.equal(atom.contentTruncated, false, "leftover budget must finish the named note");
+    assert.ok(pack.context.includes(`PLAYBOOK_END_${stamp}`));
   });
 });

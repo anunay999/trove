@@ -239,13 +239,20 @@ describe("team personas over HTTP and MCP", { skip: databaseUrl ? false : "requi
   });
 
   it("a note that looks like a credential is not shared", async () => {
-    const note = await call("bob", "/v1/remember", { title: `Staging DB ${MARK}`, summary: "postgresql://ro.user:Zx81QWERtyuiop12AsdfGhjk@db.example.com:6432/app", space: "mine" });
+    const dsn = "postgresql://ro.user:Zx81QWERtyuiop12AsdfGhjk@db.example.com:6432/app";
+    // remember refuses it now, in every space.
+    const refused = await call("bob", "/v1/remember", { title: `Staging DB ${MARK}`, summary: dsn, space: "mine" });
+    assert.equal(refused.status, 400);
+    assert.equal(refused.json.error, "secret_in_write");
+    // A note saved before that check: straight through the store, as old notes are.
+    const bobPrivate = { actorId: "bob-legacy", interfaceId: "test", requestId: `legacy-${MARK}`, ownerId: (await users.spacesFor(ids.bob!)).ownerId };
+    const legacy = await store.capture({ title: `Staging DB ${MARK}`, type: "claim", summary: dsn, evidence: [], links: [] }, bobPrivate);
     const listed = await call("bob", "/v1/shareable", { limit: 200 });
-    assert.equal(listed.json.notes.find((n: { slug: string }) => n.slug === note.json.node.slug)?.looksLikeCredential, true);
-    const shared = await call("bob", "/v1/share", { slugs: [note.json.node.slug] });
+    assert.equal(listed.json.notes.find((n: { slug: string }) => n.slug === legacy.slug)?.looksLikeCredential, true);
+    const shared = await call("bob", "/v1/share", { slugs: [legacy.slug] });
     assert.equal(shared.json.moved.length, 0);
     assert.match(shared.json.skipped[0].reason, /credential/);
-    const owner = await pool.query("select owner_id from node where id = $1", [note.json.node.id]);
+    const owner = await pool.query("select owner_id from node where id = $1", [legacy.id]);
     assert.equal(String(owner.rows[0].owner_id), (await users.spacesFor(ids.bob!)).ownerId);
   });
 
@@ -360,7 +367,11 @@ describe("team personas over HTTP and MCP", { skip: databaseUrl ? false : "requi
 
   it("a credential in a cited passage blocks sharing", async () => {
     const passage = `connect with postgresql://ro.user:Zx81QWERtyuiop12AsdfGhjk@db.example.com:6432/app ${MARK}`;
-    await call("bob", "/v1/ingest", { kind: "paste", title: `Connection notes ${MARK}`, contentText: `${passage}\nOther text here.`, space: "mine" });
+    const refused = await call("bob", "/v1/ingest", { kind: "paste", title: `Connection notes ${MARK}`, contentText: `${passage}\nOther text here.`, space: "mine" });
+    assert.equal(refused.json.error, "secret_in_write");
+    // A source ingested before that check, straight through the store.
+    const bobPrivate = { actorId: "bob-legacy", interfaceId: "test", requestId: `legacy-src-${MARK}`, ownerId: (await users.spacesFor(ids.bob!)).ownerId };
+    await store.ingest({ kind: "paste", title: `Connection notes ${MARK}`, contentText: `${passage}\nOther text here.`, metadata: {} }, bobPrivate);
     const note = await remember("bob", `Reporting reads the replica ${MARK}`, "Reports use the read replica.", "mine", { evidence: [{ quote: passage }] });
     assert.equal(note.json.complete, true, JSON.stringify(note.json));
     const listed = await call("bob", "/v1/shareable", { limit: 200 });

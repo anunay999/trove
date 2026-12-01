@@ -59,10 +59,11 @@ describe("choosing the space for a write", () => {
   it("refuses an explicit team write with no team", () => {
     assert.throws(() => contextForSpace("team", base, "fact"), (error: unknown) => error instanceof TeamSpaceError && error.code === "no_team");
   });
-  it("refuses a credential on the way into the team, but not into the private space", () => {
+  it("refuses a credential in every space, the private one included", () => {
     const secret = "password = Zx81QWERtyuiop12AsdfGhjk";
     assert.throws(() => contextForSpace("team", inTeam, secret), (error: unknown) => error instanceof TeamSpaceError && error.code === "credential_in_team_write");
-    assert.equal(contextForSpace("mine", inTeam, secret)?.ownerId, "private-1");
+    assert.throws(() => contextForSpace("mine", inTeam, secret), (error: unknown) => error instanceof TeamSpaceError && error.code === "secret_in_write");
+    assert.throws(() => contextForSpace(undefined, base, secret), (error: unknown) => error instanceof TeamSpaceError && error.code === "secret_in_write");
   });
 });
 
@@ -112,6 +113,34 @@ describe("team writes through remember and ingest", { skip: databaseUrl ? false 
     const first = await remember(store, { title, summary: "No deploys after Friday noon.", space: "team" } as RememberInput, alice);
     const second = await remember(store, { title, summary: "No deploys after Friday 2pm.", space: "team" } as RememberInput, bob);
     assert.equal(second.node.id, first.node.id, "a teammate made a second team note instead of revising");
+  });
+
+  it("a team note can link by slug to the writer's private note, and only the writer sees that link", async () => {
+    const mine = await remember(store, { title: `My runbook draft ${MARK}`, summary: "Alice's own notes.", space: "mine" } as RememberInput, alice);
+    const hub = await remember(store, { title: `Payments hub ${MARK}`, summary: "Team hub.", space: "team" } as RememberInput, alice);
+    const note = await remember(store, {
+      title: `Payments retries ${MARK}`,
+      summary: "Retries back off for an hour.",
+      space: "team",
+      links: [{ toSlug: mine.node.slug, predicate: "relates_to" }, { toSlug: hub.node.slug, predicate: "part_of" }],
+    } as RememberInput, alice);
+    assert.equal(note.complete, true, JSON.stringify(note.linkRejected));
+    assert.deepEqual(note.linkedPrivately, [{ toSlug: mine.node.slug, predicate: "relates_to" }]);
+
+    const edges = await pool.query(
+      "select to_node_id, owner_id from edge where from_node_id = $1 and deleted_at is null and expired_at is null order by predicate",
+      [note.node.id],
+    );
+    assert.deepEqual(
+      edges.rows.map((row) => [String(row.to_node_id), String(row.owner_id)]),
+      [[hub.node.id, teamId], [mine.node.id, alice.ownerId]],
+      "the team-to-team link is the team's; the link to a private note is the writer's own",
+    );
+    const aliceView = await store.neighborhood({ nodeId: note.node.id, depth: 1, includeExpired: false }, alice);
+    const bobView = await store.neighborhood({ nodeId: note.node.id, depth: 1, includeExpired: false }, bob);
+    assert.ok(aliceView.nodes.some((node) => node.id === mine.node.id), "the writer sees their private link");
+    assert.ok(!bobView.nodes.some((node) => node.id === mine.node.id), "a teammate never sees the private end");
+    assert.ok(bobView.nodes.some((node) => node.id === hub.node.id), "a teammate sees the team link");
   });
 
   it("space mine keeps the note private", async () => {

@@ -314,6 +314,7 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
   it("lexical node search reaches node and node_revision through their GIN indexes", async () => {
     const plan = await planOf(LEXICAL_NODE_SEARCH_SQL, [
       "revision body 7", null, 10, "%revision body 7%", true, null, "'revis' & 'bodi' & '7'",
+      ["revision", "body", "revision body", "revision body 7", "body 7"],
     ]);
 
     assert.doesNotMatch(

@@ -105,3 +105,45 @@ export function tokenizeForMatch(text: string): Set<string> {
   const tokens = text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
   return new Set(tokens.map(normalizeMatchToken));
 }
+
+/** Below this a title is too likely to occur by accident ("api", "db"). */
+export const MIN_NAMED_TITLE_CHARS = 4;
+/** Longest title, in words, a question can name. */
+const MAX_NAMED_TITLE_WORDS = 10;
+/** Bound on phrases per query, so a pasted paragraph cannot fan out the index probe. */
+const MAX_NAMED_TITLE_PHRASES = 400;
+
+/**
+ * Every phrase a question could be naming a note by: its word n-grams, up to
+ * ten words, lowercased, once with each word as typed and once with edge
+ * punctuation stripped ("watchman?" -> "watchman"). A note whose title equals
+ * one of these, ignoring case, is named by the question. Postgres matches them
+ * with `title ILIKE ANY(...)`, which the title trigram index serves (measured
+ * on 20k rows with seq scans off: bitmap index scan, 0.09 ms; the
+ * word-similarity operators scan every row, 118 ms).
+ */
+export function namedTitlePhrases(query: string): string[] {
+  const raw = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const stripped = raw.map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean);
+  const phrases = new Set<string>();
+  for (const words of [raw, stripped]) {
+    for (let length = 1; length <= MAX_NAMED_TITLE_WORDS; length += 1) {
+      for (let start = 0; start + length <= words.length; start += 1) {
+        const phrase = words.slice(start, start + length).join(" ");
+        if (phrase.length >= MIN_NAMED_TITLE_CHARS && /[\p{L}\p{N}]/u.test(phrase)) phrases.add(phrase);
+        if (phrases.size >= MAX_NAMED_TITLE_PHRASES) return [...phrases];
+      }
+    }
+  }
+  return [...phrases];
+}
+
+/** True when the question names this note by its exact title (see namedTitlePhrases). */
+export function queryNamesTitle(phrases: ReadonlySet<string>, title: string): boolean {
+  return phrases.has(title.toLowerCase().replace(/\s+/g, " ").trim());
+}
+
+/** namedTitlePhrases escaped for ILIKE, so a % or _ in the question stays literal. */
+export function namedTitlePatterns(query: string): string[] {
+  return namedTitlePhrases(query).map((phrase) => phrase.replace(/[\\%_]/g, "\\$&"));
+}

@@ -11,12 +11,14 @@ import type {
   GraphOperationContext,
   GraphStore,
   RecallAtom,
+  RecallEvidence,
+  RecallNode,
   RecallCitation,
   RecallResult,
   RecallTrace,
   RecallTraceEvent,
 } from "./graphCore.js";
-import { contentTerms } from "./queryNormalize.js";
+import { contentTerms, normalizeMatchToken, tokenizeForMatch } from "./queryNormalize.js";
 import {
   mmrOrder,
   RERANK_MAX_CANDIDATES,
@@ -96,6 +98,80 @@ function rescoreForTemporalScope<T extends { node: GraphNode; score: number }>(
     .sort((left, right) => right.score - left.score);
 }
 
+/**
+ * Weights of the hand blend, measured on bench/retrieval-eval (2026-11-28).
+ * Before: match rank 0.35, alignment 0.30, activation 0.20, degree 0.15, hop-0
+ * 0.15 — the two popularity priors together weighed as much as the best
+ * lexical rank, so a busy hub or a much-read note that shared the question's
+ * common words took rank 1 on every broad question (0/10 answered at rank 1).
+ * Relevance now carries the score; popularity breaks ties.
+ */
+const BLEND = {
+  // On an OR-fallback query the lexical rank orders by term frequency — the
+  // signal coverage replaces — so it only breaks ties now.
+  matchRank: 0.10,
+  coverage: 0.50,
+  alignment: 0.20,
+  activation: 0.05,
+  degree: 0.05,
+  directHit: 0.10,
+} as const;
+
+/**
+ * Weak-match floor on the best direct hit's term coverage. On
+ * bench/retrieval-eval (2026-11-28) answerable broad questions bottomed out
+ * at 0.50 and unanswerable ones topped out at 0.09; 0.25 sits clear of both.
+ */
+const WEAK_COVERAGE = 0.25;
+/**
+ * A semantic hit this close vetoes the weak flag: a note can answer in other
+ * words. Borrowed from reconcile's SKIP_DISTANCE, which was calibrated on
+ * note-to-note pairs; it is NOT calibrated for question-to-note distance.
+ */
+const STRONG_SEMANTIC_DISTANCE = 0.45;
+
+/** Body slice term coverage reads: enough for a runbook's opening, bounded on a giant page. */
+const COVERAGE_TEXT_CHARS = 4_000;
+
+/**
+ * How much of the question each candidate holds: the IDF-weighted share of the
+ * question's content terms found in its title, summary and opening body.
+ *
+ * Rank position alone could not tell a note that matched the question's rare
+ * words from one that matched its common ones. "Where are we hitting limits in
+ * our agent workflows…" OR-matched every note that said "agent" or "workflow",
+ * and those ranked by how often they said it. IDF is taken over the candidate
+ * pool — the population recall actually chooses from — so a word every
+ * candidate has ("agent") is worth little and a word two have ("limits") a lot.
+ * A question term no candidate holds keeps the highest weight: it is either
+ * filler or the concept the graph is missing, and the weak-match flag reads
+ * exactly that.
+ */
+export function termCoverage(query: string, nodes: GraphNode[]): Map<string, number> {
+  const terms = [...new Set(contentTerms(query).map(normalizeMatchToken))];
+  const coverage = new Map<string, number>();
+  if (terms.length === 0) {
+    for (const node of nodes) coverage.set(node.id, 0);
+    return coverage;
+  }
+  const vocabularies = nodes.map((node) => tokenizeForMatch(
+    `${node.title}\n${node.summary ?? ""}\n${(node.content ?? "").slice(0, COVERAGE_TEXT_CHARS)}`,
+  ));
+  const weights = terms.map((term) => {
+    const documentFrequency = vocabularies.filter((vocabulary) => vocabulary.has(term)).length;
+    // Lucene's BM25 idf: always positive, and a word half the pool holds is
+    // worth a fraction of one that two notes hold.
+    return Math.log(1 + (nodes.length - documentFrequency + 0.5) / (documentFrequency + 0.5));
+  });
+  const total = weights.reduce((left, right) => left + right, 0);
+  nodes.forEach((node, index) => {
+    const vocabulary = vocabularies[index]!;
+    const held = terms.reduce((sum, term, termIndex) => sum + (vocabulary.has(term) ? weights[termIndex]! : 0), 0);
+    coverage.set(node.id, total > 0 ? held / total : 0);
+  });
+  return coverage;
+}
+
 /** Cosine distance (0..2; lower = closer) → alignment in [0,1] (higher = closer). */
 export function semanticAlignment(distance: number): number {
   return Math.min(1, Math.max(0, 1 - distance));
@@ -128,12 +204,14 @@ const MMR_TEXT_CHARS = 2_000;
 const GIANT_PACK_CHARS = 2_500;
 /** Soft cap for a single non-giant hop-0 page so one match doesn't exhaust the budget. */
 const PRIMARY_PACK_CHARS = 24_000;
-/** The serialized recall response must stay within ~this multiple of the token budget. */
-const WIRE_GUARD_RATIO = 1.5;
-/** Conservative pre-estimate of an atom's JSON overhead (everything but its content slice). */
-const ATOM_META_TOKENS = 140;
-/** Reserve for the recall result envelope (keys, budget counters, flags). */
-const ENVELOPE_RESERVE_TOKENS = 30;
+/** Slack for envelope counters whose digits are only known at the end. */
+const ENVELOPE_SLACK_CHARS = 24;
+/** Below this much room no atom header (title + summary + JSON) fits. */
+const MIN_ATOM_ROOM_CHARS = 160;
+/** Share of the remaining room a single body may take on the first pass. */
+const FIRST_PASS_ROOM_SHARE = 0.5;
+/** Leftover room too small to be worth re-rendering a body for. */
+const MIN_TOP_UP_CHARS = 48;
 
 /**
  * Render a node for the recall pack.
@@ -145,11 +223,21 @@ const ENVELOPE_RESERVE_TOKENS = 30;
  * Returns the rendered context block plus the exact body slice the budgeter
  * chose, so the wire atom can carry that slice (never the untruncated body).
  */
+type RenderOptions = {
+  primaryMatch?: boolean;
+  maxContentChars?: number;
+  /** Skip the per-kind caps and take maxContentChars as the only limit (leftover top-up, fidelity trim). */
+  ignoreCaps?: boolean;
+  supersededByTitle?: string;
+  agentInference?: boolean;
+  space?: "mine" | "team" | undefined;
+};
+
 function renderRecallAtom(
   node: GraphNode,
   hops: number,
   remainingTokens: number,
-  options: { primaryMatch?: boolean; maxContentChars?: number; supersededByTitle?: string; agentInference?: boolean; space?: "mine" | "team" | undefined } = {},
+  options: RenderOptions = {},
 ): { block: string; body: string; contentTruncated: boolean } {
   const origin = hops === 0 ? "match" : "linked";
   const supersedeMark = options.supersededByTitle ? ` — SUPERSEDED by ${options.supersededByTitle}` : "";
@@ -168,10 +256,12 @@ function renderRecallAtom(
 
   let body = "";
   const raw = node.content ?? "";
-  if (raw && !isPlaceholderContent(raw) && budgetForContent > 0) {
+  if (raw && !isPlaceholderContent(raw) && (budgetForContent > 0 || options.ignoreCaps)) {
     const giant = raw.length > GIANT_CONTENT_CHARS;
     let maxChars: number;
-    if (giant) {
+    if (options.ignoreCaps) {
+      maxChars = raw.length;
+    } else if (giant) {
       maxChars = Math.min(raw.length, GIANT_PACK_CHARS, budgetForContent * 4);
     } else if (options.primaryMatch) {
       // Primary lexical hits and fidelity-floor successors get a full-body
@@ -353,19 +443,26 @@ async function performRecallInner(
     (left.node.content?.length ?? 0) - (right.node.content?.length ?? 0) ||
     left.node.slug.localeCompare(right.node.slug);
   type Scored = Candidate & { score: number };
+  const coverage = termCoverage(searchQuery, [...candidates.values()].map((candidate) => candidate.node));
   const blended = [...candidates.values()]
     .map((candidate) => {
       const align = candidate.distance !== undefined
         ? semanticAlignment(candidate.distance)
         : neutralAlignment;
+      const covered = coverage.get(candidate.node.id) ?? 0;
       return {
         ...candidate,
         score:
-          (candidate.matchRank === null ? 0 : 0.35 / (1 + candidate.matchRank)) +
-          0.30 * align +
-          0.20 * activationScore(candidate.node, nowMs) +
-          0.15 * (candidate.degree / maxDegree) +
-          (candidate.hops === 0 ? 0.15 : 0) -
+          (candidate.matchRank === null ? 0 : BLEND.matchRank / (1 + candidate.matchRank)) +
+          BLEND.coverage * covered +
+          BLEND.alignment * align +
+          // Popularity amplifies relevance, it never stands in for it: a busy
+          // hub that holds a quarter of the question gets a quarter of the lift.
+          covered * (
+            BLEND.activation * activationScore(candidate.node, nowMs) +
+            BLEND.degree * (candidate.degree / maxDegree)
+          ) +
+          (candidate.hops === 0 ? BLEND.directHit : 0) -
           giantContentPenalty(candidate.node),
       };
     })
@@ -451,53 +548,40 @@ async function performRecallInner(
     });
   }
 
+  // A pack that cannot answer must say so rather than return a confident list.
+  const directHits = scored.filter((candidate) => candidate.hops === 0);
+  const bestCoverage = Math.max(0, ...directHits.map((candidate) => coverage.get(candidate.node.id) ?? 0));
+  const nearestDistance = Math.min(Infinity, ...directHits.map((candidate) => candidate.distance ?? Infinity));
+  const weakMatch = directHits.length === 0 || (bestCoverage < WEAK_COVERAGE && nearestDistance > STRONG_SEMANTIC_DISTANCE);
+
   // The header names the scope so the pack itself says which time it answers
   // about; an agent reading only the context text can then say "as of January".
   const header = `Recall: ${input.query}\n${temporal.scope
     ? `Temporal scope: ${temporal.scope.label} — ranked toward facts true then; use read/neighborhood asOf for exact history.\n`
+    : ""}${weakMatch
+    ? "Weak match: no note here covers most of this question. Treat these as leads, not answers — the graph may not hold this yet.\n"
     : ""}`;
-  let spentTokens = estimateTokens(header);
+  const temporalField = temporal.scope
+    ? { temporalScope: { ...temporal.scope, applied: "reweight" as const, searchQuery } }
+    : {};
   let truncated = false;
-  const contextParts = [header];
-  const atoms: RecallAtom[] = [];
-  const citations: RecallCitation[] = [];
-  const citationKeys = new Set<string>();
-  const packedNodeIds = new Set<string>();
-  const packedEvidenceIds = new Set<string>();
-  const evidence: TextUnit[] = [];
 
-  const addCitation = (citation: RecallCitation): void => {
-    const key = `${citation.nodeId}:${citation.sourceId}:${citation.textUnitId}`;
-    if (citationKeys.has(key)) return;
-    citationKeys.add(key);
-    citations.push(citation);
-  };
-
-  const pushEvidence = (unit: TextUnit): void => {
-    if (evidence.some((existing) => existing.id === unit.id)) return;
-    evidence.push(unit);
-  };
-
-  // The wire budget (~1.5× tokenBudget) covers the WHOLE serialized response,
-  // not just the rendered context. A packed body is carried twice on the wire
-  // — rendered inside context and structured inside the atom — so each packed
-  // content char costs double. Atoms degrade to header-only when the wire is
-  // nearly full; the backstop guard below handles edges/citations slack.
-  const wireLimit = Math.ceil(input.tokenBudget * WIRE_GUARD_RATIO);
-  // Response tokens beyond context: atom/evidence/edge JSON, plus a small
-  // reserve for the result envelope. Atoms are charged exactly (stringified);
-  // each packed atom also pays for the edges it newly closes in the result.
-  let wireExtras = ENVELOPE_RESERVE_TOKENS;
-
-  const marginalEdgeTokens = (nodeId: string): number => {
-    let tokens = 0;
-    for (const edge of edgePool.values()) {
-      const touches = edge.fromNodeId === nodeId || edge.toNodeId === nodeId;
-      const otherEnd = edge.fromNodeId === nodeId ? edge.toNodeId : edge.fromNodeId;
-      if (touches && packedNodeIds.has(otherEnd)) tokens += estimateTokens(JSON.stringify(edge));
-    }
-    return tokens;
-  };
+  // The budget covers the whole response as the client receives it: compact
+  // JSON, tokens estimated as chars/4. Every piece is charged at its exact
+  // JSON-escaped length, so `context` (where bodies live) and the structured
+  // fields share one budget and nothing is counted twice or left out. Before
+  // 2026-11 bodies travelled in context AND atoms[], spend counted one copy,
+  // and the MCP layer pretty-printed on top: 1.5-1.7x the budget on the wire.
+  const budgetChars = input.tokenBudget * 4;
+  const jsonChars = (value: unknown): number => JSON.stringify(value).length;
+  /** A context part joined with "\n", inside the context string. */
+  const partChars = (block: string): number => jsonChars(`\n${block}`) - 2;
+  const leanNode = (node: GraphNode, body: string): RecallNode => input.bodies
+    ? { ...node, content: body }
+    : { id: node.id, type: node.type, slug: node.slug, title: node.title, revisionId: node.revisionId, updatedAt: node.updatedAt };
+  const leanUnit = (unit: TextUnit): RecallEvidence => input.bodies
+    ? unit
+    : { id: unit.id, sourceId: unit.sourceId, ordinal: unit.ordinal, sectionPath: unit.sectionPath };
 
   // Two-pass packing: first the best non-giant hop-0 match (full body), then the rest.
   const primary = scored.find(
@@ -541,16 +625,125 @@ async function performRecallInner(
   const evidenceNodeIds = ordered.length > 0
     ? await store.evidenceNodeIds(ordered.map((candidate) => candidate.node.id), context)
     : new Set<string>();
-  const contextIndexByNodeId = new Map<string, number>();
-  const candidateByNodeId = new Map(ordered.map((candidate) => [candidate.node.id, candidate]));
+
+  type Packed = {
+    candidate: (typeof ordered)[number];
+    rendered: ReturnType<typeof renderRecallAtom>;
+    atom: RecallAtom;
+    /** Wire chars of the context part and the atom, edges excluded. */
+    cost: number;
+    options: RenderOptions;
+  };
+  type PackedEvidence = { block: string; unit: TextUnit; citation: RecallCitation; cost: number };
+  const packed: Packed[] = [];
+  const packedById = new Map<string, Packed>();
+  const packedEvidence: PackedEvidence[] = [];
+  const packedEvidenceIds = new Set<string>();
+  const citationKeys = new Set<string>();
+  const citationKey = (citation: RecallCitation): string => `${citation.nodeId}:${citation.sourceId}:${citation.textUnitId}`;
+
+  // The primary is packed first for budget, but the pack reads in rank order:
+  // a summary-only note that outranks it must not be listed below it.
+  const rankOf = new Map(scored.map((candidate, index) => [candidate.node.id, index]));
+  const build = (): RecallResult => {
+    packed.sort((left, right) => (rankOf.get(left.candidate.node.id) ?? 0) - (rankOf.get(right.candidate.node.id) ?? 0));
+    const context = [header, ...packed.map((entry) => entry.rendered.block), ...packedEvidence.map((entry) => entry.block)]
+      .join("\n").trimEnd();
+    const seen = new Set<string>();
+    const citations = packedEvidence
+      .map((entry) => entry.citation)
+      .filter((citation) => {
+        const key = citationKey(citation);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    return {
+      context,
+      atoms: packed.map((entry) => entry.atom),
+      edges: [...edgePool.values()].filter((edge) => packedById.has(edge.fromNodeId) && packedById.has(edge.toNodeId)),
+      evidence: packedEvidence.map((entry) => leanUnit(entry.unit)),
+      citations,
+      tokenBudget: input.tokenBudget,
+      spentTokens: input.tokenBudget,
+      contextTokens: estimateTokens(context),
+      truncated,
+      weakMatch,
+      ...temporalField,
+    };
+  };
+
+  // The envelope: every fixed key, the header, and slack for counters whose
+  // digits are not known yet. Measured, not guessed.
+  let wireChars = jsonChars(build()) + ENVELOPE_SLACK_CHARS;
+  const roomChars = (): number => budgetChars - wireChars;
+
+  /** Wire chars of the edges a node would close against what is already packed. */
+  const marginalEdgeChars = (nodeId: string): number => {
+    let chars = 0;
+    for (const edge of edgePool.values()) {
+      if (edge.fromNodeId !== nodeId && edge.toNodeId !== nodeId) continue;
+      const otherEnd = edge.fromNodeId === nodeId ? edge.toNodeId : edge.fromNodeId;
+      if (otherEnd === nodeId || packedById.has(otherEnd)) chars += jsonChars(edge) + 1;
+    }
+    return chars;
+  };
+
+  const renderPacked = (
+    candidate: (typeof ordered)[number],
+    options: RenderOptions,
+  ): { rendered: ReturnType<typeof renderRecallAtom>; atom: RecallAtom; cost: number } => {
+    const provenance: RecallAtom["provenance"] =
+      evidenceNodeIds.has(candidate.node.id) ? "citation" : "agent_inference";
+    // Phase 1 offers a body only a share of what is left, so every candidate
+    // after it still gets a seat; phase 3 hands the rest back in rank order.
+    // A bodies pack carries each body twice, so its share is halved.
+    const share = FIRST_PASS_ROOM_SHARE / (input.bodies ? 2 : 1);
+    const rendered = renderRecallAtom(candidate.node, candidate.hops, Math.max(0, Math.floor((roomChars() * share) / 4)), {
+      ...options,
+      ...(provenance === "agent_inference" ? { agentInference: true } : {}),
+      space: spaceOf(candidate.node.id),
+    });
+    const atom: RecallAtom = {
+      node: leanNode(candidate.node, rendered.body),
+      provenance,
+      score: candidate.score,
+      hops: candidate.hops,
+      tokens: estimateTokens(rendered.block),
+      contentTruncated: rendered.contentTruncated,
+      ...(spaceOf(candidate.node.id) ? { space: spaceOf(candidate.node.id)! } : {}),
+    };
+    return { rendered, atom, cost: partChars(rendered.block) + jsonChars(atom) + 1 };
+  };
+
+  /**
+   * Render within `room` chars, shrinking the body by the measured overflow
+   * until it fits, then header-only. Returns null when not even the header fits.
+   */
+  const fitWithin = (
+    candidate: (typeof ordered)[number],
+    options: RenderOptions,
+    room: number,
+  ): ({ options: RenderOptions } & ReturnType<typeof renderPacked>) | null => {
+    let attempt = options;
+    for (let tries = 0; tries < 6; tries += 1) {
+      const result = renderPacked(candidate, attempt);
+      if (result.cost <= room) return { ...result, options: attempt };
+      if (result.rendered.body.length === 0) return null;
+      const over = result.cost - room;
+      const nextCap = Math.max(0, result.rendered.body.length - over - 8);
+      attempt = { ...attempt, maxContentChars: nextCap < 40 ? 0 : nextCap };
+    }
+    const headerOnly = renderPacked(candidate, { ...attempt, maxContentChars: 0 });
+    return headerOnly.cost <= room ? { ...headerOnly, options: { ...attempt, maxContentChars: 0 } } : null;
+  };
 
   // Phase 1: pack atom bodies/teasers for every candidate in rank order. No
   // per-node store.read — candidates from search/expansion already carry
   // current content, and internal reads must not bump access activation.
   for (const candidate of ordered) {
-    const remaining = input.tokenBudget - spentTokens;
     // Need room for at least a title + summary.
-    if (remaining < 40) {
+    if (roomChars() < MIN_ATOM_ROOM_CHARS) {
       truncated = true;
       break;
     }
@@ -558,55 +751,35 @@ async function performRecallInner(
     const isPrimary =
       (primary?.node.id === candidate.node.id && !hasInPackSuccessor) ||
       fidelityFloorSuccessorIds.has(candidate.node.id);
-    const headerEstimate = estimateTokens(`${candidate.node.title}\n${candidate.node.summary ?? ""}`) + 4;
-    const contentRoomTokens = Math.max(0, Math.floor(
-      (wireLimit - spentTokens - wireExtras - headerEstimate - ATOM_META_TOKENS) / 2,
-    ));
-    const edgeTokens = marginalEdgeTokens(candidate.node.id);
-
-    let packed = false;
-    // First try the slice the wire room allows; on overflow degrade to
-    // header-only before skipping the candidate entirely.
-    const contentCap = hasInPackSuccessor
-      ? Math.min(contentRoomTokens * 4, 600)
-      : contentRoomTokens * 4;
-    for (const maxContentChars of [contentCap, 0]) {
-      const supersededByTitle = superseded.get(candidate.node.id)?.byTitle;
-      const provenance: RecallAtom["provenance"] =
-        evidenceNodeIds.has(candidate.node.id) ? "citation" : "agent_inference";
-      const rendered = renderRecallAtom(candidate.node, candidate.hops, remaining, {
-        primaryMatch: isPrimary,
-        maxContentChars,
-        ...(supersededByTitle ? { supersededByTitle } : {}),
-        ...(provenance === "agent_inference" ? { agentInference: true } : {}),
-        space: spaceOf(candidate.node.id),
-      });
-      const atom: RecallAtom = {
-        // The wire atom carries the packed slice the budgeter chose, never the
-        // untruncated body; contentTruncated says whether more exists via read.
-        node: { ...candidate.node, content: rendered.body },
-        provenance,
-        score: candidate.score,
-        hops: candidate.hops,
-        tokens: estimateTokens(rendered.block),
-        contentTruncated: rendered.contentTruncated,
-        ...(spaceOf(candidate.node.id) ? { space: spaceOf(candidate.node.id)! } : {}),
-      };
-      const blockCost = estimateTokens(rendered.block);
-      const extra = estimateTokens(JSON.stringify(atom)) + edgeTokens;
-      if (spentTokens + blockCost <= input.tokenBudget && spentTokens + blockCost + wireExtras + extra <= wireLimit) {
-        spentTokens += blockCost;
-        wireExtras += extra;
-        contextIndexByNodeId.set(candidate.node.id, contextParts.length);
-        contextParts.push(rendered.block);
-        packedNodeIds.add(candidate.node.id);
-        atoms.push(atom);
-        packed = true;
-        break;
-      }
+    const supersededByTitle = superseded.get(candidate.node.id)?.byTitle;
+    const edgeChars = marginalEdgeChars(candidate.node.id);
+    const fit = fitWithin(candidate, {
+      primaryMatch: isPrimary,
+      ...(hasInPackSuccessor ? { maxContentChars: 600 } : {}),
+      ...(supersededByTitle ? { supersededByTitle } : {}),
+    }, roomChars() - edgeChars);
+    if (!fit) {
+      truncated = true;
+      continue;
     }
-    if (!packed) truncated = true;
+    wireChars += fit.cost + edgeChars;
+    const entry: Packed = { candidate, rendered: fit.rendered, atom: fit.atom, cost: fit.cost, options: fit.options };
+    packed.push(entry);
+    packedById.set(candidate.node.id, entry);
   }
+
+  const replacePacked = (entry: Packed, next: { rendered: Packed["rendered"]; atom: RecallAtom; cost: number; options: RenderOptions }): void => {
+    wireChars += next.cost - entry.cost;
+    entry.rendered = next.rendered;
+    entry.atom = next.atom;
+    entry.cost = next.cost;
+    entry.options = next.options;
+  };
+  const fullLength = (node: GraphNode): number => (isPlaceholderContent(node.content) ? 0 : (node.content ?? "").length);
+  const fidelity = (entry: Packed): number => {
+    const full = fullLength(entry.candidate.node);
+    return full === 0 ? 1 : entry.rendered.body.length / full;
+  };
 
   // Annotation-first supersession still needs a real fidelity floor. Packing
   // order and rank remain untouched; if both versions made the pack, trim the
@@ -615,56 +788,29 @@ async function performRecallInner(
   // Iterate to a fixed point so A→B→C chains are independent of edge/map
   // insertion order. Every change only shortens a stale body, so at most one
   // propagation per packed atom is needed.
-  for (let pass = 0; pass < atoms.length; pass += 1) {
-    let changed = false;
-    for (const [staleNodeId, successor] of superseded) {
-      const staleIndex = atoms.findIndex((atom) => atom.node.id === staleNodeId);
-      const successorIndex = atoms.findIndex((atom) => atom.node.id === successor.byNodeId);
-      if (staleIndex < 0 || successorIndex < 0) continue;
-
-      const staleCandidate = candidateByNodeId.get(staleNodeId);
-      const successorCandidate = candidateByNodeId.get(successor.byNodeId);
-      if (!staleCandidate || !successorCandidate) continue;
-      const staleContent = staleCandidate.node.content ?? "";
-      const successorContent = successorCandidate.node.content ?? "";
-      const staleFullLength = isPlaceholderContent(staleContent)
-        ? 0
-        : staleContent.length;
-      const successorFullLength = isPlaceholderContent(successorContent)
-        ? 0
-        : successorContent.length;
-      const staleAtom = atoms[staleIndex];
-      const successorAtom = atoms[successorIndex];
-      if (!staleAtom || !successorAtom) continue;
-      const staleFidelity = staleFullLength === 0 ? 1 : (staleAtom.node.content?.length ?? 0) / staleFullLength;
-      const successorFidelity =
-        successorFullLength === 0 ? 1 : (successorAtom.node.content?.length ?? 0) / successorFullLength;
-      if (staleFidelity <= successorFidelity) continue;
-
-      const oldAtom = staleAtom;
-      const maxContentChars = Math.floor(staleFullLength * successorFidelity);
-      const rendered = renderRecallAtom(staleCandidate.node, staleCandidate.hops, input.tokenBudget, {
-        maxContentChars,
-        supersededByTitle: successor.byTitle,
-        ...(oldAtom.provenance === "agent_inference" ? { agentInference: true } : {}),
-        space: oldAtom.space,
-      });
-      const replacement: RecallAtom = {
-        ...oldAtom,
-        node: { ...oldAtom.node, content: rendered.body },
-        tokens: estimateTokens(rendered.block),
-        contentTruncated: rendered.contentTruncated,
-      };
-      spentTokens += replacement.tokens - oldAtom.tokens;
-      wireExtras += estimateTokens(JSON.stringify(replacement)) - estimateTokens(JSON.stringify(oldAtom));
-      atoms[staleIndex] = replacement;
-      const contextIndex = contextIndexByNodeId.get(staleNodeId);
-      if (contextIndex !== undefined) contextParts[contextIndex] = rendered.block;
-      truncated = truncated || rendered.contentTruncated;
-      changed = true;
+  const hasPackedSuccessor = (nodeId: string): boolean => {
+    const successor = superseded.get(nodeId);
+    return Boolean(successor && packedById.has(successor.byNodeId));
+  };
+  const enforceFidelityFloor = (): void => {
+    for (let pass = 0; pass < packed.length; pass += 1) {
+      let changed = false;
+      for (const [staleNodeId, successor] of superseded) {
+        const stale = packedById.get(staleNodeId);
+        const fresh = packedById.get(successor.byNodeId);
+        if (!stale || !fresh) continue;
+        const successorFidelity = fidelity(fresh);
+        if (fidelity(stale) <= successorFidelity) continue;
+        const maxContentChars = Math.floor(fullLength(stale.candidate.node) * successorFidelity);
+        const options = { ...stale.options, maxContentChars, ignoreCaps: true };
+        replacePacked(stale, { ...renderPacked(stale.candidate, options), options });
+        truncated = truncated || stale.rendered.contentTruncated;
+        changed = true;
+      }
+      if (!changed) break;
     }
-    if (!changed) break;
-  }
+  };
+  enforceFidelityFloor();
 
   // Phase 2: evidence, only after every atom had its body/teaser allocation —
   // one node's citations can no longer crowd out other atoms' bodies. A single
@@ -672,29 +818,26 @@ async function performRecallInner(
   // units per node), followed by leftover search-hit units.
   const tryPackEvidence = (unit: TextUnit, citation: RecallCitation, maxChars = 1200): boolean => {
     const block = renderRecallEvidence(unit, maxChars);
-    const blockCost = estimateTokens(block);
-    const extra = estimateTokens(JSON.stringify(unit)) + estimateTokens(JSON.stringify(citation));
-    if (spentTokens + blockCost > input.tokenBudget || spentTokens + blockCost + wireExtras + extra > wireLimit) {
+    const newCitation = !citationKeys.has(citationKey(citation));
+    const cost = partChars(block) + jsonChars(leanUnit(unit)) + 1 + (newCitation ? jsonChars(citation) + 1 : 0);
+    if (cost > roomChars()) {
       truncated = true;
       return false;
     }
-    spentTokens += blockCost;
-    wireExtras += extra;
-    contextParts.push(block);
+    wireChars += cost;
+    packedEvidence.push({ block, unit, citation, cost });
     packedEvidenceIds.add(unit.id);
-    pushEvidence(unit);
-    addCitation(citation);
+    citationKeys.add(citationKey(citation));
     return true;
   };
 
   if (input.includeEvidence) {
-    for (const candidate of ordered) {
-      if (!packedNodeIds.has(candidate.node.id)) continue;
-      for (const item of evidenceByNode.get(candidate.node.id) ?? []) {
+    for (const entry of packed) {
+      for (const item of evidenceByNode.get(entry.candidate.node.id) ?? []) {
         if (packedEvidenceIds.has(item.id)) continue;
         const text = item.text.trim();
         if (!text || text === "---") continue;
-        if (!tryPackEvidence(item, { nodeId: candidate.node.id, sourceId: item.sourceId, textUnitId: item.id }, 2000)) break;
+        if (!tryPackEvidence(item, { nodeId: entry.candidate.node.id, sourceId: item.sourceId, textUnitId: item.id }, 2000)) break;
       }
     }
 
@@ -706,64 +849,47 @@ async function performRecallInner(
     }
   }
 
-  const edges = [...edgePool.values()].filter(
-    (edge) => packedNodeIds.has(edge.fromNodeId) && packedNodeIds.has(edge.toNodeId),
-  );
+  // Phase 3: leftover budget goes back to cut bodies, in rank order. The
+  // per-note caps above exist so one page cannot starve the rest of the pack;
+  // once everything has had its seat they have done their job, and a pack that
+  // reports truncated with budget still unspent is lying about why. A stale
+  // note whose successor is packed stays a teaser — the floor above owns it.
+  for (const entry of packed) {
+    if (!entry.rendered.contentTruncated || hasPackedSuccessor(entry.candidate.node.id)) continue;
+    const room = roomChars();
+    if (room < MIN_TOP_UP_CHARS) break;
+    const grow = input.bodies ? Math.floor(room / 2) : room;
+    const options = { ...entry.options, maxContentChars: entry.rendered.body.length + grow, ignoreCaps: true };
+    const fit = fitWithin(entry.candidate, options, entry.cost + room);
+    if (fit && fit.rendered.body.length > entry.rendered.body.length) replacePacked(entry, fit);
+  }
+  enforceFidelityFloor();
+  if (packed.some((entry) => entry.rendered.contentTruncated)) truncated = true;
 
-  const result: RecallResult = {
-    context: contextParts.join("\n").trimEnd(),
-    atoms,
-    edges,
-    evidence,
-    citations,
-    tokenBudget: input.tokenBudget,
-    spentTokens,
-    truncated,
-    ...(temporal.scope
-      ? { temporalScope: { ...temporal.scope, applied: "reweight" as const, searchQuery } }
-      : {}),
-  };
-  enforceRecallWireBudget(result);
+  // Backstop: measure what will actually be sent. The accounting above is
+  // exact up to counter digits, so this should never fire; if it does, the
+  // least relevant evidence goes first, then the lowest-ranked atom — never
+  // the first one.
+  let result = build();
+  while (jsonChars({ ...result, spentTokens: input.tokenBudget }) > budgetChars) {
+    truncated = true;
+    if (packedEvidence.length > 0) {
+      packedEvidence.pop();
+    } else if (packed.length > 1) {
+      const dropped = packed.pop();
+      if (dropped) packedById.delete(dropped.candidate.node.id);
+    } else {
+      break;
+    }
+    result = build();
+  }
+  result.truncated = truncated;
+  result.spentTokens = estimateTokens(JSON.stringify(result));
   // Provenance guard (backlog #9b): only the evidence that survived EVERY cut
-  // counts as served — units fetched but dropped by the budget or the wire
-  // guard were never shown, and a later citation of them was never "given" to
-  // the agent. Marking runs after enforceRecallWireBudget for exactly that.
+  // counts as served — units fetched but dropped by the budget were never
+  // shown, and a later citation of them was never "given" to the agent.
   if (result.evidence.length > 0) {
     await store.markTextUnitsServed(result.evidence.map((unit) => unit.id), context);
   }
   return result;
-}
-
-/**
- * Final wire guard: the token budget covers the whole serialized response,
- * not just the rendered context. Keep the payload within ~1.5× the budget by
- * shrinking neighbor teasers first, then dropping the least-relevant evidence
- * (query-ranked order puts it at the tail). The primary match is never cut.
- */
-function enforceRecallWireBudget(result: RecallResult): void {
-  const limit = Math.ceil(result.tokenBudget * WIRE_GUARD_RATIO);
-  if (estimateTokens(JSON.stringify(result)) <= limit) return;
-
-  result.truncated = true;
-  const fidelityFloorSuccessorIds = new Set(
-    result.edges
-      .filter((edge) => edge.predicate === "supersedes")
-      .map((edge) => edge.fromNodeId),
-  );
-  for (const atom of result.atoms) {
-    if (atom.hops === 0 || fidelityFloorSuccessorIds.has(atom.node.id)) continue;
-    const content = atom.node.content ?? "";
-    if (content.length > 240) {
-      atom.node.content = `${content.slice(0, 240)}\n…`;
-      atom.contentTruncated = true;
-    }
-  }
-  if (estimateTokens(JSON.stringify(result)) <= limit) return;
-
-  while (result.evidence.length > 0 && estimateTokens(JSON.stringify(result)) > limit) {
-    const dropped = result.evidence.pop();
-    if (dropped) {
-      result.citations = result.citations.filter((citation) => citation.textUnitId !== dropped.id);
-    }
-  }
 }

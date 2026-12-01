@@ -28,6 +28,8 @@ import {
   normalizeMatchToken,
   normalizeRetrievalQuery,
   retrievalQueryTerms,
+  namedTitlePhrases,
+  queryNamesTitle,
   tokenizeForMatch,
 } from "./queryNormalize.js";
 import type {
@@ -290,6 +292,7 @@ export class InMemoryGraphStore implements GraphStore {
     const terms = retrievalQueryTerms(input.query);
     const types = new Set(input.types ?? []);
     const slugQuery = query.replace(/\s+/g, "-");
+    const titlePhrases = new Set(namedTitlePhrases(input.query));
     const scored: Array<{ node: GraphNode; score: number; sequence: number }> = [];
     let sequence = 0;
     for (const node of this.nodes.values()) {
@@ -300,7 +303,9 @@ export class InMemoryGraphStore implements GraphStore {
       const summary = (node.summary ?? "").toLowerCase();
       const content = (node.content ?? "").toLowerCase();
       let score = 0;
+      const named = queryNamesTitle(titlePhrases, node.title);
       if (node.slug === slugQuery) score += 8;
+      if (named) score += 6;
       if (title.includes(query)) score += 4;
       if (summary.includes(query)) score += 2;
       if (content.includes(query)) score += 1;
@@ -312,7 +317,7 @@ export class InMemoryGraphStore implements GraphStore {
       }
       if (score === 0) continue;
       // Giant catalog/log pages only surface on a title or slug match.
-      if ((node.content?.length ?? 0) > GIANT_CONTENT_CHARS && !title.includes(query) && node.slug !== slugQuery) {
+      if ((node.content?.length ?? 0) > GIANT_CONTENT_CHARS && !title.includes(query) && !named && node.slug !== slugQuery) {
         continue;
       }
       scored.push({ node, score, sequence });

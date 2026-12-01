@@ -50,6 +50,8 @@ function fakeStore(nodes: GraphNode[], answer: (query: string) => GraphNode[]) {
       citations: [],
       tokenBudget: input.tokenBudget ?? 0,
       spentTokens: 0,
+      contextTokens: 0,
+      weakMatch: false,
       truncated: false,
     }),
   };
