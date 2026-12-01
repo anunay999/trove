@@ -106,13 +106,16 @@ const maintenance = (kind: GraphJobKind, owner: string | null, throttleSeconds: 
  * owner's missing rows is cheaper than one per tenant. Dreaming writes on its
  * own, so it is scheduled only per owner and only with TROVE_DREAM=1.
  */
+/** A scheduled dream writes no pages (they add notes) and retires what something newer replaced. */
+const SCHEDULED_DREAM = { pages: false, retireSupersededAfterDays: 7, keepSeries: 3 };
+
 export function maintenanceRequests(changes: { lint?: boolean; embeddings?: boolean }, scope: OwnerScope): JobRequest[] {
   const owner = scope.scoped ? scope.ownerId : null;
   const requests: JobRequest[] = [];
   if (changes.lint) requests.push(maintenance("lint_graph", owner, lintMinIntervalSeconds()));
   if (changes.embeddings) requests.push(maintenance("refresh_embeddings", null, 0));
   requests.push(maintenance("recall_self_test", owner, selfTestMinIntervalSeconds()));
-  if (owner && optedIn(process.env.TROVE_DREAM)) requests.push(maintenance("dream", owner, DREAM_MIN_INTERVAL_SECONDS));
+  if (owner && optedIn(process.env.TROVE_DREAM)) requests.push(maintenance("dream", owner, DREAM_MIN_INTERVAL_SECONDS, SCHEDULED_DREAM));
   return requests;
 }
 

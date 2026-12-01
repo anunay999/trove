@@ -1687,6 +1687,11 @@ export class PgGraphStore implements GraphStore {
     return { tombstoned };
   }
 
+  async spaceKind(ownerId: string): Promise<"private" | "shared" | null> {
+    const result = await this.pool.query("select kind from space where id = $1", [ownerId]);
+    return (result.rows[0]?.kind as "private" | "shared" | undefined) ?? null;
+  }
+
   async restoreNodes(ids: string[], context?: GraphOperationContext): Promise<{ restored: string[]; edgeIds: string[] }> {
     const restored: string[] = [];
     const edgeIds: string[] = [];
