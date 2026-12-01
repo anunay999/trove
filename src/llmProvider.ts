@@ -20,7 +20,9 @@ import { usageFrom } from "./tracing.js";
  * a column. So embeddings keep reading OPENAI_API_KEY directly (src/embeddings.ts)
  * and nothing here should ever be wired into them.
  *
- * PRECEDENCE. OpenRouter wins when its key is present: one key, many cheap
+ * PRECEDENCE. TROVE_LLM_PROVIDER, when set, names the provider outright and an
+ * unknown value or a missing key for it means no provider. Unset, BASETEN_API_KEY wins when present: naming it is a deliberate choice
+ * of Baseten's OpenAI-compatible Model APIs. Otherwise OpenRouter wins when its key is present: one key, many cheap
  * models, same chat-completions shape. The exception is a deployment that has
  * named an endpoint on purpose — OPENAI_API_KEY *and* an explicit
  * OPENAI_BASE_URL — which is someone pointing at a specific gateway and must
@@ -37,10 +39,13 @@ export type LlmProvider = {
    * namespaces the same model as "openai/gpt-4o-mini".
    */
   openRouter: boolean;
+  /** True when the endpoint is Baseten, whose model ids are namespaced like "zai-org/GLM-5.3-Flash". */
+  baseten?: boolean;
 };
 
 const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 const OPENAI_BASE = "https://api.openai.com/v1";
+const BASETEN_BASE = "https://inference.baseten.co/v1";
 
 /**
  * The endpoint for LLM calls, or null when this deployment has no LLM key at
@@ -48,18 +53,24 @@ const OPENAI_BASE = "https://api.openai.com/v1";
  * same as wanting chat, reranking or the judge, and each keeps its own flag.
  */
 export function resolveLlmProvider(): LlmProvider | null {
+  // TROVE_LLM_PROVIDER names the provider outright (baseten|openrouter|openai), so swapping is one variable; unset keeps the key-based order below.
+  const choice = process.env.TROVE_LLM_PROVIDER?.trim().toLowerCase() || null;
+  const basetenKey = process.env.BASETEN_API_KEY?.trim();
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
   const openAiKey = process.env.OPENAI_API_KEY?.trim();
   const explicitBase = process.env.OPENAI_BASE_URL?.trim();
+  const baseten = (): LlmProvider | null => (basetenKey ? { apiKey: basetenKey, baseUrl: BASETEN_BASE, openRouter: false, baseten: true } : null);
+  const openRouter = (base = OPENROUTER_BASE): LlmProvider | null => (openRouterKey ? { apiKey: openRouterKey, baseUrl: base.replace(/\/$/, ""), openRouter: true } : null);
+  const openAi = (): LlmProvider | null => (openAiKey ? { apiKey: openAiKey, baseUrl: (explicitBase || OPENAI_BASE).replace(/\/$/, ""), openRouter: false } : null);
 
+  if (choice === "baseten") return baseten();
+  if (choice === "openrouter") return openRouter();
+  if (choice === "openai") return openAi();
+  if (choice) return null;
+
+  if (basetenKey) return baseten();
   const useOpenRouter = Boolean(openRouterKey) && (!openAiKey || !explicitBase);
-  const apiKey = useOpenRouter ? openRouterKey : openAiKey;
-  if (!apiKey) return null;
-
-  const baseUrl = useOpenRouter
-    ? explicitBase || OPENROUTER_BASE
-    : explicitBase || OPENAI_BASE;
-  return { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), openRouter: useOpenRouter };
+  return useOpenRouter ? openRouter(explicitBase || OPENROUTER_BASE) : openAi();
 }
 
 /**
@@ -72,6 +83,7 @@ export function resolveLlmProvider(): LlmProvider | null {
  * else.
  */
 export function defaultUtilityModel(provider: LlmProvider): string {
+  if (provider.baseten) return "deepseek-ai/DeepSeek-V4.1-Flash";
   return provider.openRouter ? "openai/gpt-4o-mini" : "gpt-4o-mini";
 }
 

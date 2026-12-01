@@ -27,6 +27,8 @@ function withEnv<T>(vars: Record<string, string | undefined>, run: () => T): T {
 }
 
 const CLEAR = {
+  TROVE_LLM_PROVIDER: undefined,
+  BASETEN_API_KEY: undefined,
   OPENAI_API_KEY: undefined,
   OPENROUTER_API_KEY: undefined,
   OPENAI_BASE_URL: undefined,
@@ -76,6 +78,32 @@ describe("llm provider resolution", () => {
     withEnv({ ...CLEAR, OPENAI_API_KEY: "sk-1", OPENAI_BASE_URL: "https://gateway.example/v1/" }, () => {
       assert.equal(resolveLlmProvider()?.baseUrl, "https://gateway.example/v1");
     });
+  });
+
+  it("uses Baseten when its key is set, over OpenRouter and OpenAI", () => {
+    withEnv({ ...CLEAR, BASETEN_API_KEY: "bt", OPENROUTER_API_KEY: "or", OPENAI_API_KEY: "oa" }, () => {
+      const provider = resolveLlmProvider();
+      assert.equal(provider?.apiKey, "bt");
+      assert.equal(provider?.baseUrl, "https://inference.baseten.co/v1");
+      assert.equal(provider?.baseten, true);
+      assert.equal(provider?.openRouter, false);
+      assert.equal(defaultUtilityModel(provider!), "deepseek-ai/DeepSeek-V4.1-Flash");
+    });
+  });
+
+  it("swaps provider with TROVE_LLM_PROVIDER alone, keeping every key in place", () => {
+    const keys = { ...CLEAR, BASETEN_API_KEY: "bt", OPENROUTER_API_KEY: "or", OPENAI_API_KEY: "oa" };
+    withEnv({ ...keys, TROVE_LLM_PROVIDER: "openrouter" }, () => {
+      assert.equal(resolveLlmProvider()?.apiKey, "or");
+      assert.equal(resolveLlmProvider()?.baseUrl, "https://openrouter.ai/api/v1");
+    });
+    withEnv({ ...keys, TROVE_LLM_PROVIDER: "openai" }, () => assert.equal(resolveLlmProvider()?.apiKey, "oa"));
+    withEnv({ ...keys, TROVE_LLM_PROVIDER: " Baseten " }, () => assert.equal(resolveLlmProvider()?.baseten, true));
+  });
+
+  it("names no provider when the chosen one has no key or the choice is unknown", () => {
+    withEnv({ ...CLEAR, OPENROUTER_API_KEY: "or", TROVE_LLM_PROVIDER: "baseten" }, () => assert.equal(resolveLlmProvider(), null));
+    withEnv({ ...CLEAR, OPENROUTER_API_KEY: "or", TROVE_LLM_PROVIDER: "anthropic" }, () => assert.equal(resolveLlmProvider(), null));
   });
 
   it("names the utility model the way the resolved provider names it", () => {
