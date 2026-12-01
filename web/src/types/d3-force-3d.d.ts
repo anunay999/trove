@@ -25,6 +25,7 @@ declare module "d3-force-3d" {
   export function forceX(x?: Accessor<number>): PositionForce;
   export function forceY(y?: Accessor<number>): PositionForce;
   export function forceZ(z?: Accessor<number>): PositionForce;
+  export function forceRadial(radius: Accessor<number>, x?: number, y?: number): Force;
   export function forceCenter(): Force;
   export function forceManyBody(): Force;
   export function forceLink(links?: any[]): LinkForce;

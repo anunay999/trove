@@ -20,10 +20,11 @@ function stubStorage(initial: Record<string, string> = {}, blocked = false) {
 
 test("a layout saved under the old forces is not restored, and is cleared on the next save", () => {
   const old = JSON.stringify({ owner: "u1", savedAt: Date.now(), nodes: [["a", 1, 2]] });
-  const store = stubStorage({ "trove:graph-layout:v1": old });
+  const store = stubStorage({ "trove:graph-layout:v1": old, "trove:graph-layout:v2": old });
   assert.equal(loadLayout("u1"), null);
   saveLayout("u1", [{ id: "a", x: 10.4, y: -3.6 }]);
   assert.equal(store.has("trove:graph-layout:v1"), false);
+  assert.equal(store.has("trove:graph-layout:v2"), false);
   assert.deepEqual([...(loadLayout("u1") ?? [])], [["a", { x: 10, y: -4 }]]);
 });
 
