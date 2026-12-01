@@ -5,6 +5,7 @@
 | | |
 |---|---|
 | `thesis/` | **The Trove thesis harness** — does the graph earn its complexity? |
+| `doctor-eval/` | Memory-doctor judgments (duplicate/supersedes/contradicts, retire, merge) scored per model on Baseten; see `docs/memory-doctor.md` |
 | `FINDINGS.md` | Record of the LongMemEval/MemoryBench pilot: what it found, what it fixed, and why no number from it belongs on the website |
 | `extraction-recall.ts` | Write-path loss: are ground-truth terms surviving into atoms? |
 | `diagnose-recall.ts` | Retrieval-level probe for a single query — grep, three search modes, distance sweep |
