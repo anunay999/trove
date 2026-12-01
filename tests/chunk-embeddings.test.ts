@@ -362,6 +362,90 @@ describe("vector count on a realistic source", { skip: !hasPostgres() }, () => {
   });
 });
 
+describe("the chunk embedding backlog", { skip: !hasPostgres() }, () => {
+  let sourceId = "";
+  let run = 0;
+
+  /** One refresh_embeddings job, as the background worker runs it. */
+  async function refresh(): Promise<{ missing: number; embedded: number }> {
+    run += 1;
+    const job = await store.enqueueJob({
+      kind: "refresh_embeddings",
+      payload: { reason: "backlog_test" },
+      priority: 40,
+      dedupeKey: `chunk-embeddings:backlog:${stamp}:${run}`,
+    }, context);
+    const result = (await store.runJob({ jobId: job.id }, context))?.result as { missingBefore: { textChunks: number }; embedded: { textChunks: number } };
+    return { missing: result.missingBefore.textChunks, embedded: result.embedded.textChunks };
+  }
+
+  type ChunkRow = { id: string; content_sha256: string; embedded_model: string | null; embedded_sha256: string | null; fake_vectors: number };
+  const chunks = (): Promise<ChunkRow[]> => withClient(async (client) => (await client.query<ChunkRow>(
+    `select tc.id, tc.content_sha256, tc.embedded_model, tc.embedded_sha256,
+            (select count(*)::int from embedding e
+             where e.owner_table = 'text_chunk' and e.owner_id = tc.id and e.model = 'fake' and e.content_sha256 = tc.content_sha256) as fake_vectors
+     from text_chunk tc where tc.source_id = $1 order by tc.ordinal`,
+    [sourceId],
+  )).rows);
+
+  before(async () => {
+    const ingested = await store.ingest({
+      kind: "agent_note",
+      title: `Backlog fixture ${stamp}`,
+      contentText: [`# Backlog ${stamp}`, "## One", "The first section explains how a lease is taken.", "## Two", "The second section explains how a lease is released."].join("\n"),
+      metadata: { smoke: true },
+    }, context);
+    sourceId = ingested.source.id;
+    await drainJobs();
+    await refresh();
+  });
+
+  it("stamps every embedded chunk with the model and content it was embedded with", async () => {
+    const rows = await chunks();
+    assert.ok(rows.length >= 2, `fixture: expected one chunk per section, got ${rows.length}`);
+    for (const row of rows) {
+      assert.equal(row.fake_vectors, 1);
+      assert.equal(row.embedded_model, "fake");
+      assert.equal(row.embedded_sha256, row.content_sha256);
+    }
+  });
+
+  it("stamps chunks embedded before the stamp existed without embedding them again", async () => {
+    await withClient((client) => client.query("update text_chunk set embedded_model = null, embedded_sha256 = null where source_id = $1", [sourceId]));
+    assert.deepEqual(await refresh(), { missing: 0, embedded: 0 });
+    for (const row of await chunks()) assert.equal(row.embedded_sha256, row.content_sha256);
+  });
+
+  it("re-embeds a stamped chunk whose content changed", async () => {
+    const [first] = await chunks();
+    await withClient((client) => client.query(
+      "update text_chunk set text = text || ' [redacted]', content_sha256 = $2 where id = $1",
+      [first?.id, `changed-${stamp}`],
+    ));
+    assert.deepEqual(await refresh(), { missing: 1, embedded: 1 });
+    const changed = (await chunks()).find((row) => row.id === first?.id);
+    assert.equal(changed?.fake_vectors, 1, "the changed content got no vector");
+    await refresh();
+    assert.equal((await chunks()).find((row) => row.id === first?.id)?.embedded_sha256, `changed-${stamp}`);
+  });
+
+  it("re-embeds chunks stamped under another model, sorting before or after the current one", async () => {
+    const rows = await chunks();
+    await withClient(async (client) => {
+      for (const [index, model] of ["aaa-older-model", "zzz-other-model"].entries()) {
+        await client.query("update embedding set model = $2 where owner_table = 'text_chunk' and owner_id = $1", [rows[index]?.id, model]);
+        await client.query("update text_chunk set embedded_model = $2 where id = $1", [rows[index]?.id, model]);
+      }
+    });
+    assert.deepEqual(await refresh(), { missing: 2, embedded: 2 });
+    await refresh();
+    for (const row of (await chunks()).slice(0, 2)) {
+      assert.equal(row.fake_vectors, 1);
+      assert.equal(row.embedded_model, "fake");
+    }
+  });
+});
+
 describe("driver parity for the chunk grain", () => {
   it("reports the chunk grain in the refresh job result on both drivers", async () => {
     const job = await store.enqueueJob({

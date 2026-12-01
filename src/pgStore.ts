@@ -132,6 +132,61 @@ const CHUNK_BUILD_SOURCES_PER_RUN = 50;
  */
 const TEXT_UNIT_VECTOR_RETIRE_PER_RUN = 500;
 
+/** How many already-embedded but unstamped chunks one refresh_embeddings run stamps (production had 223k to backfill). */
+const CHUNK_STAMP_PER_RUN = 20_000;
+
+/** The model a chunk's current content is embedded under, or null: the expression migration 029 indexes. */
+const chunkEmbeddedUnder = (alias: string): string =>
+  `(case when ${alias}.embedded_sha256 = ${alias}.content_sha256 then ${alias}.embedded_model end)`;
+
+/** A chunk not stamped as embedded under model $1; `< or >` spells `<>` so the btree can serve it. */
+const chunkUnstamped = (alias: string): string => {
+  const under = chunkEmbeddedUnder(alias);
+  return `(${under} is null or ${under} < $1 or ${under} > $1)`;
+};
+
+/** A vector for this chunk's current content under model $1: the authoritative check, run only on unstamped chunks. */
+const chunkHasVector = (alias: string): string => `exists (
+    select 1 from embedding e
+    where e.owner_table = 'text_chunk'
+      and e.owner_id = ${alias}.id
+      and e.model = $1
+      and e.content_sha256 = ${alias}.content_sha256
+  )`;
+
+/** Stamp unstamped chunks that already have their vector. Params: model, owner or null, batch size. */
+export const STAMP_EMBEDDED_TEXT_CHUNKS_SQL = `update text_chunk tc
+  set embedded_model = e.model, embedded_sha256 = e.content_sha256
+  from embedding e
+  where e.owner_table = 'text_chunk'
+    and e.owner_id = tc.id
+    and e.model = $1
+    and e.content_sha256 = tc.content_sha256
+    and tc.id in (
+      select c.id from text_chunk c
+      where ($2::uuid is null or c.owner_id = $2)
+        and ${chunkUnstamped("c")}
+        and ${chunkHasVector("c")}
+      limit $3
+      for update of c skip locked
+    )`;
+
+/** Chunks still needing a vector under model $1. Params: model, owner or null. */
+export const TEXT_CHUNK_BACKLOG_COUNT_SQL = `select count(*)::int as count
+  from text_chunk tc
+  where ($2::uuid is null or tc.owner_id = $2)
+    and ${chunkUnstamped("tc")}
+    and not ${chunkHasVector("tc")}`;
+
+/** The newest chunks still needing a vector under model $1. Params: model, limit, owner or null. */
+export const TEXT_CHUNK_BACKLOG_SQL = `select tc.id, tc.content_sha256, tc.owner_id as tenant_id, concat_ws(E'\\n\\n', nullif(tc.context_prefix, ''), tc.text) as text
+  from text_chunk tc
+  where ($3::uuid is null or tc.owner_id = $3)
+    and ${chunkUnstamped("tc")}
+    and not ${chunkHasVector("tc")}
+  order by tc.created_at desc
+  limit $2`;
+
 /**
  * The SQL text of the lexical and grep arms lives at module level so
  * tests/query-plans.test.ts can EXPLAIN the exact statements production runs
@@ -1230,19 +1285,26 @@ export class PgGraphStore implements GraphStore {
   ): Promise<TextQuoteMatch[]> {
     const scope = ownerScope(context);
     const limit = Math.max(1, Math.min(25, Math.trunc(input.limit ?? 8)));
+    // Only the filters that apply: a catch-all `$n is null or col = $n` gets a generic plan that cannot use text_unit_source_idx or the pkey.
+    const filters = (params: unknown[]): string => {
+      const bind = (value: unknown): string => `$${params.push(value)}`;
+      return [
+        scope.scoped ? ` and owner_id = any(${bind(scope.readOwnerIds)}::uuid[])` : "",
+        input.sourceId != null ? ` and source_id = ${bind(input.sourceId)}::uuid` : "",
+        input.textUnitId != null ? ` and id = ${bind(input.textUnitId)}::uuid` : "",
+      ].join("");
+    };
     // Exact: verbatim containment, case-insensitive. The escaped ILIKE is the
     // trigram-indexable prefilter; without it every call seq-scanned text_unit.
+    const exactParams: unknown[] = [input.quote, limit, input.quote.replace(/[\\%_]/g, "\\$&")];
     const exact = await this.pool.query(
       `select id, source_id, ordinal, section_path, char_start, char_end, text, content_sha256
        from text_unit
-       where ($2 or owner_id = any($3::uuid[]))
-         and ($4::uuid is null or source_id = $4)
-         and ($5::uuid is null or id = $5)
-         and text ilike '%' || $7 || '%' escape '\\'
-         and position(lower($1) in lower(text)) > 0
+       where text ilike '%' || $3 || '%' escape '\\'
+         and position(lower($1) in lower(text)) > 0${filters(exactParams)}
        order by created_at desc, ordinal
-       limit $6`,
-      [input.quote, !scope.scoped, scope.readOwnerIds, input.sourceId ?? null, input.textUnitId ?? null, limit, input.quote.replace(/[\\%_]/g, "\\$&")],
+       limit $2`,
+      exactParams,
     );
     if (exact.rows.length > 0) {
       return exact.rows.map((row): TextQuoteMatch => ({ unit: mapTextUnit(row), match: "exact", score: 1 }));
@@ -1253,6 +1315,7 @@ export class PgGraphStore implements GraphStore {
     // helper the weak-evidence lint uses — one scoring rule, two call sites.
     if (contentTerms(input.quote).length === 0) return [];
     const vectors = await this.searchVectors();
+    const fuzzyParams: unknown[] = [input.quote];
     const fuzzy = await this.pool.query(
       `with q as (
          select coalesce(
@@ -1265,13 +1328,10 @@ export class PgGraphStore implements GraphStore {
               ts_rank_cd(${unitVector(vectors)}, q.query) as rank
        from text_unit
        cross join q
-       where ($2 or owner_id = any($3::uuid[]))
-         and ($4::uuid is null or source_id = $4)
-         and ($5::uuid is null or id = $5)
-         and ${unitVector(vectors)} @@ q.query
+       where ${unitVector(vectors)} @@ q.query${filters(fuzzyParams)}
        order by rank desc
        limit 25`,
-      [input.quote, !scope.scoped, scope.readOwnerIds, input.sourceId ?? null, input.textUnitId ?? null],
+      fuzzyParams,
     );
     return fuzzy.rows
       .map((row): TextQuoteMatch => ({
@@ -2904,6 +2964,8 @@ export class PgGraphStore implements GraphStore {
     // batched, and it is what makes the per-line backfill retirement below safe
     // to run — a source is never left with neither grain indexed.
     const chunkedSources = await this.buildMissingTextChunks(ownerId);
+    // Stamp last run's embeds (and pre-029 rows) so the counts below only walk chunks that truly wait.
+    await this.pool.query(STAMP_EMBEDDED_TEXT_CHUNKS_SQL, [model, ownerId, CHUNK_STAMP_PER_RUN]);
 
     // Only the owner types the backfill actually embeds (and search actually
     // reads) are counted; whole-source vectors are a future feature, and
@@ -2924,19 +2986,7 @@ export class PgGraphStore implements GraphStore {
            )`,
         [model, ownerId],
       ),
-      this.pool.query(
-        `select count(*)::int as count
-         from text_chunk tc
-         where ($2::uuid is null or tc.owner_id = $2)
-           and not exists (
-             select 1 from embedding e
-             where e.owner_table = 'text_chunk'
-               and e.owner_id = tc.id
-               and e.model = $1
-               and e.content_sha256 = tc.content_sha256
-           )`,
-        [model, ownerId],
-      ),
+      this.pool.query(TEXT_CHUNK_BACKLOG_COUNT_SQL, [model, ownerId]),
     ]);
 
     const missing = {
@@ -3110,18 +3160,7 @@ export class PgGraphStore implements GraphStore {
     // computed over exactly this concatenation — so a retitled source or a
     // moved section re-embeds through the same not-exists check.
     const textChunkRows = remaining === 0 || missing.textChunks === 0 ? { rows: [] } : await this.pool.query(
-      `select tc.id, tc.content_sha256, tc.owner_id as tenant_id, concat_ws(E'\n\n', nullif(tc.context_prefix, ''), tc.text) as text
-       from text_chunk tc
-       where ($3::uuid is null or tc.owner_id = $3)
-         and not exists (
-           select 1 from embedding e
-           where e.owner_table = 'text_chunk'
-             and e.owner_id = tc.id
-             and e.model = $1
-             and e.content_sha256 = tc.content_sha256
-         )
-       order by tc.created_at desc
-       limit $2`,
+      TEXT_CHUNK_BACKLOG_SQL,
       [provider.model, remaining, ownerId],
     );
 

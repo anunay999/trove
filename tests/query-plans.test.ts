@@ -3,8 +3,12 @@ import { readFile } from "node:fs/promises";
 import { after, describe, it } from "node:test";
 import pg from "pg";
 import {
+  PgGraphStore,
   SEARCH_VECTORS_FILLED_SQL,
   SEMANTIC_UNIT_SEARCH_SQL,
+  STAMP_EMBEDDED_TEXT_CHUNKS_SQL,
+  TEXT_CHUNK_BACKLOG_COUNT_SQL,
+  TEXT_CHUNK_BACKLOG_SQL,
   grepIndexLiteral,
   grepNodeSql,
   grepUnitSql,
@@ -109,7 +113,7 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
         created_at timestamptz not null default now()
       );
       create table embedding (
-        id serial primary key, owner_id int, owner_table text, model text, embedding vector(${DIMS})
+        id serial primary key, owner_id int, owner_table text, model text, embedding vector(${DIMS}), content_sha256 text
       );
     `);
     await probe.query(`
@@ -164,10 +168,15 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     // The trigram indexes come from the migration file itself, so a lexical
     // plan can only pass here if the migration really creates what it needs.
     await probe.query(await readFile(new URL("../db/migrations/015_lexical_indexes.sql", import.meta.url), "utf8"));
+    // Likewise the chunk embedding stamp and its index; all but ten chunks are stamped, as in steady state.
+    for (const file of ["029_text_chunk_stamp_1_columns.sql", "029_text_chunk_stamp_2_index.sql"]) {
+      await probe.query(await readFile(new URL(`../db/migrations/${file}`, import.meta.url), "utf8"));
+    }
+    await probe.query(`update text_chunk set embedded_model = 'm1', embedded_sha256 = content_sha256 where id > 10`);
     // Stored search vectors and their indexes, from the migrations themselves; rows stay null until a test backfills them.
     await probe.query(await readFile(new URL("../db/migrations/028_stored_search_vectors.sql", import.meta.url), "utf8"));
-    await probe.query(await readFile(new URL("../db/migrations/029_text_unit_search_tsv_idx.sql", import.meta.url), "utf8"));
-    await probe.query(await readFile(new URL("../db/migrations/030_text_unit_search_tsv_null_idx.sql", import.meta.url), "utf8"));
+    await probe.query(await readFile(new URL("../db/migrations/030_text_unit_search_tsv_idx.sql", import.meta.url), "utf8"));
+    await probe.query(await readFile(new URL("../db/migrations/031_text_unit_search_tsv_null_idx.sql", import.meta.url), "utf8"));
     await probe.query(`create index text_unit_source_idx on text_unit(source_id, ordinal)`);
     await probe.query(`analyze node_revision; analyze node; analyze text_unit; analyze text_chunk; analyze source; analyze embedding`);
   };
@@ -381,6 +390,86 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     // full Index Scan of node_revision_pkey feeding a hash join — no "Seq Scan"
     // in the text, every revision still read. Only the positive check catches it.
     assert.match(plan, /node_revision_content_trgm_idx/, `grep is not using the revision trigram index. Plan:\n${plan}`);
+  });
+
+  // The refresh job's chunk backlog ran in production at 8.2 s mean (116 s max)
+  // for the select and 2 s for the count: both anti-joined every chunk, reading
+  // the whole ~350 MB text_chunk heap, to find a few hundred waiting rows.
+  it("the chunk embedding backlog count and select reach text_chunk through the stamp index", async () => {
+    for (const [name, sql, params] of [
+      ["count", TEXT_CHUNK_BACKLOG_COUNT_SQL, ["m1", null]],
+      ["select", TEXT_CHUNK_BACKLOG_SQL, ["m1", 256, null]],
+    ] as const) {
+      const plan = await planOf(sql, [...params]);
+      assert.match(plan, /text_chunk_embedded_under_idx/, `the backlog ${name} walks every chunk instead of the stamp index. Plan:\n${plan}`);
+      assert.doesNotMatch(plan, /Seq Scan on text_chunk/, `the backlog ${name} scans every chunk. Plan:\n${plan}`);
+    }
+  });
+
+  it("stamping already-embedded chunks reaches text_chunk through the stamp index", async () => {
+    const plan = await planOf(STAMP_EMBEDDED_TEXT_CHUNKS_SQL, ["m1", null, 20_000]);
+    assert.match(plan, /text_chunk_embedded_under_idx/, `the stamp walks every chunk. Plan:\n${plan}`);
+    assert.doesNotMatch(plan, /Seq Scan on text_chunk/, `the stamp scans every chunk. Plan:\n${plan}`);
+  });
+
+  it("a quote lookup given a source or a unit can plan on that index under a generic plan", async () => {
+    // Production ids are uuids, unlike the int fixture above, so this case gets
+    // its own text_unit in a separate schema.
+    await probe.query(`
+      create schema quote_plan;
+      create table quote_plan.text_unit (
+        id uuid primary key, source_id uuid not null, ordinal int not null, section_path text[], char_start int,
+        char_end int, text text not null, content_sha256 text not null, owner_id uuid,
+        created_at timestamptz not null default now()
+      );
+      insert into quote_plan.text_unit (id, source_id, ordinal, text, content_sha256, owner_id)
+        select gen_random_uuid(), ('00000000-0000-0000-0000-' || lpad((g / 10)::text, 12, '0'))::uuid, g % 10,
+               'unit ' || g || ' carries a whole sentence of prose', 'sha' || g, '${SMALL_OWNER}'::uuid
+        from generate_series(1, ${ROWS}) g;
+      create index text_unit_source_idx on quote_plan.text_unit(source_id, ordinal);
+      create index text_unit_text_trgm_idx on quote_plan.text_unit using gin (text gin_trgm_ops);
+      create index text_unit_search_idx on quote_plan.text_unit using gin(to_tsvector('english', text));
+      analyze quote_plan.text_unit;
+    `);
+
+    // Record the statements resolveTextQuote sends; returning no rows makes it
+    // run the fuzzy fallback too.
+    const store = new PgGraphStore({ connectionString: databaseUrl as string, reconcileJudge: null, reranker: null, embeddings: null });
+    const sent: string[] = [];
+    const real = (store as unknown as { pool: pg.Pool }).pool;
+    (store as unknown as { pool: unknown }).pool = {
+      query: async (sql: string) => {
+        sent.push(sql);
+        return { rows: [] };
+      },
+    };
+    await real.end();
+
+    const context = { ownerId: SMALL_OWNER };
+    const sourceId = "00000000-0000-0000-0000-000000000007";
+    const textUnitId = "00000000-0000-0000-0000-0000000000aa";
+    const cases = [
+      { input: { quote: "carries a whole sentence", sourceId }, index: /text_unit_source_idx/ },
+      { input: { quote: "carries a whole sentence", textUnitId }, index: /text_unit_pkey/ },
+    ];
+    try {
+      await probe.query(`set search_path = quote_plan, public`);
+      await probe.query(`set enable_seqscan = off`);
+      for (const { input, index } of cases) {
+        sent.length = 0;
+        await store.resolveTextQuote(input, context);
+        assert.equal(sent.length, 2, "expected the exact lookup and its fuzzy fallback");
+        for (const sql of sent) {
+          // The plan a reused prepared statement gets, with the parameters unknown.
+          const explained = await probe.query(`explain (generic_plan, costs off) ${sql}`);
+          const plan = explained.rows.map((row) => String(row["QUERY PLAN"])).join("\n");
+          // A BitmapAnd with the text index is fine; what regressed is having no path to this index at all.
+          assert.match(plan, index, `a quote lookup given ${Object.keys(input)[1]} cannot use its index. Plan:\n${plan}`);
+        }
+      }
+    } finally {
+      await probe.query(`reset search_path`);
+    }
   });
 
   it("grepIndexLiteral only extracts a run every match must contain", () => {

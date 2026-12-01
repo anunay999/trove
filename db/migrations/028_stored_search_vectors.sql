@@ -38,10 +38,10 @@ create trigger node_revision_search_tsv
   before insert or update of content on node_revision
   for each row execute function node_revision_search_tsv();
 
--- Small tables and an all-null column, so these plain builds take milliseconds; text_unit builds concurrently in 029.
+-- Small tables and an all-null column, so these plain builds take milliseconds; text_unit builds concurrently in 030.
 create index if not exists node_search_tsv_idx on node using gin (search_tsv) where deleted_at is null;
 create index if not exists node_revision_search_tsv_idx on node_revision using gin (search_tsv);
 
--- Lets search ask "is the backfill done?" with an index probe; empty once it is (text_unit's is 030).
+-- Lets search ask "is the backfill done?" with an index probe; empty once it is (text_unit's is 031).
 create index if not exists node_search_tsv_null_idx on node (id) where search_tsv is null;
 create index if not exists node_revision_search_tsv_null_idx on node_revision (id) where search_tsv is null;

@@ -12,8 +12,7 @@
  *
  * The standard answer is a second, more expensive pass over the small candidate
  * set the cheap pass produced: Zep, Hindsight and Anthropic all rerank. The
- * honest caveat, and the reason this is opt-in rather than assumed: the
- * published gains are plain cross-encoder distillation, not anything clever
+ * honest caveat: the published gains are plain cross-encoder distillation, not anything clever
  * about time or graphs. This module buys the ordinary version of that win and
  * nothing more.
  *
@@ -21,12 +20,11 @@
  *
  * - PROVIDER INTERFACE. `Reranker` is a function type, injected at the call
  *   site, so tests reorder a known candidate set with zero network.
- * - ON WITH A PROVIDER. Whatever LLM key the deployment already has switches
- *   this on (src/llmProvider.ts resolves it); `TROVE_RECALL_RERANK=0` turns
- *   it off,
- *   because switching it on adds an LLM call to the latency of every recall —
- *   the interactive path, not a background job. With the flag unset recall is
- *   byte-identical to what it was before this module existed.
+ * - ON WITH A PROVIDER. With `TROVE_RECALL_RERANK` unset, any LLM key the
+ *   deployment has (src/llmProvider.ts) switches this on, which adds an LLM
+ *   call to every recall and makes its order non-deterministic.
+ *   `TROVE_RECALL_RERANK=0` turns it off; only then is recall byte-identical
+ *   to what it was before this module existed.
  * - ONE CALL, BATCHED. Every candidate is scored in a single request, and the
  *   text each contributes is capped (RERANK_CANDIDATE_CHARS) so the prompt is
  *   bounded by construction rather than by whatever happens to be in the graph.

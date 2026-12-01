@@ -248,30 +248,32 @@ export function GraphView({
     };
   }, [snapshot, savedLayout]);
 
-  // Obsidian-style balance. The library's default forces give a stringy,
-  // unevenly-clumped sprawl: hubs fling their leaves into long tendrils and
-  // nothing keeps orphans from drifting off. We reshape the simulation into a
-  // contained, evenly-spaced disc with four changes — a capped-range charge so
-  // repulsion stays local, loose link springs, a collision force for even
-  // spacing (the core of the look), and gentle gravity toward the origin so
-  // tendrils and orphans stay in the frame.
+  // Links shape the layout: leaves sit tight around their hub, hubs repel each
+  // other into separate clusters, and collision and gravity only prevent overlap
+  // and keep orphans in frame.
   useEffect(() => {
     const graph = graphRef.current;
     if (!graph || data.nodes.length === 0) return;
     const radiusOf = (node: VizNode) => 2.5 + Math.sqrt((node.degree ?? 0) + 1) * 1.3;
+    const degreeOf = (end: string | VizNode) => (typeof end === "string" ? 1 : Math.max(1, end.degree));
+    const linkMinDegree = (link: VizLink) => Math.min(degreeOf(link.source), degreeOf(link.target));
 
     graph
       .d3Force("charge")
-      ?.strength((node: VizNode) => -(40 + (node.degree ?? 0) * 5))
-      .distanceMax(300)
+      ?.strength((node: VizNode) => -(20 + Math.sqrt(node.degree ?? 0) * 12))
+      .distanceMax(900)
       .theta(0.9);
-    graph.d3Force("link")?.distance(42).strength(0.4);
+    graph
+      .d3Force("link")
+      ?.distance((link: VizLink) => 16 + Math.sqrt(linkMinDegree(link)) * 4)
+      .strength((link: VizLink) => 1 / Math.sqrt(linkMinDegree(link)));
     graph.d3Force(
       "collide",
-      forceCollide().radius((node: VizNode) => radiusOf(node) + 6).strength(0.9).iterations(2),
+      forceCollide().radius((node: VizNode) => radiusOf(node) + 1.5).strength(0.7).iterations(1),
     );
-    graph.d3Force("x", forceX(0).strength(0.05));
-    graph.d3Force("y", forceY(0).strength(0.05));
+    const pull = (node: VizNode) => (node.degree === 0 ? 0.08 : 0.015);
+    graph.d3Force("x", forceX(0).strength(pull));
+    graph.d3Force("y", forceY(0).strength(pull));
 
     // Re-shape from the new forces, and let onEngineStop refit to the result.
     didFitRef.current = false;
@@ -431,7 +433,7 @@ export function GraphView({
   };
 
   const ink = dark ? "#f5f5f2" : "#111111";
-  const linkInk = dark ? "rgba(255,255,255,0.09)" : "rgba(17,17,17,0.07)";
+  const linkInk = dark ? "rgba(255,255,255,0.16)" : "rgba(17,17,17,0.13)";
   // While the chat drives the graph, edges between two lit nodes stay drawn and
   // the rest recede: the traversal's own path is the thing worth seeing.
   const litLinkInk = dark ? "rgba(255,255,255,0.34)" : "rgba(17,17,17,0.30)";
@@ -500,8 +502,7 @@ export function GraphView({
           linkWidth={1}
           linkDirectionalArrowLength={1.8}
           linkDirectionalArrowRelPos={1}
-          d3VelocityDecay={0.45}
-          cooldownTicks={140}
+          d3VelocityDecay={0.4}
           onEngineStop={() => {
             // Settled: this is the arrangement worth remembering.
             saveLayout(layoutOwner, data.nodes);
@@ -575,10 +576,11 @@ export function GraphView({
             // Ownership is a ring, never a fill. While a chat lights a node the ring belongs to retrieval.
             if (scope === "all" && !lit && teamIds.has(node.id)) {
               // A gap before the ring keeps it readable on the green type fills too.
-              ctx.lineWidth = 1.5 / globalScale;
+              // Capped by the node's own size, so zoomed out the rings hug their dots instead of burying the structure.
+              ctx.lineWidth = Math.min(1.5 / globalScale, radius * 0.35);
               ctx.strokeStyle = teamInk(dark);
               ctx.beginPath();
-              ctx.arc(node.x ?? 0, node.y ?? 0, radius + 2.6 / globalScale, 0, 2 * Math.PI);
+              ctx.arc(node.x ?? 0, node.y ?? 0, radius + Math.min(2.6 / globalScale, radius * 0.6), 0, 2 * Math.PI);
               ctx.stroke();
             }
             if (lit && !dimmed) {
