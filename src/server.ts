@@ -94,7 +94,7 @@ import { createTroveMcpServer } from "./mcpTools.js";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
 import { troveTools, visibleTiers } from "./toolDefinitions.js";
 import { UserStore, type ApiKeySummary } from "./users.js";
-import { DASHBOARD_PATHS } from "./webRoutes.js";
+import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
 
 const app = new Hono();
 const { store, driver } = createGraphStore();
@@ -1055,6 +1055,12 @@ app.get("/skills/:name", (context) => {
 
 // Serve the built dashboard (web/dist) for any non-API path. Run `npm run build`
 // inside web/ first; without a build these routes simply 404.
+// Only what falls through to the dashboard reaches this: every route above has already answered.
+app.use("/*", async (context, next) => {
+  await next();
+  const cacheControl = dashboardCacheControl(context.req.path, context.res.headers.get("content-type"));
+  if (cacheControl) context.res.headers.set("cache-control", cacheControl);
+});
 app.use("/*", serveStatic({ root: "./web/dist" }));
 // The dashboard's tabs live in the URL, and nothing named /graph exists on
 // disk, so the static middleware falls through and each tab path has to be
