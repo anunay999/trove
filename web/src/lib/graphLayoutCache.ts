@@ -18,7 +18,9 @@
  * still a shape of someone's data.
  */
 
-const KEY = "trove:graph-layout:v1";
+/** Bumped when the forces change shape, so an old layout cannot pin the old look. */
+const KEY = "trove:graph-layout:v2";
+const RETIRED_KEYS = ["trove:graph-layout:v1"];
 /** A month of not opening the graph and the layout is not worth restoring. */
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 /** Well inside a 5 MB localStorage budget: ~1,500 nodes cost about 60 KB. */
@@ -49,7 +51,7 @@ export function layoutOwnerKey(
 
 function read(): StoredLayout | null {
   try {
-    const raw = window.localStorage.getItem(KEY);
+    const raw = localStorage.getItem(KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredLayout;
     if (!Array.isArray(parsed.nodes) || typeof parsed.owner !== "string") return null;
@@ -93,7 +95,8 @@ export function saveLayout(
   }
   if (placed.length === 0) return;
   try {
-    window.localStorage.setItem(
+    for (const retired of RETIRED_KEYS) localStorage.removeItem(retired);
+    localStorage.setItem(
       KEY,
       JSON.stringify({ owner, savedAt: Date.now(), nodes: placed } satisfies StoredLayout),
     );
@@ -105,7 +108,7 @@ export function saveLayout(
 /** Forget the layout — on sign-out, or when the account being viewed changes. */
 export function clearLayout(): void {
   try {
-    window.localStorage.removeItem(KEY);
+    localStorage.removeItem(KEY);
   } catch {
     // Nothing to do: the read path already tolerates a missing value.
   }
