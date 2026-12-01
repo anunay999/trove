@@ -665,6 +665,33 @@ export class InMemoryGraphStore implements GraphStore {
     return { tombstoned };
   }
 
+  restoreNodes(ids: string[], context?: GraphOperationContext): { restored: string[]; edgeIds: string[] } {
+    const restored: string[] = [];
+    const edgeIds: string[] = [];
+    for (const id of ids) {
+      if (!this.deletedNodeIds.has(id)) continue;
+      this.deletedNodeIds.delete(id);
+      const now = new Date().toISOString();
+      // Latest version per triple, as in Postgres; insertion order is creation order.
+      const latest = new Map<string, GraphEdge>();
+      for (const edge of this.edges.values()) {
+        if (edge.fromNodeId === id || edge.toNodeId === id) latest.set(`${edge.fromNodeId} ${edge.toNodeId} ${edge.predicate}`, edge);
+      }
+      for (const edge of latest.values()) {
+        if (edge.invalidationReason !== "tombstoned") continue;
+        if (this.deletedNodeIds.has(edge.fromNodeId) || this.deletedNodeIds.has(edge.toNodeId)) continue;
+        const validFrom = edge.validUntil && edge.validUntil > now ? edge.validUntil : now;
+        const revived: GraphEdge = { ...edge, id: randomUUID(), recordedAt: now, validFrom, validUntil: null, expiredAt: null, invalidatedBy: null, invalidationReason: null };
+        this.edges.set(revived.id, revived);
+        edgeIds.push(revived.id);
+      }
+      this.recordEvent("restore", id, context, now);
+      this.enqueueRequests(maintenanceRequests({ lint: true, embeddings: true }, ownerScope(context)), context);
+      restored.push(id);
+    }
+    return { restored, edgeIds };
+  }
+
   /** When the node's current fact revision was recorded (null if unknown). */
   private currentRevisionCreatedAt(nodeId: string): string | null {
     const node = this.nodes.get(nodeId);

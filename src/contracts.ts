@@ -292,6 +292,9 @@ export const forgetInputSchema = z.object({
   query: z.string().min(1).optional(),
   dryRun: z.boolean().optional(),
   validUntil: z.string().optional(),
+  restore: z.boolean().optional(),
+}).refine((value) => !value.restore || (value.nodeIds?.length ?? 0) > 0, {
+  message: "restore takes nodeIds.",
 }).refine(
   (value) =>
     (value.edgeIds && value.edgeIds.length > 0) ||

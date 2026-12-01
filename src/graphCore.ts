@@ -499,6 +499,12 @@ export type GraphStore = {
    */
   tombstoneNodes(ids: string[], context?: GraphOperationContext): MaybePromise<{ tombstoned: string[] }>;
   /**
+   * Undo tombstoneNodes: clear deleted_at and add back, as new edge versions,
+   * each incident link whose latest version a tombstone expired and whose far
+   * end is live. Embeddings are re-queued. Idempotent and owner-scoped.
+   */
+  restoreNodes(ids: string[], context?: GraphOperationContext): MaybePromise<{ restored: string[]; edgeIds: string[] }>;
+  /**
    * Trigram/Jaccard title similarity over ACTIVE nodes. Scores are > 0.25;
    * an exact normalized-title match scores 1.0.
    */

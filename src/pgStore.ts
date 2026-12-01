@@ -1716,6 +1716,62 @@ export class PgGraphStore implements GraphStore {
     return { tombstoned };
   }
 
+  async restoreNodes(ids: string[], context?: GraphOperationContext): Promise<{ restored: string[]; edgeIds: string[] }> {
+    const restored: string[] = [];
+    const edgeIds: string[] = [];
+    for (const id of ids) {
+      const client = await this.pool.connect();
+      try {
+        await client.query("begin");
+        const actorUuid = await this.actorUuidForContext(client, context);
+        const scope = ownerScope(context);
+        const node = await client.query(
+          `update node set deleted_at = null, updated_at = now()
+           where id = $1 and deleted_at is not null and ($2 or owner_id = $3)
+           returning id, title`,
+          [id, !scope.scoped, scope.ownerId],
+        );
+        if (node.rowCount === 0) {
+          await client.query("rollback");
+          continue;
+        }
+        // A new version per link, so the tombstone stays on the record. Only a
+        // triple whose latest version the tombstone closed comes back: one
+        // expired by hand since then stays expired.
+        const edges = await client.query(
+          `with latest as (
+             select distinct on (from_node_id, to_node_id, predicate)
+                    from_node_id, to_node_id, predicate, weight, valid_until, invalidation_reason, owner_id
+             from edge
+             where deleted_at is null and (from_node_id = $1 or to_node_id = $1) and ($2 or owner_id = $3)
+             order by from_node_id, to_node_id, predicate, created_at desc, id desc
+           )
+           insert into edge (id, from_node_id, to_node_id, predicate, weight, valid_from, created_by, owner_id)
+           select gen_random_uuid(), l.from_node_id, l.to_node_id, l.predicate, l.weight, greatest(now(), l.valid_until), $4, l.owner_id
+           from latest l
+           join node f on f.id = l.from_node_id and f.deleted_at is null
+           join node t on t.id = l.to_node_id and t.deleted_at is null
+           where l.invalidation_reason = 'tombstoned'
+           on conflict do nothing
+           returning id`,
+          [id, !scope.scoped, scope.ownerId, actorUuid],
+        );
+        const revived = edges.rows.map((row) => String(row.id));
+        await this.recordEvent(client, "restore", "node", id, { title: String(node.rows[0].title), edgeIds: revived }, null, context, actorUuid);
+        await this.enqueueRequests(client, maintenanceRequests({ lint: true, embeddings: true }, scope), context, actorUuid);
+        await client.query("commit");
+        restored.push(id);
+        edgeIds.push(...revived);
+      } catch (error) {
+        await client.query("rollback");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+    return { restored, edgeIds };
+  }
+
   async findSimilarTitles(title: string, limit: number, context?: GraphOperationContext): Promise<Array<{ node: GraphNode; score: number }>> {
     const scope = ownerScope(context);
     const result = await this.pool.query(
