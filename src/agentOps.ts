@@ -167,7 +167,8 @@ export type ForgetResult = {
 };
 
 export type ReadAnyResult =
-  | { kind: "node"; node: ReadResult }
+  /** redirectedFrom: the slug asked for belongs to a retired note, and this is the note that superseded it. */
+  | { kind: "node"; node: ReadResult; redirectedFrom?: string }
   | { kind: "source"; source: GraphSourceDocument };
 
 function normalizeTitle(title: string): string {
@@ -672,7 +673,12 @@ async function restore(store: GraphStore, ids: string[], context?: GraphOperatio
 export async function readAny(store: GraphStore, input: ReadAnyInput, context?: GraphOperationContext): Promise<ReadAnyResult | null> {
   if (input.slug) {
     const node = await store.read({ slug: input.slug, ...(input.asOf ? { asOf: input.asOf } : {}) }, context);
-    return node ? { kind: "node", node } : null;
+    if (node) return { kind: "node", node };
+    // A merged-away slug still held by an agent opens the note that absorbed it.
+    // ponytail: one hop; follow a chain if survivors start getting merged again.
+    const successor = input.asOf ? null : await store.successorOfRetired?.(input.slug, context);
+    const survivor = successor ? await store.read({ nodeId: successor }, context) : null;
+    return survivor ? { kind: "node", node: survivor, redirectedFrom: input.slug } : null;
   }
   if (!input.id) return null;
   const node = await store.read({ nodeId: input.id, ...(input.asOf ? { asOf: input.asOf } : {}) }, context);

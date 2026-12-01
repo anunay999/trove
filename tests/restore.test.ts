@@ -1,7 +1,7 @@
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { suiteStore, closeStore, sleep, isolateDatabase } from "./helpers.js";
-import { forget } from "../src/agentOps.js";
+import { forget, readAny } from "../src/agentOps.js";
 
 await isolateDatabase("restore");
 
@@ -65,5 +65,21 @@ describe("restoring a retired note", () => {
     assert.equal((await forget(store, { nodeIds: [right.id], restore: true }, context)).restoredLinks, 1);
     const live = await store.neighborhood({ nodeId: left.id, depth: 1 }, context);
     assert.equal(live.edges.filter((candidate) => candidate.toNodeId === right.id).length, 1);
+  });
+
+  it("reading a merged-away slug opens the note that superseded it, and forget does not follow it", async () => {
+    const survivor = await capture("merge survivor");
+    const absorbed = await capture("merge absorbed");
+    const alone = await capture("retired alone");
+    assert.ok(await store.link({ fromNodeId: survivor.id, toNodeId: absorbed.id, predicate: "supersedes", weight: 1 }, context));
+    await forget(store, { nodeIds: [absorbed.id, alone.id] }, context);
+
+    const read = await readAny(store, { slug: absorbed.slug }, context);
+    assert.equal(read?.kind, "node");
+    assert.equal(read?.kind === "node" ? read.node.id : null, survivor.id);
+    assert.equal(read?.kind === "node" ? read.redirectedFrom : null, absorbed.slug);
+    assert.equal(await readAny(store, { slug: alone.slug }, context), null, "a note nothing replaced stays gone");
+    await assert.rejects(forget(store, { slugs: [absorbed.slug] }, context), /no node with slug/, "forget never retires the survivor through an old slug");
+    assert.ok(await store.read({ nodeId: survivor.id }, context));
   });
 });
