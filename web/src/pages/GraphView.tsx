@@ -507,9 +507,10 @@ export function GraphView({
           linkDirectionalArrowLength={1.8}
           linkDirectionalArrowRelPos={1}
           d3VelocityDecay={0.4}
-          // Settle fully before stopping: the default 15 s cap froze big graphs
-          // near their starting disc, and onEngineStop then saved that disc.
-          cooldownTime={Infinity}
+          // Stop when settled, as d3 does (force-graph's own alphaMin is 0, which
+          // never stops); the time cap is only a backstop for a slow machine.
+          d3AlphaMin={0.001}
+          cooldownTime={60_000}
           onEngineStop={() => {
             // Settled: this is the arrangement worth remembering.
             saveLayout(layoutOwner, data.nodes);
