@@ -4,7 +4,7 @@ import { Theme } from "@astryxdesign/core/theme";
 import { gothicTheme } from "@/themes/gothic";
 import type { Graph3DHandle } from "@/components/Graph3D";
 import ForceGraph2D from "react-force-graph-2d";
-import { forceCollide, forceX, forceY } from "d3-force-3d";
+import { forceCollide, forceRadial, forceX, forceY } from "d3-force-3d";
 import { useResizable } from "@astryxdesign/core/Resizable";
 import { Skeleton } from "@/components/ui/skeleton";
 import { GraphChat, RetrievalHud, type Stage } from "@/components/GraphChat";
@@ -271,9 +271,13 @@ export function GraphView({
       "collide",
       forceCollide().radius((node: VizNode) => radiusOf(node) + 1.5).strength(0.7).iterations(1),
     );
-    const pull = (node: VizNode) => (node.degree === 0 ? 0.08 : 0.015);
+    // Unlinked notes sit on a ring outside the linked core. Pulled to the
+    // centre, a thousand of them packed into a disc that hid every cluster.
+    const pull = (node: VizNode) => (node.degree === 0 ? 0 : 0.015);
     graph.d3Force("x", forceX(0).strength(pull));
     graph.d3Force("y", forceY(0).strength(pull));
+    const ring = 40 * Math.sqrt(data.nodes.filter((node) => node.degree > 0).length);
+    graph.d3Force("ring", forceRadial(ring).strength((node: VizNode) => (node.degree === 0 ? 0.3 : 0)));
 
     // Re-shape from the new forces, and let onEngineStop refit to the result.
     didFitRef.current = false;
@@ -503,6 +507,9 @@ export function GraphView({
           linkDirectionalArrowLength={1.8}
           linkDirectionalArrowRelPos={1}
           d3VelocityDecay={0.4}
+          // Settle fully before stopping: the default 15 s cap froze big graphs
+          // near their starting disc, and onEngineStop then saved that disc.
+          cooldownTime={Infinity}
           onEngineStop={() => {
             // Settled: this is the arrangement worth remembering.
             saveLayout(layoutOwner, data.nodes);

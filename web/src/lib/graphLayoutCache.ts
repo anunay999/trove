@@ -19,8 +19,9 @@
  */
 
 /** Bumped when the forces change shape, so an old layout cannot pin the old look. */
-const KEY = "trove:graph-layout:v2";
-const RETIRED_KEYS = ["trove:graph-layout:v1"];
+/** v2 layouts could be saved half-settled, still the starting disc; v3 drops them. */
+const KEY = "trove:graph-layout:v3";
+const RETIRED_KEYS = ["trove:graph-layout:v1", "trove:graph-layout:v2"];
 /** A month of not opening the graph and the layout is not worth restoring. */
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 /** Well inside a 5 MB localStorage budget: ~1,500 nodes cost about 60 KB. */
