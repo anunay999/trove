@@ -18,7 +18,9 @@ import { remember } from "./agentOps.js";
  *   2. verify notes against newer source spans (report only)
  *   3. report sources nothing cites yet (report only)
  *   4. rebuild entity pages from current notes (writes its own page nodes)
- *   5. retire never-used, unlinked, uncited notes (opt-in, tombstone only)
+ *   5. retire what something newer replaced: superseded notes and old dated
+ *      snapshots (opt-in, private spaces only, tombstone only)
+ *   6. retire never-used, unlinked, uncited notes (opt-in, tombstone only)
  *
  * No LLM: every check is deterministic, so a run is cheap enough to cover the
  * whole graph (the simulations found that how much a pass checks matters far
@@ -32,6 +34,8 @@ const FACT_TYPES = new Set(["claim", "decision", "pattern", "task", "question"])
 const PAGE_MIN_NOTES = 3;
 const PAGE_MAX_NOTES = 40;
 const REPORT_LIMIT = 50;
+const DATED = /\d{4}-\d{2}-\d{2}/;
+const DATED_ALL = /\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?/g;
 
 export type DreamOptions = {
   /** Notes checked against newer sources per run (default 200). */
@@ -40,6 +44,10 @@ export type DreamOptions = {
   pages?: boolean;
   /** Tombstone unused, unlinked, uncited claims older than this many days. Null/absent = never. */
   retireAfterDays?: number | null;
+  /** Tombstone notes a live note has superseded for this many days. Null/absent = never. */
+  retireSupersededAfterDays?: number | null;
+  /** Keep this many newest notes of a dated series ("Night sweep 2026-11-20"); tombstone older ones. Null/absent = keep all. */
+  keepSeries?: number | null;
   now?: Date;
 };
 
@@ -52,7 +60,7 @@ export type DreamResult = {
   newerSourceConflicts: Array<{ nodeId: string; slug: string; title: string; textUnitId: string; sourceId: string; excerpt: string }>;
   uncitedSources: { count: number; sample: Array<{ sourceId: string; title: string; createdAt: string }> };
   pages: { written: string[]; unchanged: number };
-  retired: Array<{ nodeId: string; slug: string; title: string }>;
+  retired: Array<{ nodeId: string; slug: string; title: string; reason?: "superseded" | "series" | "unused" }>;
 };
 
 export function isDreamPage(node: Pick<GraphNode, "type" | "content">): boolean {
@@ -203,7 +211,45 @@ export async function performDream(
     }
   }
 
-  // 5. Retire noise, only when asked: never read, never linked, never cited,
+  // 5. Retire what something newer replaced. A shared space waits for its
+  // admin: these run only where one person owns every note.
+  const replacing = (input.retireSupersededAfterDays ?? 0) > 0 || (input.keepSeries ?? 0) > 0;
+  if (replacing && (!ownerId || (await store.spaceKind?.(ownerId)) !== "shared")) {
+    const doomed = new Map<string, "superseded" | "series">();
+    const supersededDays = input.retireSupersededAfterDays ?? 0;
+    if (supersededDays > 0) {
+      const cutoff = now.getTime() - supersededDays * 86_400_000;
+      for (const edge of activeEdges) {
+        if (edge.predicate === "supersedes" && superseded.has(edge.toNodeId) && Date.parse(edge.recordedAt) < cutoff) {
+          doomed.set(edge.toNodeId, "superseded");
+        }
+      }
+    }
+    const keep = input.keepSeries ?? 0;
+    if (keep > 0) {
+      const series = new Map<string, GraphNode[]>();
+      for (const node of nodes) {
+        if (HUB_TYPES.has(node.type) || isDreamPage(node) || !DATED.test(node.title)) continue;
+        const key = node.title.replace(DATED_ALL, " ").replace(/\s+/g, " ").trim().toLowerCase();
+        if (key.length < 8) continue;
+        series.set(key, [...(series.get(key) ?? []), node]);
+      }
+      for (const group of series.values()) {
+        group.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+        for (const node of group.slice(keep)) if (!doomed.has(node.id)) doomed.set(node.id, "series");
+      }
+    }
+    const batch = [...doomed].slice(0, REPORT_LIMIT);
+    if (batch.length > 0) {
+      const done = new Set((await store.tombstoneNodes(batch.map(([id]) => id), context)).tombstoned);
+      for (const [id, reason] of batch) {
+        const node = byId.get(id);
+        if (node && done.has(id)) result.retired.push({ nodeId: id, slug: node.slug, title: node.title, reason });
+      }
+    }
+  }
+
+  // 6. Retire noise, only when asked: never read, never linked, never cited,
   // and old. Tombstoned, so history and asOf reads keep it.
   const retireDays = input.retireAfterDays;
   if (retireDays !== null && retireDays !== undefined && retireDays > 0) {
@@ -223,7 +269,7 @@ export async function performDream(
     ).slice(0, REPORT_LIMIT);
     if (noise.length > 0) {
       await store.tombstoneNodes(noise.map((node) => node.id), context);
-      result.retired = noise.map((node) => ({ nodeId: node.id, slug: node.slug, title: node.title }));
+      result.retired.push(...noise.map((node) => ({ nodeId: node.id, slug: node.slug, title: node.title, reason: "unused" as const })));
     }
   }
 
@@ -267,8 +313,11 @@ export const DREAM_DEFAULT_BUDGET = 200;
  * Options for one run, from the job payload (budget, pages, retireAfterDays).
  * Retiring is never a default: it runs only when a payload asks for it.
  */
-export function dreamOptionsFromPayload(payload: Record<string, unknown>): { budget: number; pages: boolean; retireAfterDays: number | null } {
+export function dreamOptionsFromPayload(payload: Record<string, unknown>): Required<Pick<DreamOptions, "budget" | "pages" | "retireAfterDays" | "retireSupersededAfterDays" | "keepSeries">> {
+  const positive = (value: unknown) => (typeof value === "number" && value > 0 ? value : null);
   return {
+    retireSupersededAfterDays: positive(payload.retireSupersededAfterDays),
+    keepSeries: positive(payload.keepSeries),
     budget: typeof payload.budget === "number" && payload.budget >= 0 ? payload.budget : DREAM_DEFAULT_BUDGET,
     pages: typeof payload.pages === "boolean" ? payload.pages : true,
     retireAfterDays: typeof payload.retireAfterDays === "number" && payload.retireAfterDays > 0 ? payload.retireAfterDays : null,

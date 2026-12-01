@@ -504,6 +504,8 @@ export type GraphStore = {
    * end is live. Embeddings are re-queued. Idempotent and owner-scoped.
    */
   restoreNodes(ids: string[], context?: GraphOperationContext): MaybePromise<{ restored: string[]; edgeIds: string[] }>;
+  /** Whether an owner id is a person's private space or a team's shared one; null when unknown. */
+  spaceKind?(ownerId: string): Promise<"private" | "shared" | null>;
   /**
    * Trigram/Jaccard title similarity over ACTIVE nodes. Scores are > 0.25;
    * an exact normalized-title match scores 1.0.
