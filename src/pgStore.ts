@@ -1257,19 +1257,26 @@ export class PgGraphStore implements GraphStore {
   ): Promise<TextQuoteMatch[]> {
     const scope = ownerScope(context);
     const limit = Math.max(1, Math.min(25, Math.trunc(input.limit ?? 8)));
+    // Only the filters that apply: a catch-all `$n is null or col = $n` gets a generic plan that cannot use text_unit_source_idx or the pkey.
+    const filters = (params: unknown[]): string => {
+      const bind = (value: unknown): string => `$${params.push(value)}`;
+      return [
+        scope.scoped ? ` and owner_id = any(${bind(scope.readOwnerIds)}::uuid[])` : "",
+        input.sourceId != null ? ` and source_id = ${bind(input.sourceId)}::uuid` : "",
+        input.textUnitId != null ? ` and id = ${bind(input.textUnitId)}::uuid` : "",
+      ].join("");
+    };
     // Exact: verbatim containment, case-insensitive. The escaped ILIKE is the
     // trigram-indexable prefilter; without it every call seq-scanned text_unit.
+    const exactParams: unknown[] = [input.quote, limit, input.quote.replace(/[\\%_]/g, "\\$&")];
     const exact = await this.pool.query(
       `select id, source_id, ordinal, section_path, char_start, char_end, text, content_sha256
        from text_unit
-       where ($2 or owner_id = any($3::uuid[]))
-         and ($4::uuid is null or source_id = $4)
-         and ($5::uuid is null or id = $5)
-         and text ilike '%' || $7 || '%' escape '\\'
-         and position(lower($1) in lower(text)) > 0
+       where text ilike '%' || $3 || '%' escape '\\'
+         and position(lower($1) in lower(text)) > 0${filters(exactParams)}
        order by created_at desc, ordinal
-       limit $6`,
-      [input.quote, !scope.scoped, scope.readOwnerIds, input.sourceId ?? null, input.textUnitId ?? null, limit, input.quote.replace(/[\\%_]/g, "\\$&")],
+       limit $2`,
+      exactParams,
     );
     if (exact.rows.length > 0) {
       return exact.rows.map((row): TextQuoteMatch => ({ unit: mapTextUnit(row), match: "exact", score: 1 }));
@@ -1279,6 +1286,7 @@ export class PgGraphStore implements GraphStore {
     // as lexical search's fallback), then containment-scored in JS with the
     // helper the weak-evidence lint uses — one scoring rule, two call sites.
     if (contentTerms(input.quote).length === 0) return [];
+    const fuzzyParams: unknown[] = [input.quote];
     const fuzzy = await this.pool.query(
       `with q as (
          select coalesce(
@@ -1291,13 +1299,10 @@ export class PgGraphStore implements GraphStore {
               ts_rank_cd(to_tsvector('english', text), q.query) as rank
        from text_unit
        cross join q
-       where ($2 or owner_id = any($3::uuid[]))
-         and ($4::uuid is null or source_id = $4)
-         and ($5::uuid is null or id = $5)
-         and to_tsvector('english', text) @@ q.query
+       where to_tsvector('english', text) @@ q.query${filters(fuzzyParams)}
        order by rank desc
        limit 25`,
-      [input.quote, !scope.scoped, scope.readOwnerIds, input.sourceId ?? null, input.textUnitId ?? null],
+      fuzzyParams,
     );
     return fuzzy.rows
       .map((row): TextQuoteMatch => ({

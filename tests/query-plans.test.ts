@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { after, describe, it } from "node:test";
 import pg from "pg";
 import {
+  PgGraphStore,
   LEXICAL_NODE_SEARCH_SQL,
   LEXICAL_UNIT_SEARCH_SQL,
   SEMANTIC_UNIT_SEARCH_SQL,
@@ -394,6 +395,66 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     const plan = await planOf(STAMP_EMBEDDED_TEXT_CHUNKS_SQL, ["m1", null, 20_000]);
     assert.match(plan, /text_chunk_embedded_under_idx/, `the stamp walks every chunk. Plan:\n${plan}`);
     assert.doesNotMatch(plan, /Seq Scan on text_chunk/, `the stamp scans every chunk. Plan:\n${plan}`);
+  });
+
+  it("a quote lookup given a source or a unit can plan on that index under a generic plan", async () => {
+    // Production ids are uuids, unlike the int fixture above, so this case gets
+    // its own text_unit in a separate schema.
+    await probe.query(`
+      create schema quote_plan;
+      create table quote_plan.text_unit (
+        id uuid primary key, source_id uuid not null, ordinal int not null, section_path text[], char_start int,
+        char_end int, text text not null, content_sha256 text not null, owner_id uuid,
+        created_at timestamptz not null default now()
+      );
+      insert into quote_plan.text_unit (id, source_id, ordinal, text, content_sha256, owner_id)
+        select gen_random_uuid(), ('00000000-0000-0000-0000-' || lpad((g / 10)::text, 12, '0'))::uuid, g % 10,
+               'unit ' || g || ' carries a whole sentence of prose', 'sha' || g, '${SMALL_OWNER}'::uuid
+        from generate_series(1, ${ROWS}) g;
+      create index text_unit_source_idx on quote_plan.text_unit(source_id, ordinal);
+      create index text_unit_text_trgm_idx on quote_plan.text_unit using gin (text gin_trgm_ops);
+      create index text_unit_search_idx on quote_plan.text_unit using gin(to_tsvector('english', text));
+      analyze quote_plan.text_unit;
+    `);
+
+    // Record the statements resolveTextQuote sends; returning no rows makes it
+    // run the fuzzy fallback too.
+    const store = new PgGraphStore({ connectionString: databaseUrl as string, reconcileJudge: null, reranker: null, embeddings: null });
+    const sent: string[] = [];
+    const real = (store as unknown as { pool: pg.Pool }).pool;
+    (store as unknown as { pool: unknown }).pool = {
+      query: async (sql: string) => {
+        sent.push(sql);
+        return { rows: [] };
+      },
+    };
+    await real.end();
+
+    const context = { ownerId: SMALL_OWNER };
+    const sourceId = "00000000-0000-0000-0000-000000000007";
+    const textUnitId = "00000000-0000-0000-0000-0000000000aa";
+    const cases = [
+      { input: { quote: "carries a whole sentence", sourceId }, index: /text_unit_source_idx/ },
+      { input: { quote: "carries a whole sentence", textUnitId }, index: /text_unit_pkey/ },
+    ];
+    try {
+      await probe.query(`set search_path = quote_plan, public`);
+      await probe.query(`set enable_seqscan = off`);
+      for (const { input, index } of cases) {
+        sent.length = 0;
+        await store.resolveTextQuote(input, context);
+        assert.equal(sent.length, 2, "expected the exact lookup and its fuzzy fallback");
+        for (const sql of sent) {
+          // The plan a reused prepared statement gets, with the parameters unknown.
+          const explained = await probe.query(`explain (generic_plan, costs off) ${sql}`);
+          const plan = explained.rows.map((row) => String(row["QUERY PLAN"])).join("\n");
+          // A BitmapAnd with the text index is fine; what regressed is having no path to this index at all.
+          assert.match(plan, index, `a quote lookup given ${Object.keys(input)[1]} cannot use its index. Plan:\n${plan}`);
+        }
+      }
+    } finally {
+      await probe.query(`reset search_path`);
+    }
   });
 
   it("grepIndexLiteral only extracts a run every match must contain", () => {
