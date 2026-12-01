@@ -665,6 +665,16 @@ export class InMemoryGraphStore implements GraphStore {
     return { tombstoned };
   }
 
+  successorOfRetired(slug: string): string | null {
+    const retired = this.slugIndex.get(slug);
+    if (!retired || !this.deletedNodeIds.has(retired)) return null;
+    let found: GraphEdge | null = null;
+    for (const edge of this.edges.values()) {
+      if (edge.predicate === "supersedes" && edge.toNodeId === retired && !this.deletedNodeIds.has(edge.fromNodeId)) found = edge;
+    }
+    return found?.fromNodeId ?? null;
+  }
+
   restoreNodes(ids: string[], context?: GraphOperationContext): { restored: string[]; edgeIds: string[] } {
     const restored: string[] = [];
     const edgeIds: string[] = [];

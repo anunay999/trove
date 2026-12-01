@@ -1716,6 +1716,22 @@ export class PgGraphStore implements GraphStore {
     return { tombstoned };
   }
 
+  async successorOfRetired(slug: string, context?: GraphOperationContext): Promise<string | null> {
+    const scope = ownerScope(context);
+    // The supersedes edge counts even though the tombstone expired it: it is the record of what replaced the note.
+    const result = await this.pool.query(
+      `select s.id from node a
+       join edge e on e.to_node_id = a.id and e.predicate = 'supersedes' and e.deleted_at is null
+       join node s on s.id = e.from_node_id and s.deleted_at is null
+       where a.slug = $1 and a.deleted_at is not null
+         and ($2 or a.owner_id = any($3::uuid[])) and ($2 or s.owner_id = any($3::uuid[]))
+       order by a.deleted_at desc, e.created_at desc
+       limit 1`,
+      [slug, !scope.scoped, scope.readOwnerIds],
+    );
+    return result.rowCount === 0 ? null : String(result.rows[0].id);
+  }
+
   async spaceKind(ownerId: string): Promise<"private" | "shared" | null> {
     const result = await this.pool.query("select kind from space where id = $1", [ownerId]);
     return (result.rows[0]?.kind as "private" | "shared" | undefined) ?? null;
