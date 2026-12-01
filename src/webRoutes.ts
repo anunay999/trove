@@ -21,3 +21,15 @@ const dashboardPaths = new Set<string>(DASHBOARD_PATHS);
 export function isDashboardPath(pathname: string): boolean {
   return dashboardPaths.has(pathname);
 }
+
+/**
+ * Cache-Control for a dashboard file. The page names its hashed bundles, so it
+ * must be revalidated on every load: served without a header, browsers kept a
+ * weeks-old page for days and never fetched a new build. Hashed bundles never
+ * change, so they can be kept for good. Null leaves the response alone.
+ */
+export function dashboardCacheControl(pathname: string, contentType: string | null): string | null {
+  if (pathname.startsWith("/assets/")) return "public, max-age=31536000, immutable";
+  if (contentType?.startsWith("text/html")) return "no-cache";
+  return null;
+}

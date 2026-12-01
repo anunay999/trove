@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DASHBOARD_PATHS, isDashboardPath } from "../src/webRoutes.js";
+import { DASHBOARD_PATHS, dashboardCacheControl, isDashboardPath } from "../src/webRoutes.js";
 
 const read = (relative: string): string =>
   readFileSync(fileURLToPath(new URL(`../${relative}`, import.meta.url)), "utf8");
@@ -11,6 +11,15 @@ const read = (relative: string): string =>
 // itself is not reachable from a test. What matters is the shape of the route
 // table, and that is decidable without one: the dashboard's fallback is a fixed
 // list, and every route the server registers is a string literal in the source.
+describe("web routes: dashboard caching", () => {
+  it("revalidates the page every load and keeps hashed bundles for good", () => {
+    assert.equal(dashboardCacheControl("/", "text/html; charset=utf-8"), "no-cache");
+    assert.equal(dashboardCacheControl("/graph", "text/html"), "no-cache");
+    assert.equal(dashboardCacheControl("/assets/index-B8AAjP_E.js", "text/javascript"), "public, max-age=31536000, immutable");
+    assert.equal(dashboardCacheControl("/favicon.svg", "image/svg+xml"), null);
+  });
+});
+
 describe("web routes: the dashboard's own paths", () => {
   it("answers for every tab path and for nothing else", () => {
     for (const path of ["/", "/overview", "/graph", "/agents", "/keys", "/admin"]) {
