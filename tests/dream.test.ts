@@ -117,6 +117,41 @@ describe("dream (offline consolidation)", () => {
     assert.equal(await store.read({ nodeId: noise.node.id }, context, { trackAccess: false }), null, "tombstoned out of reads");
   });
 
+  it("retires a note superseded for a week and dated snapshots beyond the newest three, only when asked", async () => {
+    const marker = `dreamreplaced${stamp}`;
+    const old = await remember(store, { title: `${marker} cache size`, type: "claim", summary: `${marker} cache is 1 GB` }, context);
+    const current = await remember(store, { title: `${marker} cache size now`, type: "claim", summary: `${marker} cache is 4 GB` }, context);
+    assert.ok(await store.link({ fromNodeId: current.node.id, toNodeId: old.node.id, predicate: "supersedes", weight: 1 }, context));
+    const sweeps = [];
+    for (const day of ["01", "02", "03", "04", "05"]) {
+      sweeps.push(await remember(store, { title: `${marker} night sweep 2026-11-${day}`, type: "claim", summary: `${marker} sweep on day ${day} found nothing.` }, context));
+      await sleep(5);
+    }
+    const options = { pages: false, retireSupersededAfterDays: 7, keepSeries: 3 };
+
+    const tooSoon = await performDream(store, { ...options, keepSeries: null, now: new Date(Date.now() + 6 * 86_400_000) });
+    assert.equal(tooSoon.retired.some((entry) => entry.nodeId === old.node.id), false, "a week has not passed");
+
+    const later = await performDream(store, { ...options, now: new Date(Date.now() + 8 * 86_400_000) });
+    const retired = new Map(later.retired.map((entry) => [entry.nodeId, entry.reason]));
+    assert.equal(retired.get(old.node.id), "superseded");
+    assert.equal(retired.has(current.node.id), false, "the note that replaced it stays");
+    assert.deepEqual(sweeps.map((sweep) => retired.get(sweep.node.id) ?? "kept"), ["series", "series", "kept", "kept", "kept"]);
+    assert.equal(await store.read({ nodeId: old.node.id }, context, { trackAccess: false }), null);
+  });
+
+  // The memory store ignores owners, so a made-up owner id still sees these notes.
+  it("leaves a shared space alone", { skip: hasPostgres() }, async () => {
+    const marker = `dreamshared${stamp}`;
+    const old = await remember(store, { title: `${marker} region`, type: "claim", summary: `${marker} runs in us-east` }, context);
+    const current = await remember(store, { title: `${marker} region now`, type: "claim", summary: `${marker} runs in eu-west` }, context);
+    assert.ok(await store.link({ fromNodeId: current.node.id, toNodeId: old.node.id, predicate: "supersedes", weight: 1 }, context));
+    const asSpace = (kind: "shared" | "private") => Object.assign(Object.create(store), { spaceKind: async () => kind });
+    const input = { ownerId: "00000000-0000-0000-0000-00000000beef", pages: false, retireSupersededAfterDays: 7, now: new Date(Date.now() + 8 * 86_400_000) };
+    assert.equal((await performDream(asSpace("shared"), input)).retired.some((entry) => entry.nodeId === old.node.id), false);
+    assert.equal((await performDream(asSpace("private"), input)).retired.some((entry) => entry.nodeId === old.node.id), true, "the same note goes in a private space");
+  });
+
   it("is scheduled per owner only when TROVE_DREAM=1", { skip: !hasPostgres() }, async () => {
     const users = new UserStore({ connectionString: process.env.DATABASE_URL as string });
     let ownerId: string;
@@ -126,6 +161,7 @@ describe("dream (offline consolidation)", () => {
       await users.close();
     }
     const ownerContext = { ...context, ownerId };
+    assert.equal(await store.spaceKind?.(ownerId), "private", "a person's owner id is their private space");
     const previous = process.env.TROVE_DREAM;
     try {
       delete process.env.TROVE_DREAM;
@@ -136,7 +172,11 @@ describe("dream (offline consolidation)", () => {
       process.env.TROVE_DREAM = "1";
       await remember(store, { title: `dreamsched on ${stamp}`, type: "claim", summary: "now a dream is queued for this owner" }, ownerContext);
       jobs = await store.jobs({ kind: "dream", limit: 50 }, ownerContext);
-      assert.ok(jobs.some((job) => job.dedupeKey === `maintenance:dream:${ownerContext.ownerId}` && job.status === "pending"));
+      const scheduled = jobs.find((job) => job.dedupeKey === `maintenance:dream:${ownerContext.ownerId}` && job.status === "pending");
+      assert.ok(scheduled);
+      assert.equal(scheduled.payload.pages, false, "a scheduled dream adds no pages");
+      assert.equal(scheduled.payload.retireSupersededAfterDays, 7);
+      assert.equal(scheduled.payload.keepSeries, 3);
     } finally {
       if (previous === undefined) delete process.env.TROVE_DREAM;
       else process.env.TROVE_DREAM = previous;
