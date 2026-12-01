@@ -4,8 +4,7 @@ import { after, describe, it } from "node:test";
 import pg from "pg";
 import {
   PgGraphStore,
-  LEXICAL_NODE_SEARCH_SQL,
-  LEXICAL_UNIT_SEARCH_SQL,
+  SEARCH_VECTORS_FILLED_SQL,
   SEMANTIC_UNIT_SEARCH_SQL,
   STAMP_EMBEDDED_TEXT_CHUNKS_SQL,
   TEXT_CHUNK_BACKLOG_COUNT_SQL,
@@ -13,7 +12,10 @@ import {
   grepIndexLiteral,
   grepNodeSql,
   grepUnitSql,
+  lexicalNodeSearchSql,
+  lexicalUnitSearchSql,
   semanticNodeSearchSql,
+  type SearchVectors,
 } from "../src/pgStore.js";
 
 /**
@@ -171,6 +173,10 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
       await probe.query(await readFile(new URL(`../db/migrations/${file}`, import.meta.url), "utf8"));
     }
     await probe.query(`update text_chunk set embedded_model = 'm1', embedded_sha256 = content_sha256 where id > 10`);
+    // Stored search vectors and their indexes, from the migrations themselves; rows stay null until a test backfills them.
+    await probe.query(await readFile(new URL("../db/migrations/028_stored_search_vectors.sql", import.meta.url), "utf8"));
+    await probe.query(await readFile(new URL("../db/migrations/030_text_unit_search_tsv_idx.sql", import.meta.url), "utf8"));
+    await probe.query(await readFile(new URL("../db/migrations/031_text_unit_search_tsv_null_idx.sql", import.meta.url), "utf8"));
     await probe.query(`create index text_unit_source_idx on text_unit(source_id, ordinal)`);
     await probe.query(`analyze node_revision; analyze node; analyze text_unit; analyze text_chunk; analyze source; analyze embedding`);
   };
@@ -320,33 +326,42 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
   // The lexical arm. Each of these plans the statement pgStore actually runs,
   // with the parameters lexicalSearch / grep would bind for an unscoped call.
 
-  it("lexical node search reaches node and node_revision through their GIN indexes", async () => {
-    const plan = await planOf(LEXICAL_NODE_SEARCH_SQL, [
-      "revision body 7", null, 10, "%revision body 7%", true, null, "'revis' & 'bodi' & '7'",
-      ["revision", "body", "revision body", "revision body 7", "body 7"],
-    ]);
+  // Computed vectors are served by the expression indexes, stored ones by the column indexes; both are planned.
+  const fullTextIndex = {
+    computed: { node: /node_search_idx/, revision: /revision_content_search_idx/, unit: /text_unit_search_idx/ },
+    stored: { node: /node_search_tsv_idx/, revision: /node_revision_search_tsv_idx/, unit: /text_unit_search_tsv_idx/ },
+  } satisfies Record<SearchVectors, Record<string, RegExp>>;
+  const lexicalNodeParams = (tsquery: string): unknown[] => [
+    "revision body 7", null, 10, "%revision body 7%", true, null, tsquery,
+    ["revision", "body", "revision body", "revision body 7", "body 7"],
+  ];
 
-    assert.doesNotMatch(
-      plan,
-      /Seq Scan on node_revision/,
-      `lexical node search is scanning every revision (and recomputing its tsvector). Plan:\n${plan}`,
-    );
-    assert.doesNotMatch(plan, /Seq Scan on node\b/, `lexical node search is scanning every node. Plan:\n${plan}`);
-    assert.match(plan, /revision_content_search_idx/, `the revision full-text index is unused. Plan:\n${plan}`);
-    assert.match(plan, /node_revision_content_trgm_idx/, `the revision trigram index is unused. Plan:\n${plan}`);
-  });
+  for (const vectors of ["computed", "stored"] as const) {
+    it(`lexical node search (${vectors} vectors) reaches node and node_revision through their GIN indexes`, async () => {
+      const plan = await planOf(lexicalNodeSearchSql(vectors), lexicalNodeParams("'revis' & 'bodi' & '7'"));
 
-  it("lexical text-unit search reaches text_unit through its GIN indexes", async () => {
-    const plan = await planOf(LEXICAL_UNIT_SEARCH_SQL, [10, "%unit 7%", true, null, "'unit' & '7'"]);
+      assert.doesNotMatch(
+        plan,
+        /Seq Scan on node_revision/,
+        `lexical node search is scanning every revision (and recomputing its tsvector). Plan:\n${plan}`,
+      );
+      assert.doesNotMatch(plan, /Seq Scan on node\b/, `lexical node search is scanning every node. Plan:\n${plan}`);
+      assert.match(plan, fullTextIndex[vectors].revision, `the revision full-text index is unused. Plan:\n${plan}`);
+      assert.match(plan, /node_revision_content_trgm_idx/, `the revision trigram index is unused. Plan:\n${plan}`);
+    });
 
-    assert.doesNotMatch(
-      plan,
-      /Seq Scan on text_unit/,
-      `lexical text-unit search is scanning every text unit. Plan:\n${plan}`,
-    );
-    assert.match(plan, /text_unit_search_idx/, `the text-unit full-text index is unused. Plan:\n${plan}`);
-    assert.match(plan, /text_unit_text_trgm_idx/, `the text-unit trigram index is unused. Plan:\n${plan}`);
-  });
+    it(`lexical text-unit search (${vectors} vectors) reaches text_unit through its GIN indexes`, async () => {
+      const plan = await planOf(lexicalUnitSearchSql(vectors), [10, "%unit 7%", true, null, "'unit' & '7'"]);
+
+      assert.doesNotMatch(
+        plan,
+        /Seq Scan on text_unit/,
+        `lexical text-unit search is scanning every text unit. Plan:\n${plan}`,
+      );
+      assert.match(plan, fullTextIndex[vectors].unit, `the text-unit full-text index is unused. Plan:\n${plan}`);
+      assert.match(plan, /text_unit_text_trgm_idx/, `the text-unit trigram index is unused. Plan:\n${plan}`);
+    });
+  }
 
   it("grep over sources with a literal pattern is served by the trigram index", async () => {
     const literal = grepIndexLiteral("unit 7");
@@ -424,7 +439,8 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     const real = (store as unknown as { pool: pg.Pool }).pool;
     (store as unknown as { pool: unknown }).pool = {
       query: async (sql: string) => {
-        sent.push(sql);
+        // The stored-vector readiness check is not a quote lookup; answering it empty keeps computed vectors.
+        if (sql !== SEARCH_VECTORS_FILLED_SQL) sent.push(sql);
         return { rows: [] };
       },
     };
@@ -476,5 +492,47 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     assert.equal(grepIndexLiteral("ab"), null);
     assert.equal(grepIndexLiteral("a.b.c"), null);
     assert.equal(grepIndexLiteral(""), null);
+  });
+
+  // These write to the fixture (backfill, trigger checks), so they run last.
+  it("stored vectors return the same rows and ranks as computed ones once the backfill is done", async () => {
+    const unitParams = [10, "%unit 7%", true, null, "'unit' | '7'"];
+    const nodeParams = lexicalNodeParams("'revis' | 'bodi' | '7'");
+    const rows = async (sql: string, params: unknown[]) =>
+      (await probe.query(sql, params)).rows.map((row) => `${row.id}:${row.rank}`);
+    const filled = async () => (await probe.query(SEARCH_VECTORS_FILLED_SQL)).rows[0]?.filled;
+    await probe.query(`reset enable_seqscan; reset enable_hashjoin; reset enable_mergejoin`);
+    assert.equal(await filled(), false, "rows written before the triggers must read as not yet backfilled");
+
+    // What scripts/backfillSearchVectors.ts writes.
+    await probe.query(`
+      update text_unit set search_tsv = to_tsvector('english', text);
+      update node set search_tsv = to_tsvector('english', coalesce(title, '') || ' ' || coalesce(summary, ''));
+      update node_revision set search_tsv = to_tsvector('english', coalesce(content, ''));
+      analyze text_unit; analyze node; analyze node_revision;
+    `);
+    assert.equal(await filled(), true);
+
+    const computedUnits = await rows(lexicalUnitSearchSql("computed"), unitParams);
+    const computedNodes = await rows(lexicalNodeSearchSql("computed"), nodeParams);
+    assert.ok(computedUnits.length > 0 && computedNodes.length > 0, "the fixture query matched nothing, so the comparison proves nothing");
+    assert.deepEqual(await rows(lexicalUnitSearchSql("stored"), unitParams), computedUnits);
+    assert.deepEqual(await rows(lexicalNodeSearchSql("stored"), nodeParams), computedNodes);
+  });
+
+  it("the backfill-complete probe is answered from the partial null indexes", async () => {
+    const plan = await planOf(SEARCH_VECTORS_FILLED_SQL, []);
+    for (const index of ["text_unit_search_tsv_null_idx", "node_search_tsv_null_idx", "node_revision_search_tsv_null_idx"]) {
+      assert.match(plan, new RegExp(index), `the probe does not use ${index}. Plan:\n${plan}`);
+    }
+  });
+
+  it("the search_tsv triggers fill new and edited rows with the indexed expression", async () => {
+    await probe.query(`insert into text_unit (id, source_id, ordinal, text, content_sha256) values (${ROWS + 1}, 1, 1, 'Weddings were attended', 'x')`);
+    await probe.query(`update node set summary = 'renamed weddings' where id = 1`);
+    const { rows } = await probe.query(`
+      select (select search_tsv = to_tsvector('english', text) from text_unit where id = ${ROWS + 1}) as unit,
+             (select search_tsv = to_tsvector('english', coalesce(title, '') || ' ' || coalesce(summary, '')) from node where id = 1) as node`);
+    assert.deepEqual(rows[0], { unit: true, node: true });
   });
 });
