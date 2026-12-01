@@ -2171,7 +2171,7 @@ export class PgGraphStore implements GraphStore {
   async lint(context?: GraphOperationContext): Promise<GraphLintReport> {
     const scope = ownerScope(context);
     const p: [boolean, string | null] = [!scope.scoped, scope.ownerId];
-    const [nodeCount, edgeCount, orphanNodes, missingEvidence, duplicateTitles, danglingEdges, evidenceRows, reconcileFlags, revivedSupersessions] = await Promise.all([
+    const [nodeCount, edgeCount, orphanNodes, missingEvidence, duplicateTitles, danglingEdges, evidenceRows, reconcileFlags, revivedSupersessions, judgeRuns] = await Promise.all([
       this.pool.query("select count(*)::int as count from node where deleted_at is null and ($1 or owner_id = $2)", p),
       this.pool.query("select count(*)::int as count from edge where deleted_at is null and expired_at is null and ($1 or owner_id = $2)", p),
       this.pool.query(
@@ -2260,6 +2260,17 @@ export class PgGraphStore implements GraphStore {
          limit ${LINT_FINDING_LIMIT}`,
         p,
       ),
+      // judge_unavailable: a failed judge is recorded as a flag on the job's result.
+      this.pool.query(
+        `select count(*)::int as total,
+                count(*) filter (where exists (
+                  select 1 from jsonb_array_elements(coalesce(result->'flags', '[]'::jsonb)) f
+                  where f->>'code' = 'judge_unavailable'))::int as unavailable
+         from graph_job
+         where kind = 'reconcile_node' and status = 'succeeded'
+           and finished_at > now() - interval '1 day' and ($1 or owner_id = $2)`,
+        p,
+      ),
     ]);
 
     // Rows per cited unit; group them per note for the support score.
@@ -2279,6 +2290,7 @@ export class PgGraphStore implements GraphStore {
       danglingEdgeIds: danglingEdges.rows.map((row) => String(row.id)),
       cited: [...cited.values()],
       revivedSupersessions: revivedSupersessions.rows.map((row) => ({ edgeId: String(row.id), fromTitle: String(row.from_title), toTitle: String(row.to_title) })),
+      judgeRuns: { total: Number(judgeRuns.rows[0]?.total ?? 0), unavailable: Number(judgeRuns.rows[0]?.unavailable ?? 0) },
       reconcileFlags: reconcileFlags.rows.map((row) => ({
         code: row.code as ReconcileFlagCode,
         node: { id: String(row.node_id), title: String(row.node_title), slug: String(row.node_slug) },

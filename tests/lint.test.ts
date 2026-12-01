@@ -5,6 +5,7 @@ import { UserStore } from "../src/users.js";
 import type { GraphOperationContext } from "../src/graphCore.js";
 import type { ReconcileJudge } from "../src/reconcile.js";
 import { suiteStore, closeStore, hasPostgres, isolateDatabase } from "./helpers.js";
+import { judgeOutageFinding } from "../src/lint.js";
 
 // Provenance quality (backlog #17): a citation that is present but wrong must
 // surface, as a reviewable warning — not gate anything. Own database: the
@@ -129,6 +130,45 @@ describe("lint: reconcile findings are owner-scoped", { skip: hasPostgres() ? fa
     } finally {
       await store.close();
       await users.close();
+    }
+  });
+});
+
+describe("lint: judge_unavailable", () => {
+  it("reports an outage when the judge failed on most writes, and stays quiet otherwise", () => {
+    assert.deepEqual(judgeOutageFinding(undefined), []);
+    assert.deepEqual(judgeOutageFinding({ total: 2, unavailable: 2 }), [], "too few writes to call it an outage");
+    assert.deepEqual(judgeOutageFinding({ total: 10, unavailable: 5 }), [], "half is not most");
+    const [finding] = judgeOutageFinding({ total: 10, unavailable: 9 });
+    assert.equal(finding?.code, "judge_unavailable");
+    assert.equal(finding?.count, 9);
+    assert.match(finding?.message ?? "", /9 of 10 writes/);
+  });
+
+  it("reads failed judge runs from reconcile job results", { skip: !hasPostgres() }, async () => {
+    const { store, context: base, stamp } = suiteStore("lint_judge");
+    const users = new UserStore({ connectionString: process.env.DATABASE_URL as string });
+    const ownerId = (await users.ensureUser({ clerkUserId: `lint-judge-${stamp}`, email: `lint-judge-${stamp}@example.com` })).id;
+    await users.close();
+    const context = { ...base, ownerId };
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      const failed = JSON.stringify({ judge: "heuristic", flags: [{ code: "judge_unavailable", nodeId: "n", otherNodeId: "", detail: "401" }] });
+      for (let i = 0; i < 4; i++) {
+        await client.query(
+          `insert into graph_job (kind, status, payload, result, finished_at, owner_id) values ('reconcile_node', 'succeeded', '{}', $1, now(), $2)`,
+          [i < 3 ? failed : JSON.stringify({ judge: "llm", flags: [] }), ownerId],
+        );
+      }
+      const report = await store.lint(context);
+      const finding = report.findings.find((candidate) => candidate.code === "judge_unavailable");
+      assert.ok(finding, "three failed of four is an outage");
+      assert.equal(finding.count, 3);
+    } finally {
+      await client.end();
+      await closeStore(store);
     }
   });
 });
