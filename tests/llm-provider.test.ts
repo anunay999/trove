@@ -27,6 +27,7 @@ function withEnv<T>(vars: Record<string, string | undefined>, run: () => T): T {
 }
 
 const CLEAR = {
+  BASETEN_API_KEY: undefined,
   OPENAI_API_KEY: undefined,
   OPENROUTER_API_KEY: undefined,
   OPENAI_BASE_URL: undefined,
@@ -75,6 +76,17 @@ describe("llm provider resolution", () => {
   it("trims the trailing slash, so callers can append a path", () => {
     withEnv({ ...CLEAR, OPENAI_API_KEY: "sk-1", OPENAI_BASE_URL: "https://gateway.example/v1/" }, () => {
       assert.equal(resolveLlmProvider()?.baseUrl, "https://gateway.example/v1");
+    });
+  });
+
+  it("uses Baseten when its key is set, over OpenRouter and OpenAI", () => {
+    withEnv({ ...CLEAR, BASETEN_API_KEY: "bt", OPENROUTER_API_KEY: "or", OPENAI_API_KEY: "oa" }, () => {
+      const provider = resolveLlmProvider();
+      assert.equal(provider?.apiKey, "bt");
+      assert.equal(provider?.baseUrl, "https://inference.baseten.co/v1");
+      assert.equal(provider?.baseten, true);
+      assert.equal(provider?.openRouter, false);
+      assert.equal(defaultUtilityModel(provider!), "deepseek-ai/DeepSeek-V4.1-Flash");
     });
   });
 

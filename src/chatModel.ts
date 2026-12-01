@@ -225,7 +225,7 @@ export function createGraphChatModelFromEnv(): GraphChatModel | null {
   const provider = resolveLlmProvider();
   if (!provider) return null;
   const model = process.env.TROVE_CHAT_MODEL
-    ?? (provider.openRouter ? "meta/muse-spark-1.3-contributor" : "gpt-4o-mini");
+    ?? (provider.baseten ? "zai-org/GLM-5.3-Flash" : provider.openRouter ? "meta/muse-spark-1.3-contributor" : "gpt-4o-mini");
   const effort = chatReasoningEffort();
 
   return {

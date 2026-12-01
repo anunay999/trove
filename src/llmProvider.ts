@@ -20,7 +20,8 @@ import { usageFrom } from "./tracing.js";
  * a column. So embeddings keep reading OPENAI_API_KEY directly (src/embeddings.ts)
  * and nothing here should ever be wired into them.
  *
- * PRECEDENCE. OpenRouter wins when its key is present: one key, many cheap
+ * PRECEDENCE. BASETEN_API_KEY wins when present: naming it is a deliberate choice
+ * of Baseten's OpenAI-compatible Model APIs. Otherwise OpenRouter wins when its key is present: one key, many cheap
  * models, same chat-completions shape. The exception is a deployment that has
  * named an endpoint on purpose — OPENAI_API_KEY *and* an explicit
  * OPENAI_BASE_URL — which is someone pointing at a specific gateway and must
@@ -37,10 +38,13 @@ export type LlmProvider = {
    * namespaces the same model as "openai/gpt-4o-mini".
    */
   openRouter: boolean;
+  /** True when the endpoint is Baseten, whose model ids are namespaced like "zai-org/GLM-5.3-Flash". */
+  baseten?: boolean;
 };
 
 const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 const OPENAI_BASE = "https://api.openai.com/v1";
+const BASETEN_BASE = "https://inference.baseten.co/v1";
 
 /**
  * The endpoint for LLM calls, or null when this deployment has no LLM key at
@@ -48,6 +52,8 @@ const OPENAI_BASE = "https://api.openai.com/v1";
  * same as wanting chat, reranking or the judge, and each keeps its own flag.
  */
 export function resolveLlmProvider(): LlmProvider | null {
+  const basetenKey = process.env.BASETEN_API_KEY?.trim();
+  if (basetenKey) return { apiKey: basetenKey, baseUrl: BASETEN_BASE, openRouter: false, baseten: true };
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
   const openAiKey = process.env.OPENAI_API_KEY?.trim();
   const explicitBase = process.env.OPENAI_BASE_URL?.trim();
@@ -72,6 +78,7 @@ export function resolveLlmProvider(): LlmProvider | null {
  * else.
  */
 export function defaultUtilityModel(provider: LlmProvider): string {
+  if (provider.baseten) return "deepseek-ai/DeepSeek-V4.1-Flash";
   return provider.openRouter ? "openai/gpt-4o-mini" : "gpt-4o-mini";
 }
 
