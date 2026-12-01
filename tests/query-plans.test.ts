@@ -439,7 +439,8 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     const real = (store as unknown as { pool: pg.Pool }).pool;
     (store as unknown as { pool: unknown }).pool = {
       query: async (sql: string) => {
-        sent.push(sql);
+        // The stored-vector readiness check is not a quote lookup; answering it empty keeps computed vectors.
+        if (sql !== SEARCH_VECTORS_FILLED_SQL) sent.push(sql);
         return { rows: [] };
       },
     };
