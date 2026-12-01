@@ -161,6 +161,9 @@ export type ForgetResult = {
   nodes: Array<{ nodeId: string; slug: string; title: string }>;
   /** Targeted nodes that were not tombstoned, and why. Absent when every one was. */
   skipped?: Array<{ nodeId: string; slug: string; reason: string }>;
+  /** With restore: notes brought back, and how many of their links came back with them. */
+  restored?: number;
+  restoredLinks?: number;
 };
 
 export type ReadAnyResult =
@@ -543,6 +546,7 @@ export async function forget(
   input: ForgetInput,
   context?: GraphOperationContext,
 ): Promise<ForgetResult> {
+  if (input.restore) return restore(store, input.nodeIds ?? [], context);
   const explicitEdges = (input.edgeIds?.length ?? 0) > 0;
   const explicitNodes = (input.nodeIds?.length ?? 0) > 0 || (input.slugs?.length ?? 0) > 0;
   const dryRun = input.dryRun ?? Boolean(input.query && !explicitEdges && !explicitNodes);
@@ -637,6 +641,31 @@ export async function forget(
   }
 
   return { dryRun, retired, tombstoned, edges, nodes, ...(skipped ? { skipped } : {}) };
+}
+
+/** Undo forget for whole notes, in whichever space the caller can write them. */
+async function restore(store: GraphStore, ids: string[], context?: GraphOperationContext): Promise<ForgetResult> {
+  const mine = await store.restoreNodes(ids, context);
+  const team = teamContext(context);
+  const left = ids.filter((id) => !mine.restored.includes(id));
+  const shared = team && left.length > 0 ? await store.restoreNodes(left, team) : { restored: [], edgeIds: [] };
+  const done = new Set([...mine.restored, ...shared.restored]);
+  const nodes: ForgetResult["nodes"] = [];
+  for (const id of done) {
+    const node = await store.read({ nodeId: id }, context, { trackAccess: false });
+    if (node) nodes.push({ nodeId: id, slug: node.slug, title: node.title });
+  }
+  const missed = ids.filter((id) => !done.has(id));
+  return {
+    dryRun: false,
+    retired: 0,
+    tombstoned: 0,
+    edges: [],
+    nodes,
+    restored: done.size,
+    restoredLinks: mine.edgeIds.length + shared.edgeIds.length,
+    ...(missed.length > 0 ? { skipped: missed.map((nodeId) => ({ nodeId, slug: "", reason: "not retired, or not in a space you can write to" })) } : {}),
+  };
 }
 
 /** Read anything by id or slug: nodes first, then raw sources. */

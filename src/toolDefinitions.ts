@@ -135,7 +135,7 @@ export const troveTools = [
     name: "forget",
     tier: "core",
     description:
-      "Retire a belief that is no longer true. Pass nodeIds/slugs to tombstone whole notes (they leave recall, grep, and read), edgeIds to expire links, or a query to preview first (dryRun defaults true in query mode). Nothing is hard-deleted — supersession history stays queryable via neighborhood includeExpired/asOf.",
+      "Retire a belief that is no longer true. Pass nodeIds/slugs to tombstone whole notes (they leave recall, grep, and read), edgeIds to expire links, or a query to preview first (dryRun defaults true in query mode). Nothing is hard-deleted — supersession history stays queryable via neighborhood includeExpired/asOf. restore: true with nodeIds brings retired notes back with their links.",
     inputSchema: forgetInputSchema,
   },
   {
