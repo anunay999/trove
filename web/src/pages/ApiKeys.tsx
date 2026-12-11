@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createKey, fetchKeys, revokeKey, type ApiKeySummary, type ServiceTokenSummary } from "@/lib/api";
+import { PlanCard } from "@/components/PlanCard";
 
 const SCOPE_OPTIONS = [
   { scope: "graph:read", label: "Read", hint: "search, recall, dashboard" },
@@ -162,6 +163,7 @@ export function ApiKeys() {
 
   return (
     <div className="mx-auto w-full max-w-3xl">
+      <PlanCard />
       <h2 className="font-serif text-2xl tracking-tight">API keys</h2>
       <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
         Keys authenticate agents and scripts against your Trove. The secret is shown once at creation; only a hash is stored.

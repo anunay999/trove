@@ -124,10 +124,13 @@ export class UserStore {
 
   async ensureUser(
     input: { clerkUserId: string; email?: string | null; displayName?: string | null },
-    options: { adminEmails?: string[] } = {},
+    options: { adminEmails?: string[]; openSignups?: boolean } = {},
   ): Promise<AppUser> {
     const adminEmails = (options.adminEmails ?? []).map((email) => email.trim().toLowerCase()).filter(Boolean);
     const isAdmin = !!input.email && adminEmails.includes(input.email.trim().toLowerCase());
+    // With paid plans on, the free plan's limit does the waitlist's job: new
+    // accounts start active, and a waitlisted one is let in on its next sign-in.
+    const startsActive = isAdmin || options.openSignups === true;
     const result = await this.pool.query(
       `insert into app_user (clerk_user_id, email, display_name, role, status, approved_at)
        values ($1, $2, $3, $4, $5, case when $5 = 'active' then now() end)
@@ -144,7 +147,7 @@ export class UserStore {
         input.email ?? null,
         input.displayName ?? null,
         isAdmin ? "admin" : "member",
-        isAdmin ? "active" : "waitlisted",
+        startsActive ? "active" : "waitlisted",
       ],
     );
     return mapUser(result.rows[0]);

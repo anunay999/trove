@@ -59,7 +59,11 @@ const TEST_SEAMS = new Set([
  * somebody makes on purpose — with this line in the diff — rather than the path
  * of least resistance it was for the first forty-four.
  */
-const MAX_DOCUMENTED = 30; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+const MAX_DOCUMENTED = 36; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+// 30 -> 34 for paid plans: two payment-provider secrets, the provider's
+// environment (an endpoint), and the product a deployment sells (an identity).
+// 34 -> 36 for optional annual ($144/yr) and founding ($10/mo) Dodo product IDs
+// (deployment identities). Plan limits and prices live in billing_plan (039_billing.sql), not env vars.
 // 24 -> 27 on 2026-09-05 for the three LANGFUSE_* credentials. Recorded rather
 // than nudged: they are secrets for an external service, which is exactly what
 // this file is for, and the raise is the decision the ratchet exists to force

@@ -3,6 +3,7 @@ import { ArrowUpRight } from "lucide-react";
 import { AgentLogos } from "@/components/AgentLogos";
 import { WaitlistForm } from "@/components/WaitlistForm";
 import { Handoff } from "@/components/landing/Handoff";
+import { Pricing } from "@/components/landing/Pricing";
 import { CopyCommand } from "@/components/bencho/CopyCommand";
 import { Faq } from "@/components/bencho/Faq";
 import { COMPARISON, DEFINITION, FAQ, PILLARS, SITE, STEPS, VERBS } from "@/content/landing";
@@ -183,6 +184,13 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
               </tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      {/* ── Pricing ── */}
+      <section id="pricing" className="border-t border-border">
+        <div className="mx-auto w-full max-w-5xl px-6 py-24 md:py-28">
+          <Pricing onJoin={() => onJoin()} />
         </div>
       </section>
 
