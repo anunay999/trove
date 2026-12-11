@@ -124,6 +124,13 @@ import {
   type PlanId,
 } from "./billing.js";
 import { BillingStore } from "./billingStore.js";
+import {
+  loopsConfigFromEnv,
+  notifyFirstSignIn,
+  notifyPlanUpgraded,
+  notifyWaitlistApproved,
+} from "./loops.js";
+import { createWeeklyDigestTicker } from "./weeklyDigest.js";
 import { RateLimitError, RateLimiter, clientIpFromHeaders, type RateLimitBucket } from "./rateLimit.js";
 import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
 
@@ -184,6 +191,18 @@ const billing = userStore ? billingConfigFromEnv() : null;
 const billingStore = billing && process.env.DATABASE_URL
   ? new BillingStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
   : null;
+// Loops communications (src/loops.ts): off when LOOPS_API_KEY is unset or no
+// user directory exists; best-effort and never blocks API responses.
+const loops = userStore ? loopsConfigFromEnv() : null;
+const welcomedUsers = new Set<string>();
+const WELCOMED_CACHE_CAP = 2_000;
+function markWelcomedInMemory(userId: string): void {
+  if (welcomedUsers.size >= WELCOMED_CACHE_CAP) {
+    const oldest = welcomedUsers.values().next();
+    if (!oldest.done) welcomedUsers.delete(oldest.value);
+  }
+  welcomedUsers.add(userId);
+}
 
 async function resolveCallerBilling(auth: AuthContext) {
   const userId = auth.identity!.userId;
@@ -1086,10 +1105,47 @@ const setUserStatusInputSchema = z.object({
   status: z.enum(["active", "waitlisted", "suspended"]),
 });
 
+const updateCommunicationsInputSchema = z.object({
+  digestOptOut: z.boolean(),
+});
+
 // Who am I? Passes with zero scopes so waitlisted users can see their status.
 app.get("/v1/me", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
+  // Trigger the one-time first-sign-in welcome email for newly active users.
+  if (
+    loops
+    && userStore
+    && auth.identity?.status === "active"
+    && auth.identity.email
+    && !auth.impersonating
+    && !welcomedUsers.has(auth.identity.userId)
+  ) {
+    const userId = auth.identity.userId;
+    const origin = requestOrigin(context.req.url, context.req.raw.headers);
+    void (async () => {
+      const user = await userStore.userById(userId);
+      if (!user || user.status !== "active") return;
+      if (user.welcomeEmailSentAt) {
+        markWelcomedInMemory(user.id);
+        return;
+      }
+      let planName = "Free";
+      if (billingStore) {
+        const account = await billingStore.account(user.id);
+        if (isFoundingFreeActive(account)) planName = "Founding Pro";
+        else if (effectivePlan(account) === "pro") planName = "Pro";
+      }
+      const result = await notifyFirstSignIn(
+        { user, planName },
+        { config: loops, ledger: userStore, appUrl: origin },
+      );
+      if (result.ok) markWelcomedInMemory(user.id);
+    })().catch((error) => {
+      console.error("[loops] first_sign_in error:", error instanceof Error ? error.message : error);
+    });
+  }
   return context.json({
     actorId: auth.actorId,
     mode: auth.mode,
@@ -1105,6 +1161,19 @@ app.get("/v1/me", async (context) => {
     // this account's graph and keys, and offers the way back.
     impersonating: auth.impersonating ?? null,
   });
+});
+
+app.put("/v1/me/communications", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireIdentity(auth);
+  if (identity instanceof Response) return identity;
+  if (auth.impersonating) {
+    return context.json({ error: "impersonating", message: "Stop viewing as another account first." }, 400);
+  }
+  const input = await parseJsonOrThrow(context.req.json(), updateCommunicationsInputSchema);
+  await userStore!.setDigestOptOut(identity.userId, input.digestOptOut);
+  return context.json({ digestOptOut: input.digestOptOut });
 });
 
 /**
@@ -1307,6 +1376,35 @@ app.post("/v1/billing/webhook", async (context) => {
     const update = subscriptionUpdateFromEvent(payload, proProductIds(billing));
     const userId = update ? await billingStore.applySubscription(update) : null;
     if (update && !userId) console.warn(`[billing] ${eventType} for ${update.providerSubscriptionId} matched no user`);
+    if (loops && userStore && update && userId && update.plan === "pro" && update.status === "active") {
+      const origin = requestOrigin(context.req.url, context.req.raw.headers);
+      const isAnnual = billing.proAnnualProductId !== null && update.productId === billing.proAnnualProductId;
+      const isFounding = billing.proFoundingProductId !== null && update.productId === billing.proFoundingProductId;
+      const billingCadence = isAnnual ? "yearly" : "monthly";
+      const planName = isFounding ? "Founding Pro" : "Pro";
+      void (async () => {
+        const [user, allPlans] = await Promise.all([
+          userStore.userById(userId),
+          billingStore.plans(),
+        ]);
+        if (!user) return;
+        const priceUsd = isFounding
+          ? FOUNDING_PRICE_USD_MONTHLY
+          : isAnnual
+            ? allPlans.pro.priceUsdYearly
+            : allPlans.pro.priceUsdMonthly;
+        await notifyPlanUpgraded({
+          user,
+          subscriptionId: update.providerSubscriptionId,
+          planName,
+          billingCadence,
+          priceUsd,
+          nextBillingDate: update.currentPeriodEnd,
+        }, { config: loops, ledger: userStore, appUrl: origin });
+      })().catch((error) => {
+        console.error("[loops] plan_upgraded error:", error instanceof Error ? error.message : error);
+      });
+    }
     return context.json({ received: true });
   } catch (error) {
     // Let the provider's retry handle it once whatever failed recovers.
@@ -1341,9 +1439,19 @@ app.post("/v1/admin/users/approve", async (context) => {
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
   const input = await parseJsonOrThrow(context.req.json(), approveUserInputSchema);
-  const approved = await userStore!.approveUser(input.clerkUserId, identity.userId);
-  if (!approved) return context.json({ error: "not_found", message: "No such user." }, 404);
-  return context.json({ user: approved });
+  const transition = await userStore!.setUserStatusWithPrevious(input.clerkUserId, "active", identity.userId);
+  if (!transition) return context.json({ error: "not_found", message: "No such user." }, 404);
+  if (loops && transition.previousStatus === "waitlisted") {
+    const origin = requestOrigin(context.req.url, context.req.raw.headers);
+    void notifyWaitlistApproved(transition.user, {
+      config: loops,
+      ledger: userStore!,
+      appUrl: origin,
+    }).catch((error) => {
+      console.error("[loops] waitlist_approved error:", error instanceof Error ? error.message : error);
+    });
+  }
+  return context.json({ user: transition.user });
 });
 
 // Grant / revoke access: move a user between waitlisted / active / suspended.
@@ -1356,9 +1464,19 @@ app.post("/v1/admin/users/status", async (context) => {
   if (input.clerkUserId === identity.clerkUserId) {
     return context.json({ error: "cannot_change_self", message: "You can't change your own access." }, 400);
   }
-  const updated = await userStore!.setUserStatus(input.clerkUserId, input.status, identity.userId);
-  if (!updated) return context.json({ error: "not_found", message: "No such user." }, 404);
-  return context.json({ user: updated });
+  const transition = await userStore!.setUserStatusWithPrevious(input.clerkUserId, input.status, identity.userId);
+  if (!transition) return context.json({ error: "not_found", message: "No such user." }, 404);
+  if (loops && transition.previousStatus === "waitlisted" && transition.user.status === "active") {
+    const origin = requestOrigin(context.req.url, context.req.raw.headers);
+    void notifyWaitlistApproved(transition.user, {
+      config: loops,
+      ledger: userStore!,
+      appUrl: origin,
+    }).catch((error) => {
+      console.error("[loops] waitlist_approved error:", error instanceof Error ? error.message : error);
+    });
+  }
+  return context.json({ user: transition.user });
 });
 
 const updateBillingPlanInputSchema = z.object({
@@ -1512,9 +1630,16 @@ const worker = (process.env.TROVE_AUTORUN_JOBS ?? "1") !== "0"
     // deployment has ever wanted a different number, and one that did would
     // rather change it in a diff than in a dashboard.
     const intervalMs = 30_000;
+    const weeklyDigestTick = sharedPool && loops
+      ? createWeeklyDigestTicker(sharedPool, {
+        config: loops,
+        log: (message) => console.log(`[job-worker] ${message}`),
+      })
+      : undefined;
     const started = startJobWorker(store, {
       intervalMs,
       log: (message) => console.log(`[job-worker] ${message}`),
+      ...(weeklyDigestTick ? { onTick: weeklyDigestTick } : {}),
     });
     console.log(`Job worker running (every ${Math.round(intervalMs / 1000)}s; TROVE_AUTORUN_JOBS=0 disables).`);
     return started;

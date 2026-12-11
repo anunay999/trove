@@ -59,7 +59,10 @@ const TEST_SEAMS = new Set([
  * somebody makes on purpose — with this line in the diff — rather than the path
  * of least resistance it was for the first forty-four.
  */
-const MAX_DOCUMENTED = 36; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+const MAX_DOCUMENTED = 41; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+// 36 -> 41 for Loops communications (src/loops.ts): LOOPS_API_KEY (a secret) and
+// four optional transactional template IDs (deployment identities; unset falls back
+// to Loops events). Digest schedule and retry backoff are named constants in code.
 // 30 -> 34 for paid plans: two payment-provider secrets, the provider's
 // environment (an endpoint), and the product a deployment sells (an identity).
 // 34 -> 36 for optional annual ($144/yr) and founding ($10/mo) Dodo product IDs

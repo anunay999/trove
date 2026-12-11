@@ -10,6 +10,8 @@ export interface JobWorkerOptions {
   maxJobsPerTick?: number;
   log?: (message: string) => void;
   onError?: (error: unknown) => void;
+  /** Optional periodic hook invoked after draining jobs on each tick (e.g. weekly digests). */
+  onTick?: () => Promise<void>;
 }
 
 export interface JobWorkerHandle {
@@ -44,6 +46,9 @@ export function startJobWorker(store: GraphStore, options: JobWorkerOptions = {}
       }
     }
     if (ran > 0) log(`drained ${ran} job(s)`);
+    if (!stopped && options.onTick) {
+      await options.onTick();
+    }
   };
 
   const schedule = (): void => {
