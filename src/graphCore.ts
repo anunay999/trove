@@ -504,6 +504,8 @@ export type GraphStore = {
    * end is live. Embeddings are re-queued. Idempotent and owner-scoped.
    */
   restoreNodes(ids: string[], context?: GraphOperationContext): MaybePromise<{ restored: string[]; edgeIds: string[] }>;
+  /** The live note that superseded the retired note with this slug, if any: where a merged-away slug now lives. */
+  successorOfRetired?(slug: string, context?: GraphOperationContext): MaybePromise<string | null>;
   /** Whether an owner id is a person's private space or a team's shared one; null when unknown. */
   spaceKind?(ownerId: string): Promise<"private" | "shared" | null>;
   /**
