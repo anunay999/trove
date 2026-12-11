@@ -68,12 +68,26 @@ export type TaskViewer = {
 
 export class McpTaskStore {
   private pool: pg.Pool;
+  private ownsPool: boolean;
+  private lastPurgeAt = 0;
 
-  constructor(options: { connectionString: string }) {
-    this.pool = new pg.Pool({ connectionString: options.connectionString, keepAlive: true });
-    this.pool.on("error", (error) => {
-      console.error("[mcp-task-pool] idle client error:", error.message);
-    });
+  constructor(options: { connectionString: string; pool?: pg.Pool }) {
+    if (options.pool) {
+      this.pool = options.pool;
+      this.ownsPool = false;
+    } else {
+      this.pool = new pg.Pool({
+        connectionString: options.connectionString,
+        max: 4,
+        keepAlive: true,
+        connectionTimeoutMillis: 10_000,
+        idleTimeoutMillis: 30_000,
+      });
+      this.ownsPool = true;
+      this.pool.on("error", (error) => {
+        console.error("[mcp-task-pool] idle client error:", error.message);
+      });
+    }
   }
 
   async create(input: {
@@ -83,11 +97,14 @@ export class McpTaskStore {
     ttlMs?: number;
     pollIntervalMs?: number;
   }): Promise<McpTaskRow> {
-    // Opportunistic purge: expired handles are legal to discard (spec), and
-    // doing it on insert keeps the table tidy without a new job kind.
-    await this.pool.query(
-      "delete from mcp_task where created_at < now() - interval '24 hours'",
-    );
+    // Opportunistic purge throttled to every 5m so creates don't scan mcp_task every call.
+    const now = Date.now();
+    if (now - this.lastPurgeAt > 5 * 60_000) {
+      this.lastPurgeAt = now;
+      await this.pool.query(
+        "delete from mcp_task where created_at < now() - interval '24 hours'",
+      );
+    }
     const result = await this.pool.query(
       `insert into mcp_task (kind, request, owner_id, actor_id, ttl_ms, poll_interval_ms)
        values ($1, $2::jsonb, $3, $4, $5, $6)
@@ -166,7 +183,7 @@ export class McpTaskStore {
   }
 
   async close(): Promise<void> {
-    await this.pool.end();
+    if (this.ownsPool) await this.pool.end();
   }
 }
 
@@ -298,11 +315,12 @@ export function startExportObsidianTask(
 ): void {
   const execution = (async () => {
     try {
-      const value = buildObsidianVaultExport(
-        await store.exportMarkdown(owner),
-        await store.timeline(owner),
-        await store.exportGraph(owner),
-      );
+      const [markdown, timeline, snapshot] = await Promise.all([
+        store.exportMarkdown(owner),
+        store.timeline(owner),
+        store.exportGraph(owner),
+      ]);
+      const value = buildObsidianVaultExport(markdown, timeline, snapshot);
       await taskStore.complete(taskId, toolResultFromValue(value));
     } catch (error) {
       await taskStore.fail(taskId, {
@@ -327,7 +345,7 @@ export async function drainExportTasks(timeoutMs: number): Promise<string[]> {
     timer = setTimeout(resolve, timeoutMs);
   });
   try {
-    await Promise.race([Promise.allSettled([...inFlightExports.values()]), timeout]);
+    await Promise.race([Promise.allSettled(inFlightExports.values()), timeout]);
   } finally {
     clearTimeout(timer);
   }

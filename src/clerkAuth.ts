@@ -1,9 +1,32 @@
+import { createHash } from "node:crypto";
 import { createClerkClient, verifyToken } from "@clerk/backend";
 import type { AuthIdentity, AuthResolvers, ResolvedSpaces, TroveScope } from "./auth.js";
 import type { Spaces, UserStore } from "./users.js";
 
 const ADMIN_SCOPES: TroveScope[] = ["graph:admin"];
 const MEMBER_SCOPES: TroveScope[] = ["graph:read", "graph:write", "graph:export"];
+
+function setBoundedEntry<T>(
+  cache: Map<string, { value: T; expires: number }>,
+  key: string,
+  value: T,
+  ttlMs: number,
+  cap = 1000,
+): void {
+  const now = Date.now();
+  cache.delete(key);
+  cache.set(key, { value, expires: now + ttlMs });
+  if (cache.size > cap) {
+    for (const [k, entry] of cache) {
+      if (entry.expires <= now) cache.delete(k);
+    }
+    while (cache.size > cap) {
+      const oldest = cache.keys().next();
+      if (oldest.done) break;
+      cache.delete(oldest.value);
+    }
+  }
+}
 
 /**
  * Both identity caches below are keyed by Clerk subject and were write-only:
@@ -20,15 +43,17 @@ function cacheIdentity<T extends { identity: AuthIdentity }>(
   cap = 1000,
 ): void {
   const now = Date.now();
-  for (const [key, entry] of cache) {
-    if (entry.expires <= now) cache.delete(key);
-  }
   cache.delete(sub);
   cache.set(sub, { ...value, expires: now + ttlMs });
-  while (cache.size > cap) {
-    const oldest = cache.keys().next();
-    if (oldest.done) break;
-    cache.delete(oldest.value);
+  if (cache.size > cap) {
+    for (const [key, entry] of cache) {
+      if (entry.expires <= now) cache.delete(key);
+    }
+    while (cache.size > cap) {
+      const oldest = cache.keys().next();
+      if (oldest.done) break;
+      cache.delete(oldest.value);
+    }
   }
 }
 
@@ -51,28 +76,38 @@ function toResolvedSpaces(spaces: Spaces): ResolvedSpaces {
 /**
  * Spaces for credentials that carry no organization (API keys, OAuth): they act
  * in the user's active tenant, which the dashboard session sets. Membership is
- * rechecked against Clerk (cached), so a removed member drops back to personal.
+ * rechecked against Clerk (cached + singleflight), so a removed member drops back to personal.
  */
 export function createSpacesResolver(users: UserStore): (user: { userId: string; clerkUserId: string }) => Promise<ResolvedSpaces> {
   const secretKey = process.env.CLERK_SECRET_KEY;
   const clerk = secretKey ? createClerkClient({ secretKey }) : null;
-  const cache = new Map<string, { ok: boolean; expires: number }>();
+  const cache = new Map<string, { value: boolean; expires: number }>();
+  const inFlight = new Map<string, Promise<boolean>>();
   const CACHE_TTL_MS = 60_000;
 
   const isMember = async (clerkUserId: string, clerkOrgId: string): Promise<boolean> => {
     if (!clerk) return true;
     const key = `${clerkUserId}|${clerkOrgId}`;
     const cached = cache.get(key);
-    if (cached && cached.expires > Date.now()) return cached.ok;
-    try {
-      const list = await clerk.users.getOrganizationMembershipList({ userId: clerkUserId, limit: 100 });
-      const ok = list.data.some((membership) => membership.organization.id === clerkOrgId);
-      cache.set(key, { ok, expires: Date.now() + CACHE_TTL_MS });
-      return ok;
-    } catch {
-      // Clerk unreachable: trust the stored membership rather than move writes to the personal space.
-      return true;
-    }
+    if (cached && cached.expires > Date.now()) return cached.value;
+    const pending = inFlight.get(key);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      try {
+        const list = await clerk.users.getOrganizationMembershipList({ userId: clerkUserId, limit: 100 });
+        const ok = list.data.some((membership) => membership.organization.id === clerkOrgId);
+        setBoundedEntry(cache, key, ok, CACHE_TTL_MS);
+        return ok;
+      } catch {
+        // Clerk unreachable: trust the stored membership rather than move writes to the personal space.
+        return true;
+      }
+    })().finally(() => {
+      inFlight.delete(key);
+    });
+    inFlight.set(key, promise);
+    return promise;
   };
 
   return async ({ userId, clerkUserId }) => {
@@ -99,11 +134,13 @@ export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers
     .split(",")
     .map((email) => email.trim())
     .filter(Boolean);
+  const adminEmailSet = new Set(adminEmails.map((email) => email.toLowerCase()));
 
   // Clerk profile lookups are rate-limited and slow; the sub → identity
   // mapping is stable enough to cache briefly. Keyed with the active org, so
   // switching teams in the dashboard takes effect on the next request.
   const cache = new Map<string, { identity: AuthIdentity; spaces: ResolvedSpaces; expires: number }>();
+  const inFlight = new Map<string, Promise<{ identity: AuthIdentity; spaces: ResolvedSpaces }>>();
   const CACHE_TTL_MS = 60_000;
 
   return async (token: string) => {
@@ -123,36 +160,64 @@ export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers
       return { actorId: sub, scopes: scopesFor(cached.identity), identity: cached.identity, spaces: cached.spaces };
     }
 
-    let email: string | null = null;
-    let displayName: string | null = null;
-    try {
-      const profile = await clerk.users.getUser(sub);
-      email = profile.primaryEmailAddress?.emailAddress ?? profile.emailAddresses[0]?.emailAddress ?? null;
-      displayName = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || null;
-    } catch {
-      // Profile fetch failing shouldn't kill auth; proceed with what the JWT proves.
+    let pending = inFlight.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        // Fast path: existing user in Postgres skips the external Clerk profile API round-trip.
+        let user = await users.userByClerkId(sub);
+        const needsAdminPromote =
+          user !== null &&
+          user.email !== null &&
+          adminEmailSet.has(user.email.trim().toLowerCase()) &&
+          (user.role !== "admin" || user.status === "waitlisted");
+
+        if (!user || needsAdminPromote) {
+          let email: string | null = user?.email ?? null;
+          let displayName: string | null = user?.displayName ?? null;
+          if (!user) {
+            try {
+              const profile = await clerk.users.getUser(sub);
+              email = profile.primaryEmailAddress?.emailAddress ?? profile.emailAddresses[0]?.emailAddress ?? null;
+              displayName = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || null;
+            } catch {
+              // Profile fetch failing shouldn't kill auth; proceed with what the JWT proves.
+            }
+          }
+          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails });
+        }
+
+        const identity: AuthIdentity = {
+          userId: user.id,
+          clerkUserId: user.clerkUserId,
+          email: user.email,
+          role: user.role,
+          status: user.status,
+        };
+        // Avoid running the 6-query joinOrg write transaction when the user is already in this org.
+        let currentSpaces = await users.spacesFor(user.id);
+        if (org && currentSpaces.clerkOrgId !== org.clerkOrgId) {
+          await users.joinOrg(user.id, { clerkOrgId: org.clerkOrgId, name: org.slug ?? org.clerkOrgId, role: org.role });
+          currentSpaces = await users.spacesFor(user.id);
+        }
+        const spaces = toResolvedSpaces(currentSpaces);
+        cacheIdentity(cache, cacheKey, { identity, spaces }, CACHE_TTL_MS);
+        return { identity, spaces };
+      })().finally(() => {
+        inFlight.delete(cacheKey);
+      });
+      inFlight.set(cacheKey, pending);
     }
 
-    const user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails });
-    const identity: AuthIdentity = {
-      userId: user.id,
-      clerkUserId: user.clerkUserId,
-      email: user.email,
-      role: user.role,
-      status: user.status,
-    };
-    // The dashboard's active org is the tenant every credential of this user acts in. A session
-    // with no org keeps the stored tenant, since Clerk can leave the active org unset at sign-in.
-    // ponytail: no way back to personal until the team switcher calls usePersonalSpace.
-    if (org) await users.joinOrg(user.id, { clerkOrgId: org.clerkOrgId, name: org.slug ?? org.clerkOrgId, role: org.role });
-    const spaces = toResolvedSpaces(await users.spacesFor(user.id));
-    cacheIdentity(cache, cacheKey, { identity, spaces }, CACHE_TTL_MS);
+    const { identity, spaces } = await pending;
     return { actorId: sub, scopes: scopesFor(identity), identity, spaces };
   };
 }
 
-export function createApiKeyResolver(users: UserStore): NonNullable<AuthResolvers["resolveApiKey"]> {
-  const resolveSpaces = createSpacesResolver(users);
+export function createApiKeyResolver(
+  users: UserStore,
+  sharedResolveSpaces?: ReturnType<typeof createSpacesResolver>,
+): NonNullable<AuthResolvers["resolveApiKey"]> {
+  const resolveSpaces = sharedResolveSpaces ?? createSpacesResolver(users);
   return async (secret: string) => {
     const resolved = await users.resolveApiKey(secret);
     if (!resolved) return null;
@@ -162,19 +227,28 @@ export function createApiKeyResolver(users: UserStore): NonNullable<AuthResolver
 }
 
 /**
- * Owner (app_user.id) that env service tokens act as. Cached briefly; before a
- * user has ever signed in it resolves to undefined, in which case service-token
- * writes fall back to unowned (superuser-null) rather than failing.
+ * Owner (app_user.id) that env service tokens act as. Cached briefly with
+ * singleflight; before a user has ever signed in it resolves to undefined, in
+ * which case service-token writes fall back to unowned (superuser-null) rather
+ * than failing.
  */
 export function createServiceOwnerResolver(users: UserStore): NonNullable<AuthResolvers["resolveServiceOwnerId"]> {
   const preferredEmail = process.env.TROVE_SERVICE_OWNER_EMAIL?.trim() || undefined;
   let cache: { ownerId: string | undefined; expires: number } | null = null;
+  let inFlight: Promise<string | undefined> | null = null;
   const CACHE_TTL_MS = 60_000;
   return async () => {
     if (cache && cache.expires > Date.now()) return cache.ownerId;
-    const ownerId = await users.ownerForServiceToken(preferredEmail);
-    cache = { ownerId, expires: Date.now() + CACHE_TTL_MS };
-    return ownerId;
+    if (inFlight) return inFlight;
+    inFlight = users.ownerForServiceToken(preferredEmail)
+      .then((ownerId) => {
+        cache = { ownerId, expires: Date.now() + CACHE_TTL_MS };
+        return ownerId;
+      })
+      .finally(() => {
+        inFlight = null;
+      });
+    return inFlight;
   };
 }
 
@@ -184,7 +258,10 @@ export function createServiceOwnerResolver(users: UserStore): NonNullable<AuthRe
  * the identity → Trove-scope mapping is identical to the dashboard session
  * path: waitlisted users authenticate but hold no graph scopes until approved.
  */
-export function createOAuthResolver(users: UserStore): NonNullable<AuthResolvers["resolveOAuthToken"]> | null {
+export function createOAuthResolver(
+  users: UserStore,
+  sharedResolveSpaces?: ReturnType<typeof createSpacesResolver>,
+): NonNullable<AuthResolvers["resolveOAuthToken"]> | null {
   const secretKey = process.env.CLERK_SECRET_KEY;
   if (!secretKey) return null;
 
@@ -194,52 +271,94 @@ export function createOAuthResolver(users: UserStore): NonNullable<AuthResolvers
     .split(",")
     .map((email) => email.trim())
     .filter(Boolean);
+  const adminEmailSet = new Set(adminEmails.map((email) => email.toLowerCase()));
 
-  const cache = new Map<string, { identity: AuthIdentity; expires: number }>();
+  const tokenCache = new Map<string, { value: string | null; expires: number }>();
+  const tokenInFlight = new Map<string, Promise<string | null>>();
+  const identityCache = new Map<string, { identity: AuthIdentity; expires: number }>();
+  const identityInFlight = new Map<string, Promise<AuthIdentity>>();
+  const TOKEN_TTL_MS = 30_000;
   const CACHE_TTL_MS = 60_000;
-  const resolveSpaces = createSpacesResolver(users);
+  const resolveSpaces = sharedResolveSpaces ?? createSpacesResolver(users);
+
+  const verifyOAuthSubject = async (token: string): Promise<string | null> => {
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    const cached = tokenCache.get(tokenHash);
+    if (cached && cached.expires > Date.now()) return cached.value;
+    const pending = tokenInFlight.get(tokenHash);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      try {
+        const request = new Request("https://trove.local/mcp", {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        const requestState = await clerk.authenticateRequest(request, { acceptsToken: "oauth_token" });
+        if (!requestState.isAuthenticated) return null;
+        const auth = requestState.toAuth();
+        if (!auth || auth.tokenType !== "oauth_token" || !auth.subject) return null;
+        setBoundedEntry(tokenCache, tokenHash, auth.subject, TOKEN_TTL_MS);
+        return auth.subject;
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      tokenInFlight.delete(tokenHash);
+    });
+    tokenInFlight.set(tokenHash, promise);
+    return promise;
+  };
 
   return async (token: string) => {
-    let sub: string;
-    try {
-      // authenticateRequest inspects the Authorization header and, for an
-      // oauth_token, verifies it against Clerk without needing session context.
-      const request = new Request("https://trove.local/mcp", {
-        headers: { authorization: `Bearer ${token}` },
-      });
-      const requestState = await clerk.authenticateRequest(request, { acceptsToken: "oauth_token" });
-      if (!requestState.isAuthenticated) return null;
-      const auth = requestState.toAuth();
-      if (!auth || auth.tokenType !== "oauth_token" || !auth.subject) return null;
-      sub = auth.subject;
-    } catch {
-      return null;
-    }
+    const sub = await verifyOAuthSubject(token);
+    if (!sub) return null;
 
-    const cached = cache.get(sub);
+    const cached = identityCache.get(sub);
     if (cached && cached.expires > Date.now()) {
       return { actorId: sub, scopes: scopesFor(cached.identity), identity: cached.identity, spaces: await resolveSpaces(cached.identity) };
     }
 
-    let email: string | null = null;
-    let displayName: string | null = null;
-    try {
-      const profile = await clerk.users.getUser(sub);
-      email = profile.primaryEmailAddress?.emailAddress ?? profile.emailAddresses[0]?.emailAddress ?? null;
-      displayName = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || null;
-    } catch {
-      // Profile fetch failing shouldn't kill auth; proceed with what the token proves.
+    let pending = identityInFlight.get(sub);
+    if (!pending) {
+      pending = (async () => {
+        let user = await users.userByClerkId(sub);
+        const needsAdminPromote =
+          user !== null &&
+          user.email !== null &&
+          adminEmailSet.has(user.email.trim().toLowerCase()) &&
+          (user.role !== "admin" || user.status === "waitlisted");
+
+        if (!user || needsAdminPromote) {
+          let email: string | null = user?.email ?? null;
+          let displayName: string | null = user?.displayName ?? null;
+          if (!user) {
+            try {
+              const profile = await clerk.users.getUser(sub);
+              email = profile.primaryEmailAddress?.emailAddress ?? profile.emailAddresses[0]?.emailAddress ?? null;
+              displayName = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || null;
+            } catch {
+              // Profile fetch failing shouldn't kill auth; proceed with what the token proves.
+            }
+          }
+          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails });
+        }
+
+        const identity: AuthIdentity = {
+          userId: user.id,
+          clerkUserId: user.clerkUserId,
+          email: user.email,
+          role: user.role,
+          status: user.status,
+        };
+        cacheIdentity(identityCache, sub, { identity }, CACHE_TTL_MS);
+        return identity;
+      })().finally(() => {
+        identityInFlight.delete(sub);
+      });
+      identityInFlight.set(sub, pending);
     }
 
-    const user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails });
-    const identity: AuthIdentity = {
-      userId: user.id,
-      clerkUserId: user.clerkUserId,
-      email: user.email,
-      role: user.role,
-      status: user.status,
-    };
-    cacheIdentity(cache, sub, { identity }, CACHE_TTL_MS);
+    const identity = await pending;
     return { actorId: sub, scopes: scopesFor(identity), identity, spaces: await resolveSpaces(identity) };
   };
 }

@@ -235,12 +235,35 @@ export function createRecallRerankerFromEnv(): Reranker | null {
  * reranker configured, no candidates, an exception, a timeout, or a reply whose
  * shape does not line up with the candidates that were sent.
  */
+const RERANK_CACHE_TTL_MS = 60_000;
+const RERANK_CACHE_CAP = 250;
+// WeakMap scoped per reranker instance so unit tests with distinct mock
+// rerankers never collide and production caches repeated recalls transparently.
+const rerankCaches = new WeakMap<Reranker, Map<string, { scores: Map<string, number>; expires: number }>>();
+
+function rerankCacheKey(batch: { query: string; candidates: RerankCandidate[] }): string {
+  return `${batch.query}\0${batch.candidates.map((c) => `${c.id}:${c.title}:${c.summary?.length ?? 0}:${c.content?.length ?? 0}`).join("|")}`;
+}
+
 export async function rerankCandidates(
   reranker: Reranker | null,
   batch: { query: string; candidates: RerankCandidate[] },
   opts: { timeoutMs?: number } = {},
 ): Promise<Map<string, number> | null> {
-  if (!reranker || batch.candidates.length === 0) return null;
+  // Zero reason to spend an LLM round-trip when there is nothing to reorder.
+  if (!reranker || batch.candidates.length <= 1) return null;
+
+  let cache = rerankCaches.get(reranker);
+  if (!cache) {
+    cache = new Map();
+    rerankCaches.set(reranker, cache);
+  }
+  const key = rerankCacheKey(batch);
+  const cached = cache.get(key);
+  if (cached && cached.expires > Date.now()) {
+    return new Map(cached.scores);
+  }
+
   const timeoutMs = opts.timeoutMs ?? rerankTimeoutMs();
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -270,6 +293,13 @@ export async function rerankCandidates(
     const score = scores[index];
     if (typeof score !== "number" || !Number.isFinite(score)) return null;
     byId.set(candidate.id, Math.max(0, Math.min(1, score)));
+  }
+
+  cache.delete(key);
+  cache.set(key, { scores: new Map(byId), expires: Date.now() + RERANK_CACHE_TTL_MS });
+  if (cache.size > RERANK_CACHE_CAP) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) cache.delete(oldest.value);
   }
   return byId;
 }

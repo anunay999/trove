@@ -391,12 +391,19 @@ async function performRecallInner(
 
   const edgePool = new Map<string, GraphEdge>();
   if (input.depth > 0) {
-    for (const seed of search.nodes.slice(0, 5)) {
-      const expansion = await store.neighborhood({
-        nodeId: seed.id,
-        depth: input.depth,
-        includeExpired: false,
-      }, context);
+    const seeds = search.nodes.slice(0, 5);
+    const expansions = await Promise.all(
+      seeds.map((seed) =>
+        store.neighborhood({
+          nodeId: seed.id,
+          depth: input.depth,
+          includeExpired: false,
+        }, context),
+      ),
+    );
+    for (let i = 0; i < seeds.length; i += 1) {
+      const seed = seeds[i]!;
+      const expansion = expansions[i]!;
       for (const edge of expansion.edges) edgePool.set(edge.id, edge);
       const reached: Array<{ node: GraphNode; hops: number }> = [];
       for (const node of expansion.nodes) {
@@ -597,34 +604,31 @@ async function performRecallInner(
 
   // A node a newer fact supersedes is marked in its header, so the reader
   // prefers the successor instead of weighing two co-equal "truths".
-  const superseded = await store.supersededBy(ordered.map((candidate) => candidate.node.id), context);
-  const teamIds = context?.sharedOwnerIds?.length && store.teamNoteIds
-    ? await store.teamNoteIds(ordered.map((candidate) => candidate.node.id), context)
-    : null;
+  // Run all four independent post-rank metadata lookups in parallel.
+  const orderedIds = ordered.map((candidate) => candidate.node.id);
+  const [superseded, teamIds, evidenceByNode, evidenceNodeIds] = await Promise.all([
+    store.supersededBy(orderedIds, context),
+    context?.sharedOwnerIds?.length && store.teamNoteIds
+      ? store.teamNoteIds(orderedIds, context)
+      : Promise.resolve(null),
+    orderedIds.length > 0
+      ? store.getEvidenceForNodes(orderedIds, context, { query: input.query, perNodeLimit: 5 })
+      : Promise.resolve(new Map<string, TextUnit[]>()),
+    orderedIds.length > 0
+      ? store.evidenceNodeIds(orderedIds, context)
+      : Promise.resolve(new Set<string>()),
+  ]);
   const spaceOf = (nodeId: string): "mine" | "team" | undefined => (teamIds ? (teamIds.has(nodeId) ? "team" : "mine") : undefined);
   // Supersession is annotation-first, not a ranking signal. Preserve `ordered`
   // exactly, but transfer body fidelity toward an in-pack successor: a stale
   // atom gets at most a linked-note teaser, while its successor is eligible
   // for the full-body slot even when graph traversal found it at hops > 0.
-  const candidateIds = new Set(ordered.map((candidate) => candidate.node.id));
+  const candidateIds = new Set(orderedIds);
   const fidelityFloorSuccessorIds = new Set(
     [...superseded.values()]
       .map((entry) => entry.byNodeId)
       .filter((nodeId) => candidateIds.has(nodeId)),
   );
-  // Provenance is part of every atom even when the caller omits evidence from
-  // the wire response. One batched lookup keeps the mark resolvable without
-  // introducing a per-node read.
-  const evidenceByNode = ordered.length > 0
-    ? await store.getEvidenceForNodes(
-      ordered.map((candidate) => candidate.node.id),
-      context,
-      { query: input.query, perNodeLimit: 5 },
-    )
-    : new Map<string, TextUnit[]>();
-  const evidenceNodeIds = ordered.length > 0
-    ? await store.evidenceNodeIds(ordered.map((candidate) => candidate.node.id), context)
-    : new Set<string>();
 
   type Packed = {
     candidate: (typeof ordered)[number];

@@ -134,40 +134,6 @@ export default function App() {
     window.localStorage.setItem("trove_theme", dark ? "dark" : "light");
   }, [dark]);
 
-  /**
-   * Only the newest load may write state.
-   *
-   * The first load fires at mount, before Clerk has restored the session, so on
-   * a hosted app it 401s. The session then lands and loads again, with a token,
-   * and succeeds — but the first request's rejection can arrive AFTER that
-   * success and overwrite it, leaving `error` set on a signed-in page. Since a
-   * 401 sends the shell to the connect form, the result was being asked for an
-   * API key immediately after signing in with GitHub.
-   */
-  const loadSeq = useRef(0);
-  const load = useCallback(async () => {
-    const seq = (loadSeq.current += 1);
-    setError(null);
-    try {
-      const [statsResult, graphResult] = await Promise.all([fetchStats(statsScope), fetchGraph(snapshotScope)]);
-      if (seq !== loadSeq.current) return;
-      setStats(statsResult);
-      setSnapshot(graphResult);
-    } catch (cause) {
-      if (seq !== loadSeq.current) return;
-      setError(cause instanceof Error ? cause.message : "Failed to load Trove data.");
-    }
-  }, [statsScope, snapshotScope]);
-  // Session changes reload through the newest load without making the session bridge re-fire.
-  const loadRef = useRef(load);
-  useEffect(() => {
-    loadRef.current = load;
-  }, [load]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
   // /v1/me is where the API says whether it wants a credential at all. A local
   // or demo server started with auth off answers mode "disabled" to anyone, and
   // then parking on the connect form asks for a key that server would ignore —
@@ -194,13 +160,68 @@ export default function App() {
     };
   }, []);
 
+  const hasApiToken = !!window.localStorage.getItem("trove_token");
+  const tokenMode = !signedIn && hasApiToken && (tokenDashboard || !clerkEnabled);
+  const canLoad = signedIn || tokenMode || authDisabled;
+
+  /**
+   * Decoupled, route-scoped loaders with independent sequence guards:
+   * - Never fire guaranteed 401s before auth is settled (e.g. anonymous / bot visits).
+   * - Only fetch /v1/graph when the Graph tab is active, and only fetch /v1/stats
+   *   when Overview or Agents is active. Changing one scope never refetches the other.
+   */
+  const statsSeq = useRef(0);
+  const graphSeq = useRef(0);
+  const loadStats = useCallback(async () => {
+    const seq = (statsSeq.current += 1);
+    setError(null);
+    try {
+      const statsResult = await fetchStats(statsScope);
+      if (seq !== statsSeq.current) return;
+      setStats(statsResult);
+    } catch (cause) {
+      if (seq !== statsSeq.current) return;
+      setError(cause instanceof Error ? cause.message : "Failed to load Trove stats.");
+    }
+  }, [statsScope]);
+
+  const loadGraph = useCallback(async () => {
+    const seq = (graphSeq.current += 1);
+    setError(null);
+    try {
+      const graphResult = await fetchGraph(snapshotScope);
+      if (seq !== graphSeq.current) return;
+      setSnapshot(graphResult);
+    } catch (cause) {
+      if (seq !== graphSeq.current) return;
+      setError(cause instanceof Error ? cause.message : "Failed to load Trove graph.");
+    }
+  }, [snapshotScope]);
+
+  const load = useCallback(async () => {
+    if (tab === "graph") {
+      await loadGraph();
+    } else {
+      await loadStats();
+    }
+  }, [tab, loadGraph, loadStats]);
+
+  useEffect(() => {
+    if (!canLoad) return;
+    if (tab === "overview" || tab === "agents") void loadStats();
+  }, [canLoad, tab, loadStats]);
+
+  useEffect(() => {
+    if (!canLoad) return;
+    if (tab === "graph") void loadGraph();
+  }, [canLoad, tab, loadGraph]);
+
   const onSessionChange = useCallback((isSignedIn: boolean, loaded: boolean) => {
     setClerkLoaded(loaded);
     setSignedIn(isSignedIn);
     if (isSignedIn) {
       setDrawer((current) => ({ ...current, open: false }));
       void fetchMe().then(setMe).catch(() => setMe(null));
-      void loadRef.current();
     } else {
       setMe(null);
       // A "view as" choice belongs to the admin who made it, not to the
@@ -218,8 +239,6 @@ export default function App() {
   const layoutOwner = layoutOwnerKey(identity, impersonating);
   const isWaitlisted = signedIn && identity != null && identity.status !== "active";
   const isAdmin = identity?.role === "admin" && identity.status === "active";
-  const hasApiToken = !!window.localStorage.getItem("trove_token");
-  const tokenMode = !signedIn && hasApiToken && (tokenDashboard || !clerkEnabled);
   const dashboardReady = !error && (signedIn ? !isWaitlisted : tokenMode || authDisabled);
   const clerkSettling = clerkEnabled && !clerkLoaded;
   const showLanding = isFrontDoor;

@@ -1258,16 +1258,21 @@ export class InMemoryGraphStore implements GraphStore {
       .sort((left, right) => left.date.localeCompare(right.date));
   }
 
-  exportGraph(): GraphSnapshot {
+  exportGraph(_context?: GraphOperationContext, options?: { includeContent?: boolean; includeViews?: boolean }): GraphSnapshot {
+    const includeContent = options?.includeContent ?? true;
+    const includeViews = options?.includeViews ?? true;
     const nodes = [...this.nodes.values()]
       .filter((node) => !this.deletedNodeIds.has(node.id))
-      .sort((left, right) => left.slug.localeCompare(right.slug));
+      .sort((left, right) => left.slug.localeCompare(right.slug))
+      .map((node) => (includeContent ? node : { ...node, content: null }));
     const nodeIds = new Set(nodes.map((node) => node.id));
     const edges = [...this.edges.values()]
       .filter((edge) => edge.expiredAt === null)
       .filter((edge) => nodeIds.has(edge.fromNodeId) && nodeIds.has(edge.toNodeId))
       .sort((left, right) => `${left.predicate}:${left.id}`.localeCompare(`${right.predicate}:${right.id}`));
-    const views = [...this.graphViews.values()].sort((left, right) => left.slug.localeCompare(right.slug));
+    const views = includeViews
+      ? [...this.graphViews.values()].sort((left, right) => left.slug.localeCompare(right.slug))
+      : [];
     return { nodes, edges, views };
   }
 

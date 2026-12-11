@@ -59,9 +59,9 @@ export const DREAM_MIN_INTERVAL_SECONDS = 6 * 3600;
  * passes nothing waits on, so they go last.
  */
 export const JOB_PRIORITY = {
-  lint_graph: 60,
-  refresh_embeddings: 40,
-  reconcile_node: 30,
+  refresh_embeddings: 60,
+  reconcile_node: 50,
+  lint_graph: 30,
   recall_self_test: 10,
   dream: 5,
 } as const satisfies Record<GraphJobKind, number>;

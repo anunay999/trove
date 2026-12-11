@@ -566,6 +566,10 @@ export class PgGraphStore implements GraphStore {
   private iterativeScanSupport: Promise<boolean> | null = null;
   /** Set once the search_tsv backfill is complete; triggers keep every later write filled, so it never unsets. */
   private searchVectorsFilled = false;
+  /** Timestamp of last negative search_tsv probe so pre-backfill queries don't probe every search. */
+  private searchVectorsCheckedAt = 0;
+  /** Cached actor.handle -> actor.id mapping (immutable once inserted). */
+  private actorIdCache = new Map<string, string>();
   /**
    * Read strengthening, batched. One `update` per tracked read was one round
    * trip, one transaction and one dead tuple on the hottest table in the graph;
@@ -580,7 +584,13 @@ export class PgGraphStore implements GraphStore {
   private layoutResolvedAt = 0;
 
   constructor(options: PgStoreOptions) {
-    this.pool = new Pool({ connectionString: options.connectionString, keepAlive: true });
+    this.pool = new Pool({
+      connectionString: options.connectionString,
+      max: 12,
+      keepAlive: true,
+      connectionTimeoutMillis: 10_000,
+      idleTimeoutMillis: 30_000,
+    });
     this.reconcileJudge = options.reconcileJudge === undefined ? createReconcileJudgeFromEnv() : options.reconcileJudge;
     this.reranker = options.reranker === undefined ? createRecallRerankerFromEnv() : options.reranker;
     this.embeddings = options.embeddings === undefined ? createEmbeddingProviderFromEnv() : options.embeddings;
@@ -592,11 +602,17 @@ export class PgGraphStore implements GraphStore {
     });
   }
 
+  /** Expose the governed Postgres pool so UserStore / McpTaskStore share one connection budget. */
+  getPool(): pg.Pool {
+    return this.pool;
+  }
+
   /** Stored vectors once every row has one, computed ones until then: the same results either way. */
   private async searchVectors(): Promise<SearchVectors> {
-    if (!this.searchVectorsFilled) {
+    if (!this.searchVectorsFilled && Date.now() - this.searchVectorsCheckedAt > 60_000) {
       const { rows } = await this.pool.query(SEARCH_VECTORS_FILLED_SQL);
       this.searchVectorsFilled = rows[0]?.filled === true;
+      this.searchVectorsCheckedAt = Date.now();
     }
     return this.searchVectorsFilled ? "stored" : "computed";
   }
@@ -700,25 +716,30 @@ export class PgGraphStore implements GraphStore {
       const source = mapSource(sourceResult.rows[0]);
       const units = splitTextUnits(source.id, input.contentText);
 
-      for (const unit of units) {
+      if (units.length > 0) {
+        const unitPayload = units.map((unit) => ({
+          id: unit.id,
+          source_id: unit.sourceId,
+          ordinal: unit.ordinal,
+          section_path: unit.sectionPath,
+          char_start: unit.charStart,
+          char_end: unit.charEnd,
+          text: unit.text,
+          token_count: estimateTokenCount(unit.text),
+          content_sha256: unit.contentSha256,
+        }));
         await client.query(
           `insert into text_unit (
              id, source_id, ordinal, section_path, char_start, char_end, text, token_count, content_sha256, metadata, owner_id
            )
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, '{}'::jsonb, $10)
+           select t.id, t.source_id, t.ordinal, t.section_path, t.char_start, t.char_end,
+                  t.text, t.token_count, t.content_sha256, '{}'::jsonb, $2
+           from jsonb_to_recordset($1::jsonb) as t(
+             id uuid, source_id uuid, ordinal int, section_path text[], char_start int,
+             char_end int, text text, token_count int, content_sha256 text
+           )
            on conflict (source_id, ordinal) do nothing`,
-          [
-            unit.id,
-            unit.sourceId,
-            unit.ordinal,
-            unit.sectionPath,
-            unit.charStart,
-            unit.charEnd,
-            unit.text,
-            estimateTokenCount(unit.text),
-            unit.contentSha256,
-            ownerId,
-          ],
+          [JSON.stringify(unitPayload), ownerId],
         );
       }
 
@@ -726,27 +747,33 @@ export class PgGraphStore implements GraphStore {
       // transaction as the units they cover so a source is never half-chunked.
       // Same builder the refresh job uses to chunk older sources, so a
       // backfilled chunk is byte-identical to a freshly ingested one.
-      for (const chunk of buildTextChunks(source.id, source.title, units)) {
+      const chunks = buildTextChunks(source.id, source.title, units);
+      if (chunks.length > 0) {
+        const chunkPayload = chunks.map((chunk) => ({
+          id: chunk.id,
+          source_id: chunk.sourceId,
+          ordinal: chunk.ordinal,
+          first_ordinal: chunk.firstOrdinal,
+          last_ordinal: chunk.lastOrdinal,
+          section_path: chunk.sectionPath,
+          context_prefix: chunk.contextPrefix,
+          text: chunk.text,
+          token_count: estimateTokenCount(chunkEmbeddingInput(chunk)),
+          content_sha256: chunk.contentSha256,
+        }));
         await client.query(
           `insert into text_chunk (
              id, source_id, owner_id, ordinal, first_ordinal, last_ordinal,
              section_path, context_prefix, text, token_count, content_sha256
            )
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           select t.id, t.source_id, $2, t.ordinal, t.first_ordinal, t.last_ordinal,
+                  t.section_path, t.context_prefix, t.text, t.token_count, t.content_sha256
+           from jsonb_to_recordset($1::jsonb) as t(
+             id uuid, source_id uuid, ordinal int, first_ordinal int, last_ordinal int,
+             section_path text[], context_prefix text, text text, token_count int, content_sha256 text
+           )
            on conflict (source_id, ordinal) do nothing`,
-          [
-            chunk.id,
-            chunk.sourceId,
-            ownerId,
-            chunk.ordinal,
-            chunk.firstOrdinal,
-            chunk.lastOrdinal,
-            chunk.sectionPath,
-            chunk.contextPrefix,
-            chunk.text,
-            estimateTokenCount(chunkEmbeddingInput(chunk)),
-            chunk.contentSha256,
-          ],
+          [JSON.stringify(chunkPayload), ownerId],
         );
       }
 
@@ -855,7 +882,7 @@ export class PgGraphStore implements GraphStore {
     const matches: GrepMatch[] = [];
     const excerptFor = (text: string): string | null => grepExcerpt(text, regex) ?? grepExcerpt(text, literalRegex);
 
-    if (scope === "nodes" || scope === "all") {
+    const fetchNodes = async () => {
       let rows: Array<Record<string, unknown>>;
       try {
         rows = (await this.pool.query(grepNodeSql(operator, indexLiteral !== null), regexParams)).rows;
@@ -863,6 +890,7 @@ export class PgGraphStore implements GraphStore {
         // JS accepted the pattern but Postgres POSIX regex rejected it — fall back to a literal scan.
         rows = (await this.pool.query(grepNodeSql("ilike", false), [likeLiteral, limit + 1, ...ownerParams])).rows;
       }
+      const out: GrepMatch[] = [];
       for (const row of rows) {
         const fields: Array<["title" | "summary" | "content", string | null]> = [
           ["title", row.title == null ? null : String(row.title)],
@@ -873,23 +901,24 @@ export class PgGraphStore implements GraphStore {
           if (!value) continue;
           const excerpt = excerptFor(value);
           if (excerpt !== null) {
-            matches.push({ kind: "node", nodeId: String(row.id), slug: String(row.slug), title: String(row.title), field, excerpt });
+            out.push({ kind: "node", nodeId: String(row.id), slug: String(row.slug), title: String(row.title), field, excerpt });
             break;
           }
         }
       }
-    }
+      return out;
+    };
 
-    if (scope === "sources" || scope === "all") {
+    const fetchSources = async () => {
       let rows: Array<Record<string, unknown>>;
       try {
         rows = (await this.pool.query(grepUnitSql(operator, indexLiteral !== null), regexParams)).rows;
       } catch {
         rows = (await this.pool.query(grepUnitSql("ilike", false), [likeLiteral, limit + 1, ...ownerParams])).rows;
       }
-      for (const row of rows) {
+      return rows.map((row): GrepMatch => {
         const text = String(row.text ?? "");
-        matches.push({
+        return {
           kind: "source",
           sourceId: String(row.source_id),
           textUnitId: String(row.id),
@@ -897,9 +926,15 @@ export class PgGraphStore implements GraphStore {
           title: String(row.title),
           field: "text",
           excerpt: excerptFor(text) ?? text.slice(0, 240),
-        });
-      }
-    }
+        };
+      });
+    };
+
+    const [nodeMatches, sourceMatches] = await Promise.all([
+      scope === "nodes" || scope === "all" ? fetchNodes() : Promise.resolve([] as GrepMatch[]),
+      scope === "sources" || scope === "all" ? fetchSources() : Promise.resolve([] as GrepMatch[]),
+    ]);
+    matches.push(...nodeMatches, ...sourceMatches);
 
     const served = matches.slice(0, limit);
     this.servedUnits.mark(
@@ -998,15 +1033,16 @@ export class PgGraphStore implements GraphStore {
       const strict = await run(tsqueryText);
       return strict.rows.length > 0 || !hasOrFallback ? strict : run(orQueryText);
     };
-    const nodeResult = await withOrFallback(runNodeSearch);
-
     const runUnitSearch = (effectiveTsquery: string) =>
       this.pool.query(lexicalUnitSearchSql(vectors), [
         input.limit, `%${input.query}%`, !scope.scoped, scope.readOwnerIds, effectiveTsquery,
       ]);
-    const textUnitResult = input.includeTextUnits
-      ? await withOrFallback(runUnitSearch)
-      : { rows: [] as Record<string, unknown>[] };
+    const [nodeResult, textUnitResult] = await Promise.all([
+      withOrFallback(runNodeSearch),
+      input.includeTextUnits
+        ? withOrFallback(runUnitSearch)
+        : Promise.resolve({ rows: [] as Record<string, unknown>[] }),
+    ]);
 
     return {
       nodes: nodeResult.rows.map(mapNode),
@@ -1078,16 +1114,17 @@ export class PgGraphStore implements GraphStore {
     //    starves the window or, iterating, walks max_scan_tuples every time.
     //    Every join in these statements is a primary-key lookup, where nested
     //    loop is the plan the planner picks anyway at production sizes.
+    const supportsIterative = await this.supportsIterativeScan();
     const client = await this.pool.connect();
     let nodeResult: pg.QueryResult;
     const unitRowsByVector: pg.QueryResult[] = [];
     try {
-      await client.query("begin");
-      await client.query("set local enable_hashjoin = off");
-      await client.query("set local enable_mergejoin = off");
-      if (await this.supportsIterativeScan()) {
-        await client.query("set local hnsw.iterative_scan = relaxed_order");
-      }
+      // Combine BEGIN + SET LOCALs into a single round-trip (saves 3 RTTs per semantic search).
+      await client.query(
+        supportsIterative
+          ? "begin read only; set local enable_hashjoin = off; set local enable_mergejoin = off; set local hnsw.iterative_scan = relaxed_order; set local hnsw.max_scan_tuples = 40000"
+          : "begin read only; set local enable_hashjoin = off; set local enable_mergejoin = off",
+      );
       nodeResult = await client.query(semanticNodeSearchSql(vectors.length, layout), nodeParams);
       if (input.includeTextUnits) {
         for (const vector of vectors) {
@@ -1172,9 +1209,12 @@ export class PgGraphStore implements GraphStore {
     // Evidence and annotations intentionally remain current for historical fact
     // reads; only title/summary/content are revision-scoped in backlog #18.
     // Fetch stays constant-query: annotations, batched text units, then sources.
-    const annotations = await this.annotationsForNode(node.id, scope);
+    const [annotations, evidenceMap] = await Promise.all([
+      this.annotationsForNode(node.id, scope),
+      this.getEvidenceForNodes([node.id], context),
+    ]);
     const unitsById = new Map(
-      (await this.getEvidenceForNodes([node.id], context)).get(node.id)?.map((unit) => [unit.id, unit] as const) ?? [],
+      evidenceMap.get(node.id)?.map((unit) => [unit.id, unit] as const) ?? [],
     );
     const sourceOnlyIds = [...new Set(
       annotations
@@ -1779,22 +1819,34 @@ export class PgGraphStore implements GraphStore {
 
   async findSimilarTitles(title: string, limit: number, context?: GraphOperationContext): Promise<Array<{ node: GraphNode; score: number }>> {
     const scope = ownerScope(context);
-    const result = await this.pool.query(
-      `select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
-              greatest(
-                similarity(n.title, $1),
-                case when lower(trim(n.title)) = lower(trim($1)) then 1.0 else 0 end
-              ) as score
-       from node n
-       left join node_revision nr on nr.id = n.current_revision_id
-       where n.deleted_at is null
-         and ($3 or n.owner_id = $4)
-         and (similarity(n.title, $1) > 0.25 or lower(trim(n.title)) = lower(trim($1)))
-       order by score desc, n.updated_at desc
-       limit $2`,
-      [title, limit, !scope.scoped, scope.ownerId],
-    );
-    return result.rows.map((row) => ({ node: mapNode(row), score: Number(row.score) }));
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin read only");
+      await client.query("set local pg_trgm.similarity_threshold = 0.25");
+      // `%` engages node_title_trgm_idx (GIN); `similarity() > 0.25` cannot.
+      const result = await client.query(
+        `select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
+                greatest(
+                  similarity(n.title, $1),
+                  case when lower(trim(n.title)) = lower(trim($1)) then 1.0 else 0 end
+                ) as score
+         from node n
+         left join node_revision nr on nr.id = n.current_revision_id
+         where n.deleted_at is null
+           and ($3 or n.owner_id = $4)
+           and (n.title % $1 or lower(trim(n.title)) = lower(trim($1)))
+         order by score desc, n.updated_at desc
+         limit $2`,
+        [title, limit, !scope.scoped, scope.ownerId],
+      );
+      await client.query("commit");
+      return result.rows.map((row) => ({ node: mapNode(row), score: Number(row.score) }));
+    } catch (error) {
+      await client.query("rollback").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async recall(input: RecallInput, context?: GraphOperationContext, options: { onTrace?: RecallTrace } = {}): Promise<RecallResult> {
@@ -2364,31 +2416,42 @@ export class PgGraphStore implements GraphStore {
     return files;
   }
 
-  async exportGraph(context?: GraphOperationContext): Promise<GraphSnapshot> {
+  async exportGraph(
+    context?: GraphOperationContext,
+    options?: { includeContent?: boolean; includeViews?: boolean },
+  ): Promise<GraphSnapshot> {
     const scope = ownerScope(context);
+    const includeContent = options?.includeContent ?? true;
+    const includeViews = options?.includeViews ?? true;
     const p: [boolean, string | null] = [!scope.scoped, scope.ownerId];
-    const nodeResult = await this.pool.query(
-      `select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
-       from node n
-       left join node_revision nr on nr.id = n.current_revision_id
-       where n.deleted_at is null and ($1 or n.owner_id = $2)
-       order by n.slug`,
-      p,
-    );
-    const edgeResult = await this.pool.query(
-      `select e.id, e.from_node_id, e.to_node_id, e.predicate, e.weight, e.created_at, e.valid_from, e.valid_until, e.expired_at, e.invalidated_by, e.invalidation_reason
-       from edge e
-       join node from_node on from_node.id = e.from_node_id and from_node.deleted_at is null
-       join node to_node on to_node.id = e.to_node_id and to_node.deleted_at is null
-       where e.deleted_at is null and e.expired_at is null and ($1 or e.owner_id = $2)
-       order by e.predicate, e.id`,
-      p,
-    );
+    const nodeQuery = includeContent
+      ? `select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+         from node n
+         left join node_revision nr on nr.id = n.current_revision_id
+         where n.deleted_at is null and ($1 or n.owner_id = $2)
+         order by n.slug`
+      : `select n.id, n.type, n.slug, n.title, n.summary, null::text as content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+         from node n
+         where n.deleted_at is null and ($1 or n.owner_id = $2)
+         order by n.slug`;
+    const [nodeResult, edgeResult, views] = await Promise.all([
+      this.pool.query(nodeQuery, p),
+      this.pool.query(
+        `select e.id, e.from_node_id, e.to_node_id, e.predicate, e.weight, e.created_at, e.valid_from, e.valid_until, e.expired_at, e.invalidated_by, e.invalidation_reason
+         from edge e
+         join node from_node on from_node.id = e.from_node_id and from_node.deleted_at is null
+         join node to_node on to_node.id = e.to_node_id and to_node.deleted_at is null
+         where e.deleted_at is null and e.expired_at is null and ($1 or e.owner_id = $2)
+         order by e.predicate, e.id`,
+        p,
+      ),
+      includeViews ? this.views({ limit: 100 }, context) : Promise.resolve([]),
+    ]);
 
     return {
       nodes: nodeResult.rows.map(mapNode),
       edges: edgeResult.rows.map(mapEdge),
-      views: await this.views({ limit: 100 }, context),
+      views,
     };
   }
 
@@ -3113,29 +3176,32 @@ export class PgGraphStore implements GraphStore {
       const client = await this.pool.connect();
       try {
         await client.query("begin");
-        for (const chunk of chunks) {
-          await client.query(
-            `insert into text_chunk (
-               id, source_id, owner_id, ordinal, first_ordinal, last_ordinal,
-               section_path, context_prefix, text, token_count, content_sha256
-             )
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-             on conflict (source_id, ordinal) do nothing`,
-            [
-              chunk.id,
-              chunk.sourceId,
-              row.owner_id ?? null,
-              chunk.ordinal,
-              chunk.firstOrdinal,
-              chunk.lastOrdinal,
-              chunk.sectionPath,
-              chunk.contextPrefix,
-              chunk.text,
-              estimateTokenCount(chunkEmbeddingInput(chunk)),
-              chunk.contentSha256,
-            ],
-          );
-        }
+        const chunkPayload = chunks.map((chunk) => ({
+          id: chunk.id,
+          source_id: chunk.sourceId,
+          ordinal: chunk.ordinal,
+          first_ordinal: chunk.firstOrdinal,
+          last_ordinal: chunk.lastOrdinal,
+          section_path: chunk.sectionPath,
+          context_prefix: chunk.contextPrefix,
+          text: chunk.text,
+          token_count: estimateTokenCount(chunkEmbeddingInput(chunk)),
+          content_sha256: chunk.contentSha256,
+        }));
+        await client.query(
+          `insert into text_chunk (
+             id, source_id, owner_id, ordinal, first_ordinal, last_ordinal,
+             section_path, context_prefix, text, token_count, content_sha256
+           )
+           select t.id, t.source_id, $2, t.ordinal, t.first_ordinal, t.last_ordinal,
+                  t.section_path, t.context_prefix, t.text, t.token_count, t.content_sha256
+           from jsonb_to_recordset($1::jsonb) as t(
+             id uuid, source_id uuid, ordinal int, first_ordinal int, last_ordinal int,
+             section_path text[], context_prefix text, text text, token_count int, content_sha256 text
+           )
+           on conflict (source_id, ordinal) do nothing`,
+          [JSON.stringify(chunkPayload), row.owner_id ?? null],
+        );
         await client.query("commit");
         chunked += 1;
       } catch (error) {
@@ -3312,30 +3378,49 @@ export class PgGraphStore implements GraphStore {
      * the number that matters is seconds per statement, not rows.
      */
     const INSERT_CHUNK = 64;
+    // Commit each 64-row chunk in its own transaction so a statement timeout on
+    // chunk #4 never rolls back chunks #1-3 (avoiding re-billing paid embeddings).
+    // For text_chunk, stamp embedded_model/sha256 in the same transaction so the
+    // backlog index updates immediately rather than waiting for the next run.
     const client = await this.pool.connect();
     try {
-      await client.query("begin");
       for (let start = 0; start < ownerIds.length; start += INSERT_CHUNK) {
-        await client.query(
-          `insert into embedding ${columns}
-           select ${selected}
-             from ${unnested}
-           on conflict (owner_table, owner_id, model, content_sha256) do nothing`,
-          [
-            ownerTable,
-            provider.model,
-            provider.dimensions,
-            ownerIds.slice(start, start + INSERT_CHUNK),
-            vectors.slice(start, start + INSERT_CHUNK),
-            shas.slice(start, start + INSERT_CHUNK),
-            ...(layout.tenantColumn ? [tenants.slice(start, start + INSERT_CHUNK)] : []),
-          ],
-        );
+        const chunkOwnerIds = ownerIds.slice(start, start + INSERT_CHUNK);
+        const chunkVectors = vectors.slice(start, start + INSERT_CHUNK);
+        const chunkShas = shas.slice(start, start + INSERT_CHUNK);
+        const chunkTenants = tenants.slice(start, start + INSERT_CHUNK);
+        await client.query("begin");
+        try {
+          await client.query(
+            `insert into embedding ${columns}
+             select ${selected}
+               from ${unnested}
+             on conflict (owner_table, owner_id, model, content_sha256) do nothing`,
+            [
+              ownerTable,
+              provider.model,
+              provider.dimensions,
+              chunkOwnerIds,
+              chunkVectors,
+              chunkShas,
+              ...(layout.tenantColumn ? [chunkTenants] : []),
+            ],
+          );
+          if (ownerTable === "text_chunk") {
+            await client.query(
+              `update text_chunk tc
+               set embedded_model = $1, embedded_sha256 = t.content_sha256
+               from unnest($2::uuid[], $3::text[]) as t(id, content_sha256)
+               where tc.id = t.id and tc.content_sha256 = t.content_sha256`,
+              [provider.model, chunkOwnerIds, chunkShas],
+            );
+          }
+          await client.query("commit");
+        } catch (error) {
+          await client.query("rollback").catch(() => {});
+          throw error;
+        }
       }
-      await client.query("commit");
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
     } finally {
       client.release();
     }
@@ -3543,10 +3628,19 @@ export class PgGraphStore implements GraphStore {
     const actorHandle = context?.actorId?.trim();
     if (!actorHandle) return null;
 
+    const cached = this.actorIdCache.get(actorHandle);
+    if (cached) return cached;
+
     // Plain read first: the upsert row-locks the actor, serialising every
     // concurrent write by the same agent behind each other's transactions.
+    // Only cache already-committed rows so a rolled-back tx can never poison the cache.
     const existing = await client.query(`select id from actor where handle = $1`, [actorHandle]);
-    if (existing.rows[0]) return String(existing.rows[0].id);
+    if (existing.rows[0]) {
+      const actorId = String(existing.rows[0].id);
+      if (this.actorIdCache.size >= 1_000) this.actorIdCache.clear();
+      this.actorIdCache.set(actorHandle, actorId);
+      return actorId;
+    }
     const result = await client.query(
       `insert into actor (handle, display_name, kind)
        values ($1, $2, 'agent')
@@ -3611,12 +3705,24 @@ export class PgGraphStore implements GraphStore {
   /** Notes the caller can read that may state the same fact, by title or by meaning, labelled by space. */
   async similarAcrossSpaces(input: { title: string; summary: string }, limit: number, context?: GraphOperationContext): Promise<SimilarNote[]> {
     const scope = ownerScope(context);
-    const titles = await this.pool.query(
-      `select id, slug, title, owner_id, similarity(title, $1) as score from node
-       where deleted_at is null and owner_id = any($2::uuid[]) and similarity(title, $1) > 0.25
-       order by score desc, updated_at desc limit $3`,
-      [input.title, scope.readOwnerIds, limit],
-    );
+    const titleClient = await this.pool.connect();
+    let titles: pg.QueryResult;
+    try {
+      await titleClient.query("begin read only");
+      await titleClient.query("set local pg_trgm.similarity_threshold = 0.25");
+      titles = await titleClient.query(
+        `select id, slug, title, owner_id, similarity(title, $1) as score from node
+         where deleted_at is null and owner_id = any($2::uuid[]) and title % $1
+         order by score desc, updated_at desc limit $3`,
+        [input.title, scope.readOwnerIds, limit],
+      );
+      await titleClient.query("commit");
+    } catch (error) {
+      await titleClient.query("rollback").catch(() => {});
+      throw error;
+    } finally {
+      titleClient.release();
+    }
     const found = new Map<string, { slug: string; title: string; score: number; match: SimilarNote["match"] }>();
     for (const row of titles.rows) found.set(String(row.id), { slug: String(row.slug), title: String(row.title), score: Number(row.score), match: "title" });
     const provider = this.embeddings;

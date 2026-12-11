@@ -47,9 +47,8 @@ export type SpacesLintReport = Omit<GraphLintReport, "findings"> & {
 /** Lint every space the caller can read: their own and, in a team, the team's. */
 export async function lintSpaces(store: GraphStore, context?: GraphOperationContext): Promise<SpacesLintReport> {
   const team = teamContext(context);
-  const mine = await store.lint(context);
-  if (!team) return mine;
-  const shared = await store.lint(team);
+  if (!team) return store.lint(context);
+  const [mine, shared] = await Promise.all([store.lint(context), store.lint(team)]);
   const sum = (key: keyof GraphLintReport["summary"]) => mine.summary[key] + shared.summary[key];
   return {
     generatedAt: mine.generatedAt,
@@ -72,9 +71,8 @@ export async function exportGraphSpaces(
   context?: GraphOperationContext,
 ): Promise<GraphSnapshot & { teamNodeIds?: string[] }> {
   const team = teamContext(context);
-  const mine = await store.exportGraph(context);
-  if (!team) return mine;
-  const shared = await store.exportGraph(team);
+  if (!team) return store.exportGraph(context);
+  const [mine, shared] = await Promise.all([store.exportGraph(context), store.exportGraph(team)]);
   return {
     nodes: [...mine.nodes, ...shared.nodes],
     edges: [...mine.edges, ...shared.edges],

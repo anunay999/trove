@@ -179,36 +179,35 @@ export function citedSlugs(answer: string, packSlugs: Iterable<string>): Set<str
  * nothing to say and one that was cut off mid-thought — and on a reasoning
  * model those are the same silence from the outside.
  */
-export function parseChatFinishReason(frame: string): string | null {
+function parseChatFrame(frame: string): { delta: string | null; finishReason: string | null } {
   const data = frame
-    .split("\n")
+    .split(/\r?\n/)
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.slice(5).trim())
     .join("");
-  if (!data || data === "[DONE]") return null;
+  if (!data || data === "[DONE]") return { delta: null, finishReason: null };
   try {
-    const parsed = JSON.parse(data) as { choices?: Array<{ finish_reason?: unknown }> };
-    const reason = parsed.choices?.[0]?.finish_reason;
-    return typeof reason === "string" && reason.length > 0 ? reason : null;
+    const parsed = JSON.parse(data) as {
+      choices?: Array<{ finish_reason?: unknown; delta?: { content?: unknown } }>;
+    };
+    const choice = parsed.choices?.[0];
+    const reason = choice?.finish_reason;
+    const content = choice?.delta?.content;
+    return {
+      finishReason: typeof reason === "string" && reason.length > 0 ? reason : null,
+      delta: typeof content === "string" && content.length > 0 ? content : null,
+    };
   } catch {
-    return null;
+    return { delta: null, finishReason: null };
   }
 }
 
+export function parseChatFinishReason(frame: string): string | null {
+  return parseChatFrame(frame).finishReason;
+}
+
 export function parseChatDelta(frame: string): string | null {
-  const data = frame
-    .split("\n")
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trim())
-    .join("");
-  if (!data || data === "[DONE]") return null;
-  try {
-    const parsed = JSON.parse(data) as { choices?: Array<{ delta?: { content?: unknown } }> };
-    const content = parsed.choices?.[0]?.delta?.content;
-    return typeof content === "string" && content.length > 0 ? content : null;
-  } catch {
-    return null;
-  }
+  return parseChatFrame(frame).delta;
 }
 
 /**
@@ -264,25 +263,25 @@ export function createGraphChatModelFromEnv(): GraphChatModel | null {
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          // Frames are blank-line delimited; a partial tail stays in the buffer.
-          let split = buffer.indexOf("\n\n");
-          while (split >= 0) {
-            const frame = buffer.slice(0, split);
-            buffer = buffer.slice(split + 2);
-            finishReason = parseChatFinishReason(frame) ?? finishReason;
-            const delta = parseChatDelta(frame);
-            if (delta !== null) {
-              emitted += delta.length;
-              yield delta;
+          // Frames are blank-line delimited (LF or CRLF); a partial tail stays in the buffer.
+          const parts = buffer.split(/\r?\n\r?\n/);
+          buffer = parts.pop() ?? "";
+          for (const frame of parts) {
+            const parsed = parseChatFrame(frame);
+            if (parsed.finishReason) finishReason = parsed.finishReason;
+            if (parsed.delta !== null) {
+              emitted += parsed.delta.length;
+              yield parsed.delta;
             }
-            split = buffer.indexOf("\n\n");
           }
         }
-        finishReason = parseChatFinishReason(buffer) ?? finishReason;
-        const tail = parseChatDelta(buffer);
-        if (tail !== null) {
-          emitted += tail.length;
-          yield tail;
+        if (buffer) {
+          const parsed = parseChatFrame(buffer);
+          if (parsed.finishReason) finishReason = parsed.finishReason;
+          if (parsed.delta !== null) {
+            emitted += parsed.delta.length;
+            yield parsed.delta;
+          }
         }
         if (emitted === 0) throw new Error(emptyAnswerMessage(model, finishReason, effort));
       } finally {
