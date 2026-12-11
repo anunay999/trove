@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/server";
+import { McpServer, ResourceNotFoundError, ResourceTemplate } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { TASKS_EXTENSION_ID } from "./mcpTasks.js";
 import {
@@ -28,6 +28,8 @@ import { exportGraphSpaces, forget, ingest, lintSpaces, readAny, remember } from
 import { ownerScope, type GraphStore } from "./graphCore.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
+import { buildMorningBriefing, buildTopicBrief } from "./briefing.js";
+import { publishLiveEvent } from "./liveEvents.js";
 import { toolDescription, TROVE_AGENT_DOCTRINE, visibleTiers } from "./toolDefinitions.js";
 import { getSkill } from "./skills.js";
 import type { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
@@ -102,6 +104,12 @@ export function createTroveMcpServer(
   // ---- core: the everyday agent vocabulary --------------------------------
   // Descriptions come from toolDefinitions (shared with GET /v1/tools).
 
+  const liveOwnerFor = (space?: "mine" | "team"): string | null => {
+    if (space === "team" && operationContext?.sharedOwnerIds?.[0]) return operationContext.sharedOwnerIds[0];
+    return operationContext?.ownerId ?? null;
+  };
+  const liveActorId = authContext?.actorId ?? null;
+
   if (canWrite) server.registerTool(
     "remember",
     {
@@ -114,7 +122,14 @@ export function createTroveMcpServer(
       ["graph:write:capture"],
       async () => {
         await options.beforeWrite?.({ space: input.space, revises: !!(input.nodeId || input.slug) });
-        return jsonToolResult(await remember(store, input, operationContext));
+        const result = await remember(store, input, operationContext);
+        publishLiveEvent(liveOwnerFor(result.space ?? input.space), {
+          type: "remember",
+          actorId: liveActorId,
+          nodeIds: [result.node.id],
+          title: result.node.title,
+        });
+        return jsonToolResult(result);
       },
     ),
   );
@@ -128,7 +143,15 @@ export function createTroveMcpServer(
     },
     async (input) => withScopes(authContext, ["graph:read"], async () => {
       await options.beforeRecall?.();
-      return jsonToolResult(await store.recall(input, operationContext));
+      const result = await store.recall(input, operationContext);
+      publishLiveEvent(liveOwnerFor(), {
+        type: "recall",
+        actorId: liveActorId,
+        nodeIds: result.atoms.map((atom) => atom.node.id),
+        count: result.atoms.length,
+        title: input.query,
+      });
+      return jsonToolResult(result);
     }),
   );
 
@@ -162,7 +185,18 @@ export function createTroveMcpServer(
     async (input) => withScopes(
       authContext,
       ["graph:write:link"],
-      async () => jsonToolResult(await store.link(input, operationContext)),
+      async () => {
+        const edge = await store.link(input, operationContext);
+        if (edge) {
+          publishLiveEvent(liveOwnerFor(), {
+            type: "link",
+            actorId: liveActorId,
+            nodeIds: [edge.fromNodeId, edge.toNodeId],
+            title: edge.predicate,
+          });
+        }
+        return jsonToolResult(edge);
+      },
     ),
   );
 
@@ -176,7 +210,25 @@ export function createTroveMcpServer(
     async (input) => withScopes(
       authContext,
       ["graph:write:link"],
-      async () => jsonToolResult(await forget(store, input, operationContext)),
+      async () => {
+        const result = await forget(store, input, operationContext);
+        if (!result.dryRun) {
+          const affectedIds = [
+            ...result.nodes.map((node) => node.nodeId),
+            ...result.edges.flatMap((edge) =>
+              [edge.fromNodeId, edge.toNodeId].filter((id): id is string => Boolean(id)),
+            ),
+          ];
+          publishLiveEvent(liveOwnerFor(), {
+            type: "forget",
+            actorId: liveActorId,
+            nodeIds: affectedIds,
+            count: result.tombstoned + result.retired,
+            title: result.nodes[0]?.title ?? null,
+          });
+        }
+        return jsonToolResult(result);
+      },
     ),
   );
 
@@ -220,6 +272,13 @@ export function createTroveMcpServer(
           await options.beforeWrite?.({ space: input.space, revises: false, importBytes });
           const result = await ingest(store, input, operationContext);
           options.afterImport?.({ space: input.space, importBytes });
+          publishLiveEvent(liveOwnerFor(input.space), {
+            type: "ingest",
+            actorId: liveActorId,
+            nodeIds: [],
+            title: result.source.title,
+            count: result.textUnits.length,
+          });
           return jsonToolResult(result);
         },
       ),
@@ -429,6 +488,65 @@ function registerTroveResources(
     async (uri) => withScopes(authContext, ["graph:read"], async () => ({
       contents: [{ uri: uri.href, mimeType: "text/markdown", text: (await buildMemoryIndex(store, operationContext)).text }],
     })),
+  );
+
+  server.registerResource(
+    "trove-briefing-latest",
+    "trove://briefing/latest",
+    {
+      title: "Trove Morning Briefing",
+      description:
+        "Deterministic, zero-LLM briefing of recent memory activity, vitality counts, open attention items, and top living topic hubs.",
+      mimeType: "application/json",
+    },
+    async (uri) => withScopes(authContext, ["graph:read"], async () =>
+      jsonResource(uri, await buildMorningBriefing(store, operationContext))),
+  );
+
+  server.registerResource(
+    "trove-topic-brief",
+    new ResourceTemplate("trove://brief/{slug}", {
+      list: async () => {
+        if (authContext) {
+          try {
+            assertScopes(authContext, ["graph:read"]);
+          } catch {
+            return { resources: [] };
+          }
+        }
+        const briefing = await buildMorningBriefing(store, operationContext);
+        return {
+          resources: briefing.topics.map((topic) => ({
+            uri: `trove://brief/${encodeURIComponent(topic.slug)}`,
+            name: topic.slug,
+            title: `Topic brief: ${topic.title}`,
+            description: `${topic.type} hub (${topic.vitality}, ${topic.nodeCount} nodes)`,
+            mimeType: "text/markdown",
+          })),
+        };
+      },
+    }),
+    {
+      title: "Trove Living Topic Brief",
+      description:
+        "Cited Markdown brief compiled for any topic hub or node by slug (recompiled only when its neighborhood changes).",
+      mimeType: "text/markdown",
+    },
+    async (uri, variables) => withScopes(authContext, ["graph:read"], async () => {
+      const rawSlug = Array.isArray(variables.slug) ? variables.slug[0] : variables.slug;
+      const slug = rawSlug ? decodeURIComponent(rawSlug) : "";
+      const brief = await buildTopicBrief(store, slug, operationContext);
+      if (!brief) throw new ResourceNotFoundError(uri.href, `Topic brief not found for "${slug}".`);
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "text/markdown",
+            text: brief.markdown,
+          },
+        ],
+      };
+    }),
   );
 
   server.registerResource(

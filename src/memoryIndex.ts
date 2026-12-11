@@ -1,6 +1,7 @@
 import type { GraphNode } from "./contracts.js";
-import type { GraphOperationContext, GraphSnapshot, GraphStore } from "./graphCore.js";
+import type { GraphLintFinding, GraphOperationContext, GraphSnapshot, GraphStore } from "./graphCore.js";
 import { isDreamPage } from "./dream.js";
+import { selectAttentionWhispers } from "./briefing.js";
 
 /**
  * The session-start memory index: a small, deterministic page an agent sees
@@ -27,6 +28,8 @@ export type MemoryIndexOptions = {
   hubs?: number;
   mostUsed?: number;
   recent?: number;
+  /** Optional open lint findings used to whisper contradictions or contested hubs. */
+  lintFindings?: GraphLintFinding[];
 };
 
 export type MemoryIndex = {
@@ -37,7 +40,14 @@ export type MemoryIndex = {
 };
 
 export async function buildMemoryIndex(store: GraphStore, context?: GraphOperationContext, options: MemoryIndexOptions = {}): Promise<MemoryIndex> {
-  return renderMemoryIndex(await store.exportGraph(context), options);
+  const [snapshot, lintReport] = await Promise.all([
+    store.exportGraph(context),
+    options.lintFindings ? Promise.resolve(null) : store.lint(context),
+  ]);
+  return renderMemoryIndex(snapshot, {
+    ...options,
+    lintFindings: options.lintFindings ?? lintReport?.findings ?? [],
+  });
 }
 
 export function renderMemoryIndex(snapshot: GraphSnapshot, options: MemoryIndexOptions = {}): MemoryIndex {
@@ -111,6 +121,10 @@ export function renderMemoryIndex(snapshot: GraphSnapshot, options: MemoryIndexO
   section("Hubs", hubs.map((node) => `- ${node.title} (${node.slug}) · ${node.type}, ${degree.get(node.id)} links`));
   section("Most used", mostUsed.map((node) => `- ${node.title} (${node.slug}) · read ${node.accessCount}×${node.summary ? ` — ${oneLine(node.summary)}` : ""}`));
   section("Recently changed", recent.map((node) => `- ${node.title} (${node.slug}) · ${node.updatedAt.slice(0, 10)}${node.summary ? ` — ${oneLine(node.summary)}` : ""}`));
+  if (nodes.length > 0) {
+    const whispers = selectAttentionWhispers(nodes, activeEdges, options.lintFindings ?? [], now, 3);
+    section("Attention", whispers);
+  }
 
   let truncated = false;
   let out = lines.slice(0, MEMORY_INDEX_MAX_LINES);

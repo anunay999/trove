@@ -39,7 +39,7 @@ import {
   reciprocalRankFusion,
   reportSearchArm,
 } from "./retrievalPolicy.js";
-import { isTextUnit, ownerScope, type OwnerScope, type SearchObserver, sha256, EdgeValidityConflictError, UnknownEvidenceReferenceError, type ReconcileFlag, type ReconcileFlagCode, type GraphEvent, type GraphEventFeed, type EmbeddingCounts, type GraphEventStats, type MemoryDay, type GraphJob, type GraphOperationContext, type ShareableResult, type SimilarNote, type SpaceMoveResult, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodResult, type ProjectResult, type ReadResult, type RefreshEmbeddingsResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch } from "./graphCore.js";
+import { isTextUnit, ownerScope, type OwnerScope, type SearchObserver, sha256, EdgeValidityConflictError, UnknownEvidenceReferenceError, type ReconcileFlag, type ReconcileFlagCode, type GraphEvent, type GraphEventFeed, type EmbeddingCounts, type GraphEventStats, type MemoryDay, type GraphJob, type GraphOperationContext, type ShareableResult, type SimilarNote, type SpaceMoveResult, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodResult, type ProjectResult, type ReadResult, type RefreshEmbeddingsResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch, type TopicBriefCacheEntry } from "./graphCore.js";
 import {
   JOB_MAX_ATTEMPTS,
   followUpRequest,
@@ -2742,6 +2742,52 @@ export class PgGraphStore implements GraphStore {
     // Before the pool goes away: buffered bumps have nowhere else to land.
     await this.activation.close();
     await this.pool.end();
+  }
+
+  async readTopicBriefCache(input: { ownerId: string; nodeId: string }): Promise<TopicBriefCacheEntry | null> {
+    try {
+      const result = await this.pool.query(
+        `select owner_id, node_id, slug, source_fingerprint, markdown, compiled_at
+         from topic_brief_cache
+         where owner_id = $1 and node_id = $2`,
+        [input.ownerId, input.nodeId],
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        ownerId: String(row.owner_id),
+        nodeId: String(row.node_id),
+        slug: String(row.slug),
+        sourceFingerprint: String(row.source_fingerprint),
+        markdown: String(row.markdown),
+        compiledAt: toIso(row.compiled_at),
+      };
+    } catch (error) {
+      if (typeof error === "object" && error !== null && (error as { code?: string }).code === "42P01") {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async writeTopicBriefCache(entry: TopicBriefCacheEntry): Promise<void> {
+    try {
+      await this.pool.query(
+        `insert into topic_brief_cache (owner_id, node_id, slug, source_fingerprint, markdown, compiled_at)
+         values ($1, $2, $3, $4, $5, $6)
+         on conflict (owner_id, node_id) do update
+           set slug = excluded.slug,
+               source_fingerprint = excluded.source_fingerprint,
+               markdown = excluded.markdown,
+               compiled_at = excluded.compiled_at`,
+        [entry.ownerId, entry.nodeId, entry.slug, entry.sourceFingerprint, entry.markdown, entry.compiledAt],
+      );
+    } catch (error) {
+      if (typeof error === "object" && error !== null && (error as { code?: string }).code === "42P01") {
+        return;
+      }
+      throw error;
+    }
   }
 
   async health(): Promise<{ ok: true }> {
