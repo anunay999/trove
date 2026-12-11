@@ -801,10 +801,25 @@
   }
 }
 
+@keyframes hero-topic-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.hero-topic-progress {
+  transform-origin: left center;
+  animation: hero-topic-progress 5.5s linear forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .svg-flow-edge,
   .svg-pulse-ring,
   .live-beacon,
+  .hero-topic-progress,
   .fcv-run-mark,
   .fcv-run-word,
   .fcv-tick,

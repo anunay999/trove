@@ -1,571 +1,299 @@
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type FocusEvent, type KeyboardEvent, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Clock, FileText, Pause, Play } from "lucide-react";
+import { Check, FileText } from "lucide-react";
 import { playTick } from "@/components/bencho/sounds";
 import { EdgeGlowFrame } from "@/components/landing/EdgeGlowFrame";
+import { CLAUDE_PATH } from "@/lib/brandIcons";
 import "./landing.css";
 
-type FocusPart = "active" | "source" | "superseded" | null;
+type AgentId = "claude" | "cursor" | "codex";
 
 type Scenario = {
   id: string;
-  query: string;
-  caller: string;
-  tool: string;
-  latency: string;
-  telemetry: string;
-  activeTitle: string;
-  activeBody: string;
-  citation: string;
-  writtenBy: string;
-  supersededDate: string;
-  supersededBody: string;
-  graph: {
-    queryLabel: string;
-    hubLabel: string;
-    hubSub: string;
-    sourceLabel: string;
-    sourceSub: string;
-    relatedLabel: string;
-    relatedSub: string;
-    supersededLabel: string;
-    supersededSub: string;
-    relatedEdge: string;
-    supersededEdge: string;
-  };
+  topic: string;
+  fromAgent: string;
+  fromId: AgentId;
+  toAgent: string;
+  toId: AgentId;
+  live: string;
+  replaced: string;
+  source: string;
 };
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
+// OpenAI 2025 symbol (viewBox 0 0 20 20), matching AgentLogos.tsx.
+const OPENAI_PATH =
+  "M11.248 18.25q-.825 0-1.568-.314a4.3 4.3 0 0 1-1.32-.874 4 4 0 0 1-1.304.214 4 4 0 0 1-2.046-.544 4.27 4.27 0 0 1-1.518-1.485 4 4 0 0 1-.56-2.095q0-.48.131-1.04A4.4 4.4 0 0 1 2.04 10.71a4.07 4.07 0 0 1 .017-3.4 4.2 4.2 0 0 1 1.056-1.418 3.8 3.8 0 0 1 1.6-.842 3.9 3.9 0 0 1 .76-1.683q.593-.759 1.451-1.188a4.04 4.04 0 0 1 1.832-.429q.825 0 1.567.313.742.314 1.32.875a4 4 0 0 1 1.304-.215q1.106 0 2.046.545a4.14 4.14 0 0 1 1.501 1.485q.578.941.578 2.095 0 .48-.132 1.04.66.61 1.023 1.419.363.792.363 1.666 0 .892-.38 1.717a4.3 4.3 0 0 1-1.072 1.435 3.8 3.8 0 0 1-1.584.825 3.8 3.8 0 0 1-.775 1.683 4.06 4.06 0 0 1-1.436 1.188 4.04 4.04 0 0 1-1.832.429m-4.076-2.062q.825 0 1.435-.347l3.103-1.782a.36.36 0 0 0 .164-.313v-1.42L7.881 14.62a.67.67 0 0 1-.726 0l-3.118-1.798a.5.5 0 0 1-.017.115v.198q0 .841.396 1.551.413.693 1.139 1.089a3.2 3.2 0 0 0 1.617.412m.165-2.69a.4.4 0 0 0 .181.05q.083 0 .165-.05l1.238-.71-3.977-2.31a.7.7 0 0 1-.363-.643v-3.58q-.825.362-1.32 1.122a2.9 2.9 0 0 0-.495 1.65q0 .809.413 1.55.412.743 1.072 1.123zm3.91 3.663q.875 0 1.585-.396a2.96 2.96 0 0 0 1.534-2.64v-3.564a.32.32 0 0 0-.165-.297l-1.254-.726v4.604a.7.7 0 0 1-.363.643l-3.119 1.799a3 3 0 0 0 1.783.577m.627-6.039V8.878L10.01 7.822 8.129 8.878v2.244l1.881 1.056zM7.057 5.859a.7.7 0 0 1 .363-.644l3.119-1.798a3 3 0 0 0-1.782-.578q-.874 0-1.584.396A2.96 2.96 0 0 0 6.05 4.324a3.07 3.07 0 0 0-.396 1.551v3.547q0 .199.165.314l1.237.726zm8.383 7.887q.825-.364 1.303-1.123.495-.758.495-1.65a3.15 3.15 0 0 0-.412-1.55q-.413-.743-1.073-1.123l-3.086-1.782q-.099-.065-.181-.049a.3.3 0 0 0-.165.05l-1.238.692 3.993 2.327a.6.6 0 0 1 .264.264.64.64 0 0 1 .1.363zm-3.317-8.382a.63.63 0 0 1 .726 0l3.135 1.831v-.297q0-.792-.396-1.501a2.86 2.86 0 0 0-1.105-1.155q-.71-.43-1.65-.43-.825 0-1.436.347L8.294 5.941a.36.36 0 0 0-.165.314v1.418z";
+
 const SCENARIOS: readonly Scenario[] = [
   {
-    id: "webhooks",
-    query: "How do we handle Stripe retries?",
-    caller: "cursor",
-    tool: "trove.recall",
-    latency: "38ms",
-    telemetry: "hybrid + 1-hop · 38ms · 340 tokens",
-    activeTitle: "Verify signature first, deduplicate on event.id in Postgres",
-    activeBody:
-      "Every Stripe webhook checks Stripe-Signature, inserts event.id into webhook_events with a 24h unique key, and returns 200 on duplicates before touching billing state.",
-    citation: "payments-architecture.md · span 11",
-    writtenBy: "Claude Code · Mar 14",
-    supersededDate: "superseded Mar 14",
-    supersededBody: "Process webhook events inline and rely on Stripe's automatic retry backoff.",
-    graph: {
-      queryLabel: "Stripe retries",
-      hubLabel: "Dedupe on event.id",
-      hubSub: "decision · live",
-      sourceLabel: "payments-arch.md",
-      sourceSub: "span 11 · cited",
-      relatedLabel: "webhook_events",
-      relatedSub: "1-hop · schema",
-      supersededLabel: "Inline no-dedup",
-      supersededSub: "retired Mar 14",
-      relatedEdge: "1-hop",
-      supersededEdge: "supersedes",
-    },
+    id: "deploys",
+    topic: "Deploys",
+    fromAgent: "Claude",
+    fromId: "claude",
+    toAgent: "Cursor",
+    toId: "cursor",
+    live: "Migrations freeze Thursdays at 6pm UTC.",
+    replaced: "Deploys open until Friday 5pm.",
+    source: "From eng sync · Mar 21",
+  },
+  {
+    id: "retries",
+    topic: "Retries",
+    fromAgent: "Claude",
+    fromId: "claude",
+    toAgent: "Codex",
+    toId: "codex",
+    live: "Verify signature and deduplicate Stripe retries.",
+    replaced: "Process webhooks inline without deduplication.",
+    source: "From payments doc · Mar 14",
   },
   {
     id: "latency",
-    query: "Why did API latency spike last week?",
-    caller: "claude-code",
-    tool: "trove.recall",
-    latency: "41ms",
-    telemetry: "hybrid + 1-hop · 41ms · 390 tokens",
-    activeTitle: "Missing index on audit_events.org_id caused seq scans",
-    activeBody:
-      "Once audit_events crossed 10M rows, p99 jumped to 1.4s on org dashboards. Fixed in PR #412 with a concurrent B-tree index on (org_id, created_at desc).",
-    citation: "postmortem-042.md · span 6",
-    writtenBy: "Cursor · Mar 18",
-    supersededDate: "superseded Mar 18",
-    supersededBody: "Initial triage blamed Redis connection pool saturation during US-East traffic.",
-    graph: {
-      queryLabel: "API latency",
-      hubLabel: "Missing org_id index",
-      hubSub: "incident · verified",
-      sourceLabel: "postmortem-042.md",
-      sourceSub: "span 6 · cited",
-      relatedLabel: "PR #412 index",
-      relatedSub: "1-hop · shipped",
-      supersededLabel: "Redis pool exhaustion",
-      supersededSub: "retired Mar 18",
-      relatedEdge: "fixed_by",
-      supersededEdge: "supersedes",
-    },
-  },
-  {
-    id: "deploys",
-    query: "Can we ship migrations on Fridays?",
-    caller: "codex",
-    tool: "trove.recall",
-    latency: "29ms",
-    telemetry: "hybrid + 1-hop · 29ms · 285 tokens",
-    activeTitle: "Schema migrations freeze Thursday 18:00 UTC",
-    activeBody:
-      "Destructive or locking migrations pause after Thursday 18:00 UTC unless on-call signs off. Additive, backwards-compatible app deploys remain open all week.",
-    citation: "eng-sync-mar-21.md · span 4",
-    writtenBy: "Codex · Mar 21",
-    supersededDate: "superseded Mar 21",
-    supersededBody: "Any PR with green CI can deploy on weekdays before Friday 17:00 UTC.",
-    graph: {
-      queryLabel: "Friday deploys",
-      hubLabel: "Thu 18:00 freeze",
-      hubSub: "policy · live",
-      sourceLabel: "eng-sync-mar-21.md",
-      sourceSub: "span 4 · cited",
-      relatedLabel: "on-call runbook",
-      relatedSub: "1-hop · linked",
-      supersededLabel: "Fri 17:00 cutoff",
-      supersededSub: "retired Mar 21",
-      relatedEdge: "1-hop",
-      supersededEdge: "supersedes",
-    },
+    topic: "Latency",
+    fromAgent: "Cursor",
+    fromId: "cursor",
+    toAgent: "Claude",
+    toId: "claude",
+    live: "Missing org index caused the latency spike.",
+    replaced: "Blamed Redis pool saturation.",
+    source: "From incident review · Mar 18",
   },
 ];
 
-/** Pill-backed SVG node label so typography never collides with edges or dots. */
-function NodePill({
-  x,
-  y,
-  title,
-  sub,
-  tone,
-  strike = false,
-  highlighted = false,
-}: {
-  x: number;
-  y: number;
-  title: string;
-  sub?: string;
-  tone: "emerald" | "amber" | "neutral";
-  strike?: boolean;
-  highlighted?: boolean;
-}) {
-  const width = Math.max(116, Math.max(title.length * 6.5, (sub?.length ?? 0) * 5.8) + 22);
-  const height = sub ? 34 : 22;
-  const stroke =
-    tone === "emerald"
-      ? highlighted
-        ? "#34d399"
-        : "rgb(16 185 129 / 0.42)"
-      : tone === "amber"
-        ? highlighted
-          ? "#f0c08e"
-          : "rgb(227 161 95 / 0.42)"
-        : "rgb(242 241 236 / 0.16)";
-  const subFill = tone === "emerald" ? "#34d399" : tone === "amber" ? "#e3a15f" : "#8e939b";
-
+function AgentIcon({ id }: { id: AgentId }) {
+  if (id === "claude") {
+    return (
+      <svg viewBox="0 0 24 24" className="size-3.5 shrink-0 fill-current" aria-hidden="true">
+        <path d={CLAUDE_PATH} />
+      </svg>
+    );
+  }
+  if (id === "codex") {
+    return (
+      <svg viewBox="0 0 20 20" className="size-3.5 shrink-0 fill-current" aria-hidden="true">
+        <path d={OPENAI_PATH} />
+      </svg>
+    );
+  }
   return (
-    <g transform={`translate(${x}, ${y})`}>
-      <rect
-        x={-width / 2}
-        y={-height / 2}
-        width={width}
-        height={height}
-        rx="6"
-        fill="#090c11"
-        fillOpacity="0.94"
-        stroke={stroke}
-        strokeWidth={highlighted ? 1.4 : 1}
+    <svg viewBox="0 0 24 24" className="size-3.5 shrink-0" aria-hidden="true">
+      <path
+        d="M12 2L20.66 7V17L12 22L3.34 17V7L12 2Z"
+        fill="currentColor"
+        fillOpacity="0.16"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
       />
-      <text
-        textAnchor="middle"
-        y={sub ? -3 : 3.5}
-        fill={strike ? "#8e939b" : "#f2f1ec"}
-        fontSize="10.5"
-        fontFamily="var(--font-mono)"
-        fontWeight="500"
-        textDecoration={strike ? "line-through" : undefined}
-      >
-        {title}
-      </text>
-      {sub ? (
-        <text
-          textAnchor="middle"
-          y="11"
-          fill={subFill}
-          fontSize="9"
-          fontFamily="var(--font-mono)"
-        >
-          {sub}
-        </text>
-      ) : null}
-    </g>
+      <path d="M12 2L20.66 7L12 12L3.34 7L12 2Z" fill="currentColor" fillOpacity="0.4" />
+      <path d="M12 12L20.66 7V17L12 22V12Z" fill="currentColor" fillOpacity="0.88" />
+    </svg>
   );
 }
 
 export function HeroStage() {
   const reduceMotion = useReducedMotion();
   const [activeIndex, setActiveIndex] = useState(0);
-  const [autoCycle, setAutoCycle] = useState(true);
-  const [focusPart, setFocusPart] = useState<FocusPart>(null);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const scenario = SCENARIOS[activeIndex];
-  const g = scenario.graph;
+  const isPaused = hovered || focused;
 
-  useEffect(() => {
-    if (reduceMotion || !autoCycle) return;
-    const timer = window.setInterval(() => {
-      setActiveIndex((prev) => (prev + 1) % SCENARIOS.length);
-    }, 7000);
-    return () => window.clearInterval(timer);
-  }, [reduceMotion, autoCycle]);
-
-  const selectScenario = (index: number) => {
+  const selectScenario = (index: number, focusTab = false) => {
     if (index === activeIndex) return;
     setActiveIndex(index);
-    setAutoCycle(false);
-    setFocusPart(null);
-    playTick(0.65);
+    playTick(0.45);
+    if (focusTab) {
+      tabRefs.current[index]?.focus();
+    }
   };
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (event.key === "ArrowRight") {
       event.preventDefault();
-      selectScenario((index + 1) % SCENARIOS.length);
+      selectScenario((index + 1) % SCENARIOS.length, true);
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();
-      selectScenario((index - 1 + SCENARIOS.length) % SCENARIOS.length);
+      selectScenario((index - 1 + SCENARIOS.length) % SCENARIOS.length, true);
     } else if (event.key === "Home") {
       event.preventDefault();
-      selectScenario(0);
+      selectScenario(0, true);
     } else if (event.key === "End") {
       event.preventDefault();
-      selectScenario(SCENARIOS.length - 1);
+      selectScenario(SCENARIOS.length - 1, true);
+    }
+  };
+
+  const onFocusCapture = (event: FocusEvent<HTMLDivElement>) => {
+    const target = event.target;
+    if (target instanceof HTMLElement && target.matches(":focus-visible")) {
+      setFocused(true);
+    }
+  };
+
+  const onBlurCapture = (event: FocusEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setFocused(false);
     }
   };
 
   return (
-    <EdgeGlowFrame radius={14} edge={32} glow={60}>
-      <div className="specular-edge overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14] shadow-[0_32px_90px_-42px_rgba(0,0,0,0.95)]">
-      {/* Query bar + preview control */}
-      <div className="flex flex-col gap-3 border-b border-[var(--border)] bg-[#0b0e14] px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+    <div className="mx-auto w-full max-w-[760px]">
+      <EdgeGlowFrame radius={14} edge={32} glow={60}>
         <div
-          role="tablist"
-          aria-label="Sample agent memory queries"
-          className="flex min-w-0 flex-wrap items-center gap-2"
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+          onFocusCapture={onFocusCapture}
+          onBlurCapture={onBlurCapture}
+          className="specular-edge overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14]/92 backdrop-blur-md shadow-[0_32px_90px_-42px_rgba(0,0,0,0.95)]"
         >
-          {SCENARIOS.map((item, index) => {
-            const selected = index === activeIndex;
-            return (
-              <button
-                key={item.id}
-                id={`hero-tab-${item.id}`}
-                role="tab"
-                type="button"
-                aria-selected={selected}
-                aria-controls={`hero-panel-${item.id}`}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => selectScenario(index)}
-                onKeyDown={(e) => onTabKeyDown(e, index)}
-                className={`max-w-full rounded-md border px-3 py-1.5 text-left text-[12.5px] leading-snug transition-colors ${
-                  selected
-                    ? "border-[var(--signal)]/55 bg-[var(--signal)]/12 text-foreground"
-                    : "border-[var(--border)] bg-[#0d1016] text-muted-foreground hover:border-foreground/25 hover:text-foreground"
-                }`}
-              >
-                “{item.query}”
-              </button>
-            );
-          })}
-        </div>
+          {/* Top Threadline Handoff Rail */}
+          <div className="flex h-12 items-center border-b border-[var(--border)]/75 px-4 sm:px-7">
+            <div className="flex shrink-0 items-center gap-2 text-[12px] sm:text-[12.5px]">
+              <span className="text-foreground/85">
+                <AgentIcon id={scenario.fromId} />
+              </span>
+              <span className="whitespace-nowrap">
+                <span className="text-muted-foreground">Saved · </span>
+                <span className="font-medium text-foreground">{scenario.fromAgent}</span>
+              </span>
+            </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-2.5 sm:justify-end">
-          <span className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
-            Interactive preview
-          </span>
-          <button
-            type="button"
-            onClick={() => setAutoCycle((prev) => !prev)}
-            aria-label={autoCycle && !reduceMotion ? "Pause auto-cycle" : "Play auto-cycle"}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded border border-[var(--border)] bg-[#080a0f] text-muted-foreground transition-colors hover:border-[var(--signal)]/50 hover:text-foreground"
+            {/* Single threadline hairline + emerald trace + glowing pinpoint bead */}
+            <div aria-hidden="true" className="relative mx-3 flex h-5 flex-1 items-center sm:mx-6">
+              <span className="h-px w-full bg-[rgba(236,235,229,0.14)]" />
+              <span className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 overflow-hidden">
+                <motion.span
+                  key={`trace-${scenario.id}`}
+                  initial={reduceMotion ? false : { scaleX: 0, opacity: 0.45 }}
+                  animate={{ scaleX: 1, opacity: 1 }}
+                  transition={{ duration: 0.55, ease: EASE }}
+                  className="block h-full w-full origin-left bg-gradient-to-r from-[#10b981]/10 via-[#10b981]/50 to-[#10b981]/85"
+                />
+              </span>
+              <motion.span
+                key={`bead-${scenario.id}`}
+                initial={reduceMotion ? false : { x: "-100%" }}
+                animate={{ x: "0%" }}
+                transition={{ duration: 0.55, ease: EASE }}
+                className="pointer-events-none absolute inset-0 flex items-center justify-end"
+              >
+                <span className="size-[5px] rounded-full bg-[#34d399] shadow-[0_0_8px_2px_rgba(16,185,129,0.8),0_0_18px_4px_rgba(16,185,129,0.34)]" />
+              </motion.span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2 text-[12px] sm:text-[12.5px]">
+              <span className="text-foreground/85">
+                <AgentIcon id={scenario.toId} />
+              </span>
+              <span className="whitespace-nowrap">
+                <span className="text-muted-foreground">Recalled · </span>
+                <span className="font-medium text-foreground">{scenario.toAgent}</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Center Living Memory Stage */}
+          <div
+            id={`hero-panel-${scenario.id}`}
+            role="tabpanel"
+            aria-labelledby={`hero-tab-${scenario.id}`}
+            className="flex min-h-[114px] flex-col justify-center px-5 py-6 text-left sm:min-h-[118px] sm:px-7 sm:py-6"
           >
-            {autoCycle && !reduceMotion ? <Pause className="size-2.5" aria-hidden /> : <Play className="size-2.5" aria-hidden />}
-          </button>
-        </div>
-      </div>
-
-      {/* Main split: Rings-inspired Constellation SVG + Live MCP Recall Receipt */}
-      <div
-        id={`hero-panel-${scenario.id}`}
-        role="tabpanel"
-        aria-labelledby={`hero-tab-${scenario.id}`}
-        className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]"
-      >
-        {/* Left: Rings-inspired SVG Constellation Graph (strictly bounded, zero clipping) */}
-        <div className="constellation-field relative flex flex-col justify-between overflow-hidden border-b border-[var(--border)] p-4 sm:p-5 lg:border-b-0 lg:border-r">
-          <div className="flex items-center justify-between gap-3 font-mono text-[10.5px] text-muted-foreground">
-            <span>Click or hover a node to inspect</span>
-            <div className="flex shrink-0 items-center gap-3.5">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
-                live
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-1.5 rounded-full bg-[var(--ash)]" aria-hidden />
-                superseded
-              </span>
-            </div>
-          </div>
-
-          <div className="my-2 w-full overflow-hidden">
-            <svg
-              viewBox="0 0 600 320"
-              role="img"
-              aria-label={`Memory graph traversal for query: ${scenario.query}`}
-              className="block h-auto w-full select-none"
-            >
-              <defs>
-                <radialGradient id="trove-em-glow" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
-                  <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
-                </radialGradient>
-                <radialGradient id="trove-am-glow" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#e3a15f" stopOpacity="0.22" />
-                  <stop offset="100%" stopColor="#e3a15f" stopOpacity="0" />
-                </radialGradient>
-              </defs>
-
-              {/* Concentric Rings orbits centered on the focal memory node (292, 134) */}
-              <g stroke="#1d222b" fill="none" strokeWidth="1">
-                <circle cx="292" cy="134" r="64" opacity="0.55" strokeDasharray="2 5" />
-                <circle cx="292" cy="134" r="126" opacity="0.4" strokeDasharray="2 7" />
-                <circle cx="292" cy="134" r="188" opacity="0.24" strokeDasharray="1 9" />
-              </g>
-
-              {/* Subtle ambient graph backdrop nodes */}
-              <g opacity="0.42">
-                <line x1="168" y1="54" x2="292" y2="134" stroke="#1d222b" strokeWidth="1" />
-                <line x1="142" y1="246" x2="292" y2="252" stroke="#1d222b" strokeWidth="1" />
-                <line x1="482" y1="76" x2="544" y2="134" stroke="#1d222b" strokeWidth="1" />
-                <circle cx="168" cy="54" r="3" fill="#18202c" stroke="#36404f" strokeWidth="1.2" />
-                <circle cx="142" cy="246" r="3" fill="#18202c" stroke="#36404f" strokeWidth="1.2" />
-                <circle cx="544" cy="134" r="3" fill="#18202c" stroke="#36404f" strokeWidth="1.2" />
-              </g>
-
-              {/* Smooth curved traversal paths */}
-              {/* Query (92, 134) -> Focal Hub (292, 134) */}
-              <path d="M 92 134 C 156 134, 212 134, 292 134" fill="none" stroke="#10b981" strokeOpacity="0.26" strokeWidth="2.2" />
-              <path d="M 92 134 C 156 134, 212 134, 292 134" fill="none" stroke="#34d399" strokeWidth="1.75" className="svg-flow-edge" />
-
-              {/* Focal Hub (292, 134) -> Cited Source (482, 76) */}
-              <path d="M 292 134 C 362 114, 412 88, 482 76" fill="none" stroke="#10b981" strokeOpacity="0.26" strokeWidth="2.2" />
-              <path d="M 292 134 C 362 114, 412 88, 482 76" fill="none" stroke="#34d399" strokeWidth="1.75" className="svg-flow-edge" />
-              <g transform="translate(388, 92)">
-                <rect x="-22" y="-8.5" width="44" height="16" rx="3" fill="#06070a" stroke="#10b981" strokeOpacity="0.38" />
-                <text textAnchor="middle" y="2.5" fill="#a7f3d0" fontSize="9" fontFamily="var(--font-mono)">
-                  cites
-                </text>
-              </g>
-
-              {/* Focal Hub (292, 134) -> 1-hop Related (482, 206) */}
-              <path d="M 292 134 C 362 154, 412 190, 482 206" fill="none" stroke="#10b981" strokeOpacity="0.22" strokeWidth="2" />
-              <path d="M 292 134 C 362 154, 412 190, 482 206" fill="none" stroke="#34d399" strokeWidth="1.5" className="svg-flow-edge" />
-              <g transform="translate(388, 177)">
-                <rect x="-26" y="-8.5" width="52" height="16" rx="3" fill="#06070a" stroke="#10b981" strokeOpacity="0.34" />
-                <text textAnchor="middle" y="2.5" fill="#a7f3d0" fontSize="9" fontFamily="var(--font-mono)">
-                  {g.relatedEdge}
-                </text>
-              </g>
-
-              {/* Focal Hub (292, 134) -> Superseded Node (292, 252) */}
-              <line
-                x1="292"
-                y1="146"
-                x2="292"
-                y2="241"
-                stroke="#e3a15f"
-                strokeOpacity="0.55"
-                strokeWidth="1.4"
-                strokeDasharray="4 4"
-              />
-              <g transform="translate(292, 196)">
-                <rect x="-36" y="-8.5" width="72" height="16" rx="3" fill="#0b0e14" stroke="#e3a15f" strokeOpacity="0.38" />
-                <text textAnchor="middle" y="2.5" fill="#e3a15f" fontSize="9" fontFamily="var(--font-mono)">
-                  {g.supersededEdge}
-                </text>
-              </g>
-
-              {/* Node 1: Query anchor (92, 134) */}
-              <g>
-                <polygon
-                  points="92,123 103,134 92,145 81,134"
-                  fill="#0d1016"
-                  stroke="#f2f1ec"
-                  strokeOpacity="0.85"
-                  strokeWidth="1.5"
-                />
-                <circle cx="92" cy="134" r="3" fill="#10b981" />
-                <NodePill x={92} y={172} title={g.queryLabel} sub="query" tone="neutral" />
-              </g>
-
-              {/* Node 2: Focal Active Decision (292, 134) */}
-              <g
-                className="cursor-pointer"
-                onMouseEnter={() => setFocusPart("active")}
-                onMouseLeave={() => setFocusPart(null)}
-                onClick={() => setFocusPart((p) => (p === "active" ? null : "active"))}
-              >
-                <circle cx="292" cy="134" r="38" fill="url(#trove-em-glow)" />
-                <circle
-                  cx="292"
-                  cy="134"
-                  r="12"
-                  fill="none"
-                  stroke="#10b981"
-                  strokeOpacity="0.65"
-                  strokeWidth="1.2"
-                  className="svg-pulse-ring"
-                />
-                <circle cx="292" cy="134" r="10.5" fill="#071912" stroke="#10b981" strokeWidth="1.8" />
-                <circle cx="292" cy="134" r="4" fill="#34d399" />
-                <NodePill x={292} y={82} title={g.hubLabel} sub={g.hubSub} tone="emerald" highlighted={focusPart === "active"} />
-              </g>
-
-              {/* Node 3: Cited Source Receipt (482, 76) */}
-              <g
-                className="cursor-pointer"
-                onMouseEnter={() => setFocusPart("source")}
-                onMouseLeave={() => setFocusPart(null)}
-                onClick={() => setFocusPart((p) => (p === "source" ? null : "source"))}
-              >
-                <circle cx="482" cy="76" r="28" fill="url(#trove-em-glow)" />
-                <rect x="474" y="68" width="16" height="16" rx="3" fill="#0b1512" stroke="#10b981" strokeWidth="1.5" />
-                <rect x="479" y="73" width="6" height="6" rx="1" fill="#34d399" />
-                <NodePill x={482} y={36} title={g.sourceLabel} sub={g.sourceSub} tone="emerald" highlighted={focusPart === "source"} />
-              </g>
-
-              {/* Node 4: 1-hop Related Memory (482, 206) */}
-              <g>
-                <circle cx="482" cy="206" r="7.5" fill="#071912" stroke="#10b981" strokeOpacity="0.85" strokeWidth="1.5" />
-                <circle cx="482" cy="206" r="2.8" fill="#34d399" />
-                <NodePill x={482} y={244} title={g.relatedLabel} sub={g.relatedSub} tone="neutral" />
-              </g>
-
-              {/* Node 5: Superseded Prior Belief (292, 252) */}
-              <g
-                className="cursor-pointer"
-                onMouseEnter={() => setFocusPart("superseded")}
-                onMouseLeave={() => setFocusPart(null)}
-                onClick={() => setFocusPart((p) => (p === "superseded" ? null : "superseded"))}
-              >
-                <circle cx="292" cy="252" r="26" fill="url(#trove-am-glow)" />
-                <circle
-                  cx="292"
-                  cy="252"
-                  r="8.5"
-                  fill="#0b0e14"
-                  stroke="#e3a15f"
-                  strokeWidth="1.5"
-                  strokeDasharray="3 2"
-                />
-                <circle cx="292" cy="252" r="2.8" fill="#e3a15f" />
-                <NodePill
-                  x={292}
-                  y={290}
-                  title={g.supersededLabel}
-                  sub={g.supersededSub}
-                  tone="amber"
-                  strike
-                  highlighted={focusPart === "superseded"}
-                />
-              </g>
-            </svg>
-          </div>
-        </div>
-
-        {/* Right: Live MCP Recall Receipt */}
-        <div className="flex min-w-0 flex-col justify-between bg-[#0d1016] p-4 sm:p-5">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3 font-mono text-[11.5px]">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="live-beacon size-1.5 shrink-0 rounded-full bg-[var(--signal)]" aria-hidden />
-                <span className="truncate text-foreground/90">{scenario.caller}</span>
-                <span className="text-muted-foreground">→</span>
-                <span className="shrink-0 text-[var(--signal)]">{scenario.tool}</span>
-              </div>
-              <span className="shrink-0 tnum text-[11px] text-[var(--signal-strong)]">{scenario.latency}</span>
-            </div>
-
-            <AnimatePresence mode="wait">
+            <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={scenario.id}
-                initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                initial={reduceMotion ? false : { opacity: 0, y: 5 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
                 transition={{ duration: 0.22, ease: EASE }}
-                className="mt-4 flex flex-col gap-3"
               >
-                {/* Active cited belief */}
-                <div
-                  className={`rounded-lg border p-3.5 transition-colors ${
-                    focusPart === "active" || focusPart === "source"
-                      ? "border-[var(--signal)]/75 bg-[#0b1814]"
-                      : "border-[var(--signal)]/30 bg-[#091210]"
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.11em] text-[var(--signal)]">
-                      <span className="size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
-                      Active cited belief
-                    </span>
-                    <span
-                      className={`inline-flex max-w-full items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10.5px] transition-colors ${
-                        focusPart === "source"
-                          ? "border-[var(--signal)] bg-[var(--signal)]/20 text-foreground"
-                          : "border-[var(--signal)]/30 bg-[var(--signal)]/10 text-[var(--signal-strong)]"
-                      }`}
-                    >
-                      <FileText className="size-3 shrink-0" aria-hidden />
-                      <span className="truncate">{scenario.citation}</span>
-                    </span>
-                  </div>
-                  <p className="mt-2 font-display text-[15px] font-medium leading-snug text-foreground">
-                    {scenario.activeTitle}
-                  </p>
-                  <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
-                    {scenario.activeBody}
-                  </p>
-                  <p className="mt-2.5 font-mono text-[10.5px] text-muted-foreground/85">
-                    Saved by {scenario.writtenBy}
+                <div className="flex items-start gap-2.5">
+                  <Check
+                    className="mt-[5px] size-4 shrink-0 text-[var(--signal)]"
+                    strokeWidth={2.25}
+                    aria-hidden="true"
+                  />
+                  <p className="font-display text-[18px] font-medium leading-snug tracking-[-0.02em] text-foreground sm:text-[21px]">
+                    {scenario.live}
                   </p>
                 </div>
 
-                {/* Superseded prior belief */}
-                <div
-                  className={`rounded-lg border p-3.5 transition-colors ${
-                    focusPart === "superseded"
-                      ? "border-[var(--ash)]/75 bg-[#17120c]"
-                      : "border-[var(--ash)]/28 bg-[#120f0b]"
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.11em] text-[var(--ash)]">
-                      <span className="size-1.5 rounded-full bg-[var(--ash)]" aria-hidden />
-                      Superseded belief
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--ash)]/90">
-                      <Clock className="size-3 shrink-0" aria-hidden />
-                      {scenario.supersededDate}
-                    </span>
-                  </div>
-                  <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground line-through decoration-[var(--ash)]/70">
-                    {scenario.supersededBody}
-                  </p>
-                  <p className="mt-2 font-mono text-[10.5px] text-[var(--ash)]/80">
-                    Kept in history · queryable via asOf
-                  </p>
-                </div>
+                <p className="mt-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-[26px]">
+                  <span className="text-[12px] font-medium text-[var(--ash)]">Replaced</span>
+                  <span className="text-[13.5px] leading-relaxed text-muted-foreground/85 line-through decoration-[var(--ash)]/55">
+                    {scenario.replaced}
+                  </span>
+                </p>
               </motion.div>
             </AnimatePresence>
           </div>
 
-          <div className="mt-4 border-t border-[var(--border)] pt-3 font-mono text-[11px] text-muted-foreground tnum">
-            {scenario.telemetry}
+          {/* Bottom Provenance & Topic Strip */}
+          <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--border)]/75 bg-[#080a0f]/55 px-4 py-2 sm:h-11 sm:flex-nowrap sm:px-7 sm:py-0">
+            <div className="flex min-w-0 items-center gap-2 text-[12.5px] text-muted-foreground">
+              <FileText className="size-[13px] shrink-0 text-muted-foreground/80" aria-hidden="true" />
+              <span className="truncate">{scenario.source}</span>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Memory topics"
+              className="flex shrink-0 items-center gap-4 sm:gap-5"
+            >
+              {SCENARIOS.map((item, index) => {
+                const selected = index === activeIndex;
+                return (
+                  <button
+                    key={item.id}
+                    ref={(el) => {
+                      tabRefs.current[index] = el;
+                    }}
+                    id={`hero-tab-${item.id}`}
+                    role="tab"
+                    type="button"
+                    aria-selected={selected}
+                    aria-controls={`hero-panel-${item.id}`}
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => selectScenario(index)}
+                    onKeyDown={(e) => onTabKeyDown(e, index)}
+                    className={`relative py-1 text-[12.5px] font-medium transition-colors focus-visible:outline-offset-4 ${
+                      selected
+                        ? "text-foreground"
+                        : "text-muted-foreground/75 hover:text-foreground/90"
+                    }`}
+                  >
+                    {item.topic}
+                    {selected ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] overflow-hidden rounded-full bg-[var(--signal)]/35"
+                      >
+                        {reduceMotion ? (
+                          <span className="block h-full w-full bg-[var(--signal)]" />
+                        ) : (
+                          <span
+                            key={`progress-${scenario.id}`}
+                            onAnimationEnd={() => {
+                              if (reduceMotion) return;
+                              setActiveIndex((prev) => (prev + 1) % SCENARIOS.length);
+                            }}
+                            style={{ animationPlayState: isPaused ? "paused" : "running" }}
+                            className="hero-topic-progress block h-full w-full bg-[var(--signal)]"
+                          />
+                        )}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
-      </div>
-      </div>
-    </EdgeGlowFrame>
+      </EdgeGlowFrame>
+    </div>
   );
 }
