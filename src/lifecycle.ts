@@ -113,8 +113,8 @@ export class Lifecycle {
     };
     if (contact.userId) body.userId = contact.userId;
     if (event.properties) body.eventProperties = event.properties;
-    const contactProperties = contactPropertiesFor(contact);
-    if (Object.keys(contactProperties).length > 0) body.contactProperties = contactProperties;
+    // Loops reads contact properties from the top level of the event body.
+    Object.assign(body, contactPropertiesFor(contact));
     await this.loops("/events/send", "POST", body, event.idempotencyKey);
   }
 

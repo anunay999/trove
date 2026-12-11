@@ -157,7 +157,8 @@ describe("Lifecycle client", () => {
     const loops = calls.find((call) => call.url.endsWith("/events/send"));
     assert.equal(loops?.body.eventName, LIFECYCLE_EVENTS.waitlistJoined);
     assert.equal(loops?.body.userId, "u1");
-    assert.equal((loops?.body.contactProperties as Record<string, unknown>).firstName, "Ada");
+    assert.equal(loops?.body.firstName, "Ada");
+    assert.equal(loops?.body.accessStatus, "waitlisted");
     assert.equal(loops?.headers.authorization, "Bearer key");
     const slack = calls.find((call) => call.url.startsWith("https://hooks.slack.test"));
     assert.match(String(slack?.body.text), /ada@example\.com/);
