@@ -320,3 +320,9 @@ html {
 .doc-prose th, .doc-prose td { border: 1px solid var(--border); padding: 0.3em 0.6em; text-align: left; }
 .doc-prose hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
 .doc-prose strong { font-weight: 600; }
+
+/* A faint dot grid under the graph canvases, so empty space reads as a field. */
+.graph-stage {
+  background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--foreground) 7%, transparent) 1px, transparent 0);
+  background-size: 22px 22px;
+}

@@ -1,5 +1,7 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ToggleButton, ToggleButtonGroup } from "@astryxdesign/core/ToggleButton";
+import { motion } from "motion/react";
+import Rings from "@/components/Rings";
 import { Theme } from "@astryxdesign/core/theme";
 import { gothicTheme } from "@/themes/gothic";
 import type { Graph3DHandle } from "@/components/Graph3D";
@@ -8,6 +10,7 @@ import { forceCollide, forceRadial, forceX, forceY } from "d3-force-3d";
 import { useResizable } from "@astryxdesign/core/Resizable";
 import { Skeleton } from "@/components/ui/skeleton";
 import { GraphChat, RetrievalHud, type Stage } from "@/components/GraphChat";
+import { playTick } from "@/components/bencho/sounds";
 import {
   highlightInk,
   usePrefersReducedMotion,
@@ -151,7 +154,7 @@ export function GraphView({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const graphRef = useRef<any>(null);
   const graph3DRef = useRef<Graph3DHandle>(null);
-  const [mode, setMode] = useState<"2d" | "3d">("2d");
+  const [mode, setMode] = useState<"2d" | "rings" | "3d">("2d");
   const [threeDError, setThreeDError] = useState(false);
   const on3DFailure = useCallback(() => { setMode("2d"); setThreeDError(true); }, []);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -412,6 +415,7 @@ export function GraphView({
       setQuery("");
       searchRef.current?.blur();
       if (mode === "3d") { graph3DRef.current?.focus(node.id); return; }
+      if (mode === "rings") return;
       const live = nodeById.get(node.id);
       if (graphRef.current && live && live.x !== undefined && live.y !== undefined) {
         graphRef.current.centerAt(live.x, live.y, 600);
@@ -472,7 +476,7 @@ export function GraphView({
     .filter((text) => text.trim().length > 3 && !/^-+$/.test(text.trim()));
 
   return (
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-background text-foreground">
+    <div ref={containerRef} className="graph-stage relative h-full w-full overflow-hidden bg-background text-foreground">
       {snapshot && mode === "3d" ? (
         <Graph3DBoundary onFailure={on3DFailure}>
           <Suspense fallback={<p role="status" className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading 3D graph...</p>}>
@@ -484,6 +488,18 @@ export function GraphView({
               onSelect={(id) => { const node = id ? nodeById.get(id) : null; if (node) focusNode(node); else setSelectedId(null); }} />
           </Suspense>
         </Graph3DBoundary>
+      ) : snapshot && mode === "rings" ? (
+        <Rings
+          snapshot={snapshot}
+          centreId={selectedId}
+          width={Math.max(240, size.width - railPx)}
+          height={chatOpen && narrow ? Math.round(size.height * 0.38) : size.height}
+          dark={dark}
+          highlights={highlights}
+          externalHoverId={hoverId}
+          onHover={setHoverId}
+          onSelect={(id) => setSelectedId(id)}
+        />
       ) : snapshot ? (
         <ForceGraph2D
           ref={graphRef}
@@ -681,14 +697,11 @@ export function GraphView({
       ) : null}
 
       <div className={`absolute left-4 z-10 flex flex-wrap items-center gap-3 ${chatOpen && narrow ? "top-4" : "bottom-20"}`}>
-        <section aria-label="Graph view controls" className="rounded-xl border border-border/70 bg-card p-1 shadow-sm">
-          <Theme theme={gothicTheme} mode={dark ? "dark" : "light"}>
-            <ToggleButtonGroup label="Graph dimensions" type="single" size="sm" value={mode}
-              onChange={(value) => { if (value === "2d" || value === "3d") { setMode(value); setThreeDError(false); setHoverId(null); } }}>
-              <ToggleButton value="2d" label="2D" />
-              <ToggleButton value="3d" label="3D" />
-            </ToggleButtonGroup>
-          </Theme>
+        <section aria-label="Graph view controls" className="rounded-full border border-border/70 bg-card/90 p-1 shadow-sm backdrop-blur">
+          <ModeSwitch
+            value={mode}
+            onChange={(value) => { setMode(value); setThreeDError(false); setHoverId(null); }}
+          />
         </section>
         {/* ponytail: the 3D scene has no team ring yet; the legend says what 2D shows. */}
         {scope === "all" && mode === "2d" ? (
@@ -844,6 +857,7 @@ export function GraphView({
               // the context that makes the demonstration mean anything. Centre on
               // them, and clamp how close the camera is allowed to get.
               if (mode === "3d") { graph3DRef.current?.fit(nodeIds); return; }
+              if (mode === "rings") return;
               const graph = graphRef.current;
               if (!graph || nodeIds.length === 0) return;
               const packed = new Set(nodeIds);
@@ -1032,6 +1046,43 @@ export function GraphView({
           </div>
         </aside>
       ) : null}
+    </div>
+  );
+}
+
+const MODES = [
+  { value: "2d", label: "Graph", hint: "Everything, laid out by its links" },
+  { value: "rings", label: "Rings", hint: "One note and what it touches, in hops" },
+  { value: "3d", label: "3D", hint: "The whole graph in space" },
+] as const;
+
+/** Bencho-style segmented control: one pill that slides to the chosen view. */
+function ModeSwitch({ value, onChange }: { value: "2d" | "rings" | "3d"; onChange: (value: "2d" | "rings" | "3d") => void }) {
+  return (
+    <div role="radiogroup" aria-label="Graph view" className="relative flex items-center">
+      {MODES.map((mode) => {
+        const on = mode.value === value;
+        return (
+          <button
+            key={mode.value}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            title={mode.hint}
+            onClick={() => { if (!on) { playTick(0.4); onChange(mode.value); } }}
+            className={`relative h-7 rounded-full px-3.5 text-[13px] transition-colors ${on ? "text-[var(--cta-fg)]" : "text-muted-foreground hover:text-foreground"}`}
+          >
+            {on ? (
+              <motion.span
+                layoutId="graph-mode-pill"
+                className="absolute inset-0 rounded-full bg-[var(--cta-bg)]"
+                transition={{ type: "spring", stiffness: 520, damping: 38 }}
+              />
+            ) : null}
+            <span className="relative">{mode.label}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
