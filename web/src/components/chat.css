@@ -214,6 +214,68 @@
   border-color: color-mix(in srgb, var(--destructive) 45%, var(--c-line));
 }
 .chat-note[data-tone="error"] strong { color: var(--destructive); }
+.chat-limit {
+  gap: 6px;
+  border-color: color-mix(in srgb, var(--signal, #dda064) 40%, var(--c-line));
+  background: color-mix(in srgb, var(--signal, #dda064) 7%, var(--c-raise));
+}
+.chat-limit-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-limit-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--signal, #dda064);
+  flex: none;
+}
+.chat-limit-meta {
+  margin: 0;
+  color: var(--signal, #dda064);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.chat-limit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.chat-limit-cta {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--cta-bg, #10b981);
+  color: var(--cta-fg, #08090c);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 150ms, transform 120ms;
+}
+.chat-limit-cta:hover { opacity: 0.9; }
+.chat-limit-cta:active { transform: scale(0.98); }
+.chat-limit-secondary {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--c-line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--c-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 150ms, border-color 150ms;
+}
+.chat-limit-secondary:hover {
+  background: var(--secondary);
+  border-color: color-mix(in srgb, var(--signal, #dda064) 40%, var(--c-line));
+}
 .chat-muted {
   margin: 0;
   color: var(--c-dim);

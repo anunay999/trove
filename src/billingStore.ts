@@ -223,6 +223,12 @@ export class BillingStore {
     if (cached) cached.bytes += Math.max(0, addedBytes);
   }
 
+  /** Drop cached note-count and imported-byte totals so cleanup frees quota immediately. */
+  invalidateUsage(ownerId: string): void {
+    this.noteCounts.delete(ownerId);
+    this.importByteTotals.delete(ownerId);
+  }
+
   /** Current UTC month's recall count for an owner space. */
   async monthlyRecalls(ownerId: string, periodYm: string = utcPeriodYm()): Promise<number> {
     const result = await this.pool.query(
@@ -353,8 +359,7 @@ export class BillingStore {
         update.cancelAtPeriodEnd,
       ],
     );
-    this.noteCounts.delete(userId);
-    this.importByteTotals.delete(userId);
+    this.invalidateUsage(userId);
     return userId;
   }
 

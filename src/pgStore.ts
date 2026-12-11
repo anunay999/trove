@@ -39,7 +39,15 @@ import {
   reciprocalRankFusion,
   reportSearchArm,
 } from "./retrievalPolicy.js";
-import { isTextUnit, ownerScope, type OwnerScope, type SearchObserver, sha256, EdgeValidityConflictError, UnknownEvidenceReferenceError, type ReconcileFlag, type ReconcileFlagCode, type GraphEvent, type GraphEventFeed, type EmbeddingCounts, type GraphEventStats, type MemoryDay, type GraphJob, type GraphOperationContext, type ShareableResult, type SimilarNote, type SpaceMoveResult, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodResult, type ProjectResult, type ReadResult, type RefreshEmbeddingsResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch, type TopicBriefCacheEntry } from "./graphCore.js";
+import { isTextUnit, ownerScope, type OwnerScope, type SearchObserver, sha256, EdgeValidityConflictError, UnknownEvidenceReferenceError, type CleanupCandidatesResult, type DeleteSourcesResult, type ReconcileFlag, type ReconcileFlagCode, type GraphEvent, type GraphEventFeed, type EmbeddingCounts, type GraphEventStats, type MemoryDay, type GraphJob, type GraphOperationContext, type ShareableResult, type SimilarNote, type SpaceMoveResult, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodResult, type ProjectResult, type ReadResult, type RefreshEmbeddingsResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch, type TopicBriefCacheEntry } from "./graphCore.js";
+import {
+  CLEANUP_MAX_NOTES,
+  CLEANUP_MAX_SOURCES,
+  assembleCleanupNoteCandidates,
+  type RawDuplicateNote,
+  type RawSupersededNote,
+  type RawUnusedNote,
+} from "./cleanup.js";
 import {
   JOB_MAX_ATTEMPTS,
   followUpRequest,
@@ -2787,6 +2795,267 @@ export class PgGraphStore implements GraphStore {
         return;
       }
       throw error;
+    }
+  }
+
+  async cleanupCandidates(context?: GraphOperationContext): Promise<CleanupCandidatesResult> {
+    const scope = ownerScope(context);
+    const p: [boolean, string | null] = [!scope.scoped, scope.ownerId];
+    const [totalsResult, supersededResult, reconcileDupesResult, titleDupesResult, unusedResult, sourcesResult] = await Promise.all([
+      this.pool.query(
+        `select
+           (select count(*)::int from node where deleted_at is null and ($1 or owner_id = $2)) as live_notes,
+           (select coalesce(sum(octet_length(coalesce(content_text, ''))), 0)::bigint from source where ($1 or owner_id = $2)) as imported_bytes`,
+        p,
+      ),
+      this.pool.query(
+        `select distinct on (t.id)
+           t.id as node_id, t.slug, t.title, t.updated_at, t.access_count,
+           f.title as by_title
+         from edge e
+         join node f on f.id = e.from_node_id and f.deleted_at is null
+         join node t on t.id = e.to_node_id and t.deleted_at is null and ($1 or t.owner_id = $2)
+         left join node_revision tr on tr.id = t.current_revision_id
+         where e.predicate = 'supersedes'
+           and e.deleted_at is null and e.expired_at is null
+           and (tr.created_at is null or tr.created_at <= e.created_at)
+           and ($1 or e.owner_id = $2)
+         order by t.id, e.created_at desc
+         limit ${CLEANUP_MAX_NOTES}`,
+        p,
+      ),
+      this.pool.query(
+        `select distinct on (n.id)
+           n.id as node_id, n.slug, n.title, n.updated_at, n.access_count,
+           o.title as other_title
+         from reconcile_flag f
+         join node n on n.id = f.node_id and n.deleted_at is null and ($1 or n.owner_id = $2)
+         join node o on o.id = f.other_node_id and o.deleted_at is null
+         where f.code = 'possible_duplicate'
+           and ($1 or f.owner_id = $2)
+         order by n.id, f.created_at desc
+         limit ${CLEANUP_MAX_NOTES}`,
+        p,
+      ),
+      this.pool.query(
+        `with ranked as (
+           select
+             id as node_id, slug, title, updated_at, access_count,
+             row_number() over (
+               partition by lower(title)
+               order by access_count desc, updated_at desc, id desc
+             ) as rn
+           from node
+           where deleted_at is null and ($1 or owner_id = $2)
+         )
+         select node_id, slug, title, updated_at, access_count
+         from ranked
+         where rn > 1
+         order by updated_at asc
+         limit ${CLEANUP_MAX_NOTES}`,
+        p,
+      ),
+      this.pool.query(
+        `with degrees as (
+           select node_id, count(*)::int as degree
+           from (
+             select from_node_id as node_id from edge where deleted_at is null and expired_at is null and ($1 or owner_id = $2)
+             union all
+             select to_node_id as node_id from edge where deleted_at is null and expired_at is null and ($1 or owner_id = $2)
+           ) e
+           group by node_id
+         )
+         select
+           n.id as node_id, n.slug, n.title, n.updated_at, n.access_count,
+           coalesce(d.degree, 0)::int as degree
+         from node n
+         left join degrees d on d.node_id = n.id
+         where n.deleted_at is null
+           and n.access_count = 0
+           and ($1 or n.owner_id = $2)
+         order by (n.updated_at <= now() - interval '14 days') desc, coalesce(d.degree, 0) asc, n.updated_at asc
+         limit ${CLEANUP_MAX_NOTES + 10}`,
+        p,
+      ),
+      this.pool.query(
+        `with top_sources as (
+           select
+             s.id,
+             s.title,
+             octet_length(coalesce(s.content_text, ''))::bigint as bytes,
+             s.created_at
+           from source s
+           where ($1 or s.owner_id = $2)
+           order by octet_length(coalesce(s.content_text, '')) desc, s.created_at asc
+           limit ${CLEANUP_MAX_SOURCES}
+         ),
+         citations as (
+           select a.source_id, a.node_id
+           from annotation a
+           join top_sources ts on ts.id = a.source_id
+           join node n on n.id = a.node_id and n.deleted_at is null and ($1 or n.owner_id = $2)
+           where ($1 or a.owner_id = $2)
+           union
+           select tu.source_id, a.node_id
+           from text_unit tu
+           join top_sources ts on ts.id = tu.source_id
+           join annotation a on a.text_unit_id = tu.id and ($1 or a.owner_id = $2)
+           join node n on n.id = a.node_id and n.deleted_at is null and ($1 or n.owner_id = $2)
+         )
+         select
+           ts.id as source_id,
+           ts.title,
+           ts.bytes,
+           ts.created_at,
+           count(c.node_id)::int as cited_by_count
+         from top_sources ts
+         left join citations c on c.source_id = ts.id
+         group by ts.id, ts.title, ts.bytes, ts.created_at
+         order by ts.bytes desc, ts.created_at asc`,
+        p,
+      ),
+    ]);
+
+    const superseded: RawSupersededNote[] = supersededResult.rows.map((row) => ({
+      nodeId: String(row.node_id),
+      slug: String(row.slug),
+      title: String(row.title),
+      updatedAt: toIso(row.updated_at),
+      accessCount: Number(row.access_count ?? 0),
+      byTitle: row.by_title == null ? null : String(row.by_title),
+    }));
+
+    const duplicates: RawDuplicateNote[] = [
+      ...reconcileDupesResult.rows.map((row): RawDuplicateNote => ({
+        nodeId: String(row.node_id),
+        slug: String(row.slug),
+        title: String(row.title),
+        updatedAt: toIso(row.updated_at),
+        accessCount: Number(row.access_count ?? 0),
+        otherTitle: row.other_title == null ? null : String(row.other_title),
+        source: "reconcile",
+      })),
+      ...titleDupesResult.rows.map((row): RawDuplicateNote => ({
+        nodeId: String(row.node_id),
+        slug: String(row.slug),
+        title: String(row.title),
+        updatedAt: toIso(row.updated_at),
+        accessCount: Number(row.access_count ?? 0),
+        otherTitle: null,
+        source: "title",
+      })),
+    ];
+
+    const unused: RawUnusedNote[] = unusedResult.rows.map((row) => ({
+      nodeId: String(row.node_id),
+      slug: String(row.slug),
+      title: String(row.title),
+      updatedAt: toIso(row.updated_at),
+      accessCount: Number(row.access_count ?? 0),
+      degree: Number(row.degree ?? 0),
+    }));
+
+    const notes = assembleCleanupNoteCandidates({
+      superseded,
+      duplicates,
+      unused,
+      limit: CLEANUP_MAX_NOTES,
+    });
+
+    const sources = sourcesResult.rows.map((row) => ({
+      sourceId: String(row.source_id),
+      title: String(row.title),
+      bytes: Number(row.bytes ?? 0),
+      createdAt: toIso(row.created_at),
+      citedByCount: Number(row.cited_by_count ?? 0),
+    }));
+
+    return {
+      notes,
+      sources,
+      totals: {
+        liveNotes: Number(totalsResult.rows[0]?.live_notes ?? 0),
+        importedBytes: Number(totalsResult.rows[0]?.imported_bytes ?? 0),
+      },
+    };
+  }
+
+  async deleteSources(sourceIds: string[], context?: GraphOperationContext): Promise<DeleteSourcesResult> {
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const validIds = [...new Set(sourceIds)].filter((id) => uuidPattern.test(id));
+    if (validIds.length === 0) return { deleted: 0, freedBytes: 0 };
+
+    const scope = ownerScope(context);
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const actorUuid = await this.actorUuidForContext(client, context);
+
+      // Lock and verify only sources owned by this caller can ever be touched.
+      const owned = await client.query(
+        `select id, title
+         from source
+         where id = any($1::uuid[]) and ($2 or owner_id = $3)
+         for update`,
+        [validIds, !scope.scoped, scope.ownerId],
+      );
+      const targetIds = owned.rows.map((row) => String(row.id));
+      if (targetIds.length === 0) {
+        await client.query("rollback");
+        return { deleted: 0, freedBytes: 0 };
+      }
+
+      // Strict FK deletion order (schema has no ON DELETE CASCADE on source/text_unit):
+      // 1. annotations referencing these sources or their text units
+      await client.query(
+        `delete from annotation
+         where source_id = any($1::uuid[])
+            or text_unit_id in (select id from text_unit where source_id = any($1::uuid[]))`,
+        [targetIds],
+      );
+      // 2. detach nullable source_id references on revisions and edges
+      await client.query("update node_revision set source_id = null where source_id = any($1::uuid[])", [targetIds]);
+      await client.query("update edge set source_id = null where source_id = any($1::uuid[])", [targetIds]);
+      // 3. delete text_chunk rows (trigger text_chunk_forget_embedding removes chunk vectors)
+      await client.query("delete from text_chunk where source_id = any($1::uuid[])", [targetIds]);
+      // 4. clear self-referencing parent_text_unit_id and delete text_unit rows (trigger removes unit vectors)
+      await client.query("update text_unit set parent_text_unit_id = null where source_id = any($1::uuid[])", [targetIds]);
+      await client.query("delete from text_unit where source_id = any($1::uuid[])", [targetIds]);
+      // 5. remove any polymorphic source-level embeddings
+      await client.query("delete from embedding where owner_table = 'source' and owner_id = any($1::uuid[])", [targetIds]);
+      // 6. delete the source rows themselves and sum freed bytes
+      const deleted = await client.query(
+        `delete from source
+         where id = any($1::uuid[]) and ($2 or owner_id = $3)
+         returning id, octet_length(coalesce(content_text, ''))::bigint as bytes`,
+        [targetIds, !scope.scoped, scope.ownerId],
+      );
+
+      let freedBytes = 0;
+      const titleById = new Map(owned.rows.map((row) => [String(row.id), String(row.title)]));
+      for (const row of deleted.rows) {
+        const id = String(row.id);
+        const bytes = Number(row.bytes ?? 0);
+        freedBytes += bytes;
+        await this.recordEvent(
+          client,
+          "delete_source",
+          "source",
+          id,
+          { title: titleById.get(id) ?? null, freedBytes: bytes },
+          null,
+          context,
+          actorUuid,
+        );
+      }
+      await this.enqueueRequests(client, maintenanceRequests({ lint: true }, ownerScope(context)), context, actorUuid);
+      await client.query("commit");
+      return { deleted: deleted.rows.length, freedBytes };
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
     }
   }
 

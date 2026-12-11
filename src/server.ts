@@ -45,6 +45,14 @@ import {
   updateInputSchema,
 } from "./contracts.js";
 import { forget, ingest, remember } from "./agentOps.js";
+import {
+  deleteCleanupSources,
+  deleteSourcesInputSchema,
+  discoverCleanupCandidates,
+  personalCleanupContext,
+  retireCleanupNotes,
+  retireNotesInputSchema,
+} from "./cleanup.js";
 import { TeamSpaceError } from "./spaces.js";
 import {
   AuthError,
@@ -1047,6 +1055,9 @@ app.post("/v1/forget", async (context) => {
   const op = operationContextFromAuth(auth);
   const result = await forget(store, input, op);
   if (!result.dryRun) {
+    if (result.tombstoned > 0 && billingStore && auth.identity && !auth.impersonating) {
+      billingStore.invalidateUsage(auth.ownerId ?? auth.identity.userId);
+    }
     const affectedIds = [
       ...result.nodes.map((node) => node.nodeId),
       ...result.edges.flatMap((edge) =>
@@ -1627,6 +1638,57 @@ app.post("/v1/billing/webhook", async (context) => {
     await billingStore.releaseWebhook(webhookId);
     throw error;
   }
+});
+
+// ---- personal-space quota cleanup (src/cleanup.ts) --------------------------
+
+// Discover safe cleanup candidates (superseded, duplicate, unused notes + largest
+// imported sources) strictly in the caller's personal space. Never blocked by PlanLimitError.
+app.get("/v1/cleanup/candidates", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+  if (auth instanceof Response) return auth;
+  const personal = personalCleanupContext(operationContextFromAuth(auth));
+  return context.json(await discoverCleanupCandidates(store, personal));
+});
+
+// Soft-retire selected notes in the caller's personal space via forget() and
+// immediately invalidate cached quota counters so writes resume right away.
+app.post("/v1/cleanup/retire-notes", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
+  if (auth instanceof Response) return auth;
+  enforceRateLimit(auth, "write");
+  const input = await parseJsonOrThrow(context.req.json(), retireNotesInputSchema);
+  const op = operationContextFromAuth(auth);
+  const personal = personalCleanupContext(op);
+  const { retired, skipped, retiredIds } = await retireCleanupNotes(store, input.nodeIds, personal);
+  if (retired > 0) {
+    if (billingStore && auth.identity && !auth.impersonating) {
+      billingStore.invalidateUsage(auth.ownerId ?? auth.identity.userId);
+    }
+    publishLiveEvent(liveOwnerForOperation(op), {
+      type: "forget",
+      actorId: auth.actorId,
+      nodeIds: retiredIds,
+      count: retired,
+      title: input.reason ?? null,
+    });
+  }
+  return context.json({ retired, skipped });
+});
+
+// Permanently delete selected imported sources in the caller's personal space
+// and immediately invalidate cached quota counters.
+app.post("/v1/cleanup/delete-sources", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:ingest"]);
+  if (auth instanceof Response) return auth;
+  enforceRateLimit(auth, "write");
+  const input = await parseJsonOrThrow(context.req.json(), deleteSourcesInputSchema);
+  const personal = personalCleanupContext(operationContextFromAuth(auth));
+  const result = await deleteCleanupSources(store, input.sourceIds, personal);
+  if (result.deleted > 0 && billingStore && auth.identity && !auth.impersonating) {
+    billingStore.invalidateUsage(auth.ownerId ?? auth.identity.userId);
+  }
+  return context.json(result);
 });
 
 function requireAdmin(auth: AuthContext): Response | NonNullable<AuthContext["identity"]> {

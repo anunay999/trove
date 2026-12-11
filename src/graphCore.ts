@@ -481,6 +481,40 @@ export type TopicBriefCacheEntry = {
   compiledAt: string;
 };
 
+export type CleanupNoteCategory = "superseded" | "duplicate" | "unused";
+
+export type CleanupNoteCandidate = {
+  nodeId: string;
+  slug: string;
+  title: string;
+  category: CleanupNoteCategory;
+  reason: string;
+  updatedAt: string;
+  accessCount: number;
+};
+
+export type CleanupSourceCandidate = {
+  sourceId: string;
+  title: string;
+  bytes: number;
+  createdAt: string;
+  citedByCount: number;
+};
+
+export type CleanupCandidatesResult = {
+  notes: CleanupNoteCandidate[];
+  sources: CleanupSourceCandidate[];
+  totals: {
+    liveNotes: number;
+    importedBytes: number;
+  };
+};
+
+export type DeleteSourcesResult = {
+  deleted: number;
+  freedBytes: number;
+};
+
 export type GraphStore = {
   /** Optional persistent cache for compiled Living Topic Briefs (Postgres 042_living_memory.sql). */
   readTopicBriefCache?(input: { ownerId: string; nodeId: string }): MaybePromise<TopicBriefCacheEntry | null>;
@@ -610,6 +644,10 @@ export type GraphStore = {
   enqueueJob(input: EnqueueJobInput, context?: GraphOperationContext): MaybePromise<GraphJob>;
   jobs(input?: ListJobsInput, context?: GraphOperationContext): MaybePromise<GraphJob[]>;
   runJob(input?: RunJobInput, context?: GraphOperationContext): MaybePromise<GraphJob | null>;
+  /** Safe personal-space cleanup discovery: superseded, duplicate, unused notes and largest sources. */
+  cleanupCandidates(context?: GraphOperationContext): MaybePromise<CleanupCandidatesResult>;
+  /** Hard-delete imported sources (and their chunks, units, and annotations) in the caller's personal space. */
+  deleteSources(sourceIds: string[], context?: GraphOperationContext): MaybePromise<DeleteSourcesResult>;
   health(): MaybePromise<{ ok: true }>;
 };
 
