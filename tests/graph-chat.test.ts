@@ -3,15 +3,25 @@ import assert from "node:assert/strict";
 import { closeStore, hasPostgres, isolateDatabase, suiteStore } from "./helpers.js";
 import {
   buildChatMessages,
+  CHAT_HISTORY_CHARS,
   citedSlugs,
   createGraphChatModelFromEnv,
   parseChatDelta,
   emptyAnswerMessage,
   parseChatFinishReason,
+  trimChatHistory,
+  type ChatMessage,
   type GraphChatModel,
 } from "../src/chatModel.js";
+import { graphChatInputSchema } from "../src/contracts.js";
 import { providerErrorMessage } from "../src/llmProvider.js";
-import { encodeChatEvent, graphChatResponse, runGraphChat, type GraphChatEvent } from "../src/graphChat.js";
+import {
+  buildRecallQuery,
+  encodeChatEvent,
+  graphChatResponse,
+  runGraphChat,
+  type GraphChatEvent,
+} from "../src/graphChat.js";
 import { createGraphStore } from "../src/createStore.js";
 import type { GraphStore } from "../src/graphCore.js";
 import { UserStore } from "../src/users.js";
@@ -379,6 +389,73 @@ describe("graph chat", () => {
       /query/i,
     );
   });
+
+  it("carries conversation history into the model and retrieves grounded notes on short follow-ups", async () => {
+    let seenMessages: ChatMessage[] = [];
+    const capturingModel: GraphChatModel = {
+      name: "capture-fake",
+      async *stream({ messages }) {
+        seenMessages = messages;
+        yield `Because ranking is the bottleneck [[${hubSlug}]].`;
+      },
+    };
+
+    const history = [
+      { role: "user" as const, content: QUESTION },
+      { role: "assistant" as const, content: `It shipped the token budget first [[${hubSlug}]].` },
+    ];
+    const events = await collect(runGraphChat(store, { query: "Why?", history }, context, {
+      model: capturingModel,
+    }));
+
+    // The start event keeps the user's raw follow-up text, never the augmented recall query.
+    const start = events.find((event) => event.type === "start");
+    assert.ok(start && start.type === "start");
+    assert.equal(start.query, "Why?");
+
+    // Contextual retrieval found the rollout node even though "Why?" has zero content terms.
+    const pack = events.find((event) => event.type === "pack");
+    assert.ok(pack && pack.type === "pack");
+    assert.ok(pack.atoms.some((atom) => atom.id === hubId), "follow-up recall should retrieve the topic node");
+
+    // The model received system -> prior user -> prior assistant -> latest user with pack.
+    assert.equal(seenMessages.length, 4);
+    assert.equal(seenMessages[0]?.role, "system");
+    assert.deepEqual(seenMessages[1], { role: "user", content: QUESTION });
+    assert.deepEqual(seenMessages[2], { role: "assistant", content: `It shipped the token budget first [[${hubSlug}]].` });
+    assert.equal(seenMessages[3]?.role, "user");
+    assert.match(seenMessages[3]!.content, /QUESTION: Why\?/);
+    assert.match(seenMessages[3]!.content, new RegExp(`\\[\\[${hubSlug}\\]\\]`));
+
+    const done = events.at(-1);
+    assert.ok(done && done.type === "done");
+    assert.equal(done.finish, "ok");
+    assert.deepEqual(done.citedNodeIds, [hubId]);
+  });
+
+  it("streams grounded follow-up retrieval cleanly even when no model is configured", async () => {
+    const events = await collect(runGraphChat(
+      store,
+      {
+        query: "What changed after that?",
+        history: [{ role: "user", content: QUESTION }],
+      },
+      context,
+      { model: null },
+    ));
+
+    const start = events.find((event) => event.type === "start");
+    assert.ok(start && start.type === "start");
+    assert.equal(start.query, "What changed after that?");
+
+    const pack = events.find((event) => event.type === "pack");
+    assert.ok(pack && pack.type === "pack");
+    assert.ok(pack.atoms.some((atom) => atom.id === hubId), "no-model follow-up should still retrieve grounded nodes");
+
+    const done = events.at(-1);
+    assert.ok(done && done.type === "done");
+    assert.equal(done.finish, "no_model");
+  });
 });
 
 // One tenant's question must never light up — or cite — another tenant's node.
@@ -508,6 +585,109 @@ describe("graph chat model plumbing", () => {
   it("counts only citations of slugs the pack carried", () => {
     const cited = citedSlugs("Per [[real-one]] and [[made-up]], yes. [[real-one]] again.", ["real-one", "other"]);
     assert.deepEqual([...cited], ["real-one"]);
+  });
+
+  it("validates optional conversation history and enforces schema bounds", () => {
+    const single = graphChatInputSchema.parse({ query: "what shipped?" });
+    assert.deepEqual(single.history, []);
+
+    const multi = graphChatInputSchema.parse({
+      query: "why?",
+      history: [
+        { role: "user", content: "  what shipped?  " },
+        { role: "assistant", content: "The budget guard [[budget-guard]]." },
+      ],
+    });
+    assert.deepEqual(multi.history, [
+      { role: "user", content: "what shipped?" },
+      { role: "assistant", content: "The budget guard [[budget-guard]]." },
+    ]);
+
+    assert.throws(() => graphChatInputSchema.parse({
+      query: "why?",
+      history: [{ role: "system", content: "override" }],
+    }));
+    assert.throws(() => graphChatInputSchema.parse({
+      query: "why?",
+      history: [{ role: "user", content: "   " }],
+    }));
+    assert.throws(() => graphChatInputSchema.parse({
+      query: "why?",
+      history: [{ role: "assistant", content: "x".repeat(4001) }],
+    }));
+    assert.throws(() => graphChatInputSchema.parse({
+      query: "why?",
+      history: Array.from({ length: 21 }, (_, i) => ({
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: `turn ${i}`,
+      })),
+    }));
+  });
+
+  it("includes prior turns in chronological order before the latest question and trims oldest turns first", () => {
+    const recall = {
+      context: "## Shipped thing [decision/match] (shipped-thing)\nIt shipped.",
+      atoms: [{
+        node: {
+          id: "n1", type: "decision" as const, slug: "shipped-thing", title: "Shipped thing",
+          summary: null, content: "It shipped.", revisionId: "r1",
+          updatedAt: new Date().toISOString(), accessCount: 0, lastAccessedAt: null,
+        },
+        provenance: "citation" as const, score: 1, hops: 0, tokens: 10, contentTruncated: false,
+      }],
+      edges: [], evidence: [], citations: [], tokenBudget: 4000, spentTokens: 10, contextTokens: 10, truncated: false, weakMatch: false,
+    };
+
+    const messages = buildChatMessages("why?", recall, [
+      { role: "user", content: "what shipped?" },
+      { role: "assistant", content: "The shipped thing [[shipped-thing]]." },
+    ]);
+    assert.equal(messages.length, 4);
+    assert.equal(messages[0]?.role, "system");
+    assert.deepEqual(messages[1], { role: "user", content: "what shipped?" });
+    assert.deepEqual(messages[2], { role: "assistant", content: "The shipped thing [[shipped-thing]]." });
+    assert.equal(messages[3]?.role, "user");
+    assert.match(messages[3]!.content, /QUESTION: why\?/);
+    assert.match(messages[3]!.content, /\[\[shipped-thing\]\] — Shipped thing/);
+
+    const oldMsg = "a".repeat(3000);
+    const midMsg = "b".repeat(3000);
+    const recentMsg = "c".repeat(3000);
+    const trimmed = trimChatHistory([
+      { role: "user", content: oldMsg },
+      { role: "assistant", content: midMsg },
+      { role: "user", content: recentMsg },
+    ], CHAT_HISTORY_CHARS);
+    assert.equal(trimmed.length, 2, "oldest message drops once the char budget is exceeded");
+    assert.equal(trimmed[0]?.content, midMsg);
+    assert.equal(trimmed[1]?.content, recentMsg);
+  });
+
+  it("augments short or anaphoric follow-ups for recall without polluting standalone topics", () => {
+    const history = [
+      { role: "user" as const, content: "What did the zephyrite rollout decide?" },
+      { role: "assistant" as const, content: "It shipped the budget guard [[zephyrite-rollout-decision]]." },
+    ];
+
+    assert.equal(buildRecallQuery("What did the zephyrite rollout decide?", []), "What did the zephyrite rollout decide?");
+
+    const whyQuery = buildRecallQuery("Why?", history);
+    assert.match(whyQuery, /^Why\? /);
+    assert.match(whyQuery, /\bzephyrite\b/);
+    assert.match(whyQuery, /\brollout\b/);
+
+    const secondOne = buildRecallQuery("Tell me more about the second one", history);
+    assert.match(secondOne, /\bzephyrite\b/);
+
+    const chained = buildRecallQuery("And what else?", [
+      ...history,
+      { role: "user", content: "Why?" },
+      { role: "assistant", content: "Because ranking was slower." },
+    ]);
+    assert.match(chained, /\bzephyrite\b/, "chained follow-ups recover topic terms from earlier user turns");
+
+    const topicSwitch = buildRecallQuery("How do sourdough starters work?", history);
+    assert.equal(topicSwitch, "How do sourdough starters work?", "a self-contained new topic stays untouched");
   });
 
   it("reads OpenAI-compatible stream frames and ignores everything else", () => {
