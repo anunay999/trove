@@ -2305,20 +2305,27 @@ export class PgGraphStore implements GraphStore {
         result = await runTeamQuery(null);
       }
 
-      const entries: LeaderboardEntry[] = result.rows.map((row) => ({
-        id: String(row.actor_id),
-        name: formatMemberName({
-          displayName: (row.user_display_name as string | null) ?? (row.actor_display_name as string | null),
-          email: row.user_email as string | null,
-          handle: row.actor_handle as string | null,
-        }),
-        kind: "member",
-        memoriesSaved: Number(row.memories_saved ?? 0),
-        recalls: Number(row.recalls ?? 0),
-        sourcesAdded: Number(row.sources_added ?? 0),
-        activeDays: Number(row.active_days ?? 0),
-        lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : null,
-      }));
+      const entries: LeaderboardEntry[] = result.rows.map((row) => {
+        const actorHandle = row.actor_handle as string | null;
+        const actorDisplay =
+          row.actor_display_name && String(row.actor_display_name) !== actorHandle
+            ? String(row.actor_display_name)
+            : null;
+        return {
+          id: String(row.actor_id),
+          name: formatMemberName({
+            displayName: (row.user_display_name as string | null) ?? actorDisplay,
+            email: row.user_email as string | null,
+            handle: actorHandle,
+          }),
+          kind: "member",
+          memoriesSaved: Number(row.memories_saved ?? 0),
+          recalls: Number(row.recalls ?? 0),
+          sourcesAdded: Number(row.sources_added ?? 0),
+          activeDays: Number(row.active_days ?? 0),
+          lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : null,
+        };
+      });
       return sortLeaderboard(entries, limit);
     }
 
