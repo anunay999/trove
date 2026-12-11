@@ -333,8 +333,9 @@ export function createOAuthResolver(
           user.email !== null &&
           adminEmailSet.has(user.email.trim().toLowerCase()) &&
           (user.role !== "admin" || user.status === "waitlisted");
+        const needsOpenPromote = openSignups && user !== null && user.status === "waitlisted";
 
-        if (!user || needsAdminPromote) {
+        if (!user || needsAdminPromote || needsOpenPromote) {
           let email: string | null = user?.email ?? null;
           let displayName: string | null = user?.displayName ?? null;
           if (!user) {
@@ -346,7 +347,7 @@ export function createOAuthResolver(
               // Profile fetch failing shouldn't kill auth; proceed with what the token proves.
             }
           }
-          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails });
+          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails, openSignups });
         }
 
         const identity: AuthIdentity = {

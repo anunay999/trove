@@ -440,7 +440,17 @@ export const setUserStatus = (clerkUserId: string, status: AppUser["status"]): P
 
 // ---- plans and billing (src/billing.ts) ---------------------------------------
 
-export type PlanSummary = { id: "free" | "pro"; name: string; noteLimit: number | null; priceUsdMonthly: number };
+export type PlanSummary = {
+  id: "free" | "pro";
+  name: string;
+  noteLimit: number | null;
+  importBytesLimit: number | null;
+  monthlyRecallLimit: number | null;
+  priceUsdMonthly: number;
+  priceUsdYearly: number;
+};
+
+export type BillingInterval = "monthly" | "yearly";
 
 export type BillingState =
   | { enabled: false; plans: PlanSummary[] }
@@ -449,7 +459,20 @@ export type BillingState =
       plan: "free" | "pro";
       status: string;
       founding: boolean;
-      usage: { notes: number; limit: number | null };
+      foundingFreeActive: boolean;
+      foundingEndsAt: string | null;
+      foundingPriceUsdMonthly: number;
+      hasAnnualCheckout: boolean;
+      usage: {
+        notes: number;
+        limit: number | null;
+        importedBytes: number;
+        importBytesLimit: number | null;
+        recalls: number;
+        recallLimit: number | null;
+        periodYm: string;
+        recallsResetAt: string;
+      };
       currentPeriodEnd: string | null;
       cancelAtPeriodEnd: boolean;
       canManage: boolean;
@@ -457,5 +480,6 @@ export type BillingState =
     };
 
 export const fetchBilling = (): Promise<BillingState> => getJson<BillingState>("/v1/billing");
-export const startCheckout = (): Promise<{ url: string }> => sendJson<{ url: string }>("/v1/billing/checkout");
+export const startCheckout = (interval?: BillingInterval): Promise<{ url: string }> =>
+  sendJson<{ url: string }>("/v1/billing/checkout", interval ? { body: { interval } } : undefined);
 export const openBillingPortal = (): Promise<{ url: string }> => sendJson<{ url: string }>("/v1/billing/portal");

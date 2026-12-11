@@ -12,40 +12,72 @@
  * without registering for tax in every country a customer lives in.
  *
  * This module is deliberately free of I/O beyond `fetch`, so the parts that
- * must be right (the webhook signature, and the mapping from a provider event
- * to the plan a user holds) are tested without a database. The table these
- * results land in is src/billingStore.ts.
+ * must be right (the webhook signature, plan limits, founding expiry, and the
+ * mapping from a provider event to the plan a user holds) are tested without a
+ * database. The tables live in src/billingStore.ts (039_billing.sql).
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export type PlanId = "free" | "pro";
+export type BillingInterval = "monthly" | "yearly";
+export type LimitMetric = "notes" | "import_bytes" | "recalls";
 
-export type Plan = {
-  id: PlanId;
-  name: string;
+export const MB = 1024 * 1024;
+
+/** Founding members keep Pro free until this instant, then pay $10/month. */
+export const FOUNDING_ENDS_AT = "2027-03-31T23:59:59Z";
+export const FOUNDING_PRICE_USD_MONTHLY = 10;
+
+export type PlanLimits = {
   /** Live notes a user may keep in their own space. null = unlimited. */
   noteLimit: number | null;
+  /** Total bytes of imported document text (source.content_text). null = unlimited. */
+  importBytesLimit: number | null;
+  /** Monthly recall calls in UTC calendar month. null = unlimited. */
+  monthlyRecallLimit: number | null;
+};
+
+export type Plan = PlanLimits & {
+  id: PlanId;
+  name: string;
   /** List price in US dollars a month; the checkout shows local currency and tax. */
   priceUsdMonthly: number;
+  /** List price in US dollars a year (0 on Free). */
+  priceUsdYearly: number;
+};
+
+export type LimitOverrides = {
+  noteLimit?: number | null | undefined;
+  importBytesLimit?: number | null | undefined;
+  monthlyRecallLimit?: number | null | undefined;
 };
 
 /**
- * The plans. Limits are constants, not configuration (see
- * tests/env-surface.test.ts): changing one is a reviewable diff.
- *
- * The free limit sits above what a typical user holds today (the median
- * account kept about 200 notes in December 2026) and below what a heavy daily
- * user reaches in a few weeks, so it is room to find out whether Trove helps,
- * not a permanent home for a working graph.
+ * Default plans. Also seeded into `billing_plan` (migration 039_billing.sql) so
+ * an admin can adjust limits live without redeploying; these defaults apply in
+ * tests and before a DB row is read.
  */
 export const PLANS: Record<PlanId, Plan> = {
-  free: { id: "free", name: "Free", noteLimit: 1_000, priceUsdMonthly: 0 },
-  pro: { id: "pro", name: "Pro", noteLimit: 50_000, priceUsdMonthly: 12 },
+  free: {
+    id: "free",
+    name: "Free",
+    noteLimit: 250,
+    importBytesLimit: 5 * MB,
+    monthlyRecallLimit: 1_000,
+    priceUsdMonthly: 0,
+    priceUsdYearly: 0,
+  },
+  pro: {
+    id: "pro",
+    name: "Pro",
+    noteLimit: 5_000,
+    importBytesLimit: 250 * MB,
+    monthlyRecallLimit: 25_000,
+    priceUsdMonthly: 15,
+    priceUsdYearly: 144,
+  },
 };
-
-/** Provider statuses that keep a paid plan in force. */
-const PAID_STATUSES = new Set(["active", "founding"]);
 
 /**
  * Statuses where a payment failed or the plan was cancelled but the paid
@@ -63,16 +95,57 @@ export type BillingAccount = {
   productId: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  foundingEndsAt: string | null;
+  limitOverrides: LimitOverrides;
 };
+
+/** Whether an account is a founding member (free until foundingEndsAt, then $10/mo). */
+export function isFoundingMember(account: BillingAccount | null): boolean {
+  if (!account) return false;
+  return account.status === "founding" || account.foundingEndsAt !== null;
+}
+
+/** Whether the account's complimentary founding Pro window is still active right now. */
+export function isFoundingFreeActive(account: BillingAccount | null, now: Date = new Date()): boolean {
+  if (!account || account.status !== "founding") return false;
+  if (!account.foundingEndsAt) return true;
+  return new Date(account.foundingEndsAt).getTime() > now.getTime();
+}
 
 /** The plan an account is entitled to right now. */
 export function effectivePlan(account: BillingAccount | null, now: Date = new Date()): PlanId {
   if (!account || account.plan === "free") return "free";
-  if (PAID_STATUSES.has(account.status)) return account.plan;
+  if (account.status === "active") return account.plan;
+  if (account.status === "founding") {
+    return isFoundingFreeActive(account, now) ? account.plan : "free";
+  }
   if (GRACE_STATUSES.has(account.status) && account.currentPeriodEnd) {
     return new Date(account.currentPeriodEnd).getTime() > now.getTime() ? account.plan : "free";
   }
   return "free";
+}
+
+/** Merge base plan limits with optional per-account sparse overrides. */
+export function resolvePlanLimits(plan: Plan, overrides?: LimitOverrides | null): Plan {
+  if (!overrides) return plan;
+  return {
+    ...plan,
+    noteLimit: overrides.noteLimit !== undefined ? overrides.noteLimit : plan.noteLimit,
+    importBytesLimit: overrides.importBytesLimit !== undefined ? overrides.importBytesLimit : plan.importBytesLimit,
+    monthlyRecallLimit: overrides.monthlyRecallLimit !== undefined ? overrides.monthlyRecallLimit : plan.monthlyRecallLimit,
+  };
+}
+
+/** Current UTC calendar month key, e.g. "2026-12". */
+export function utcPeriodYm(now: Date = new Date()): string {
+  const year = now.getUTCFullYear();
+  const month = String(now.getUTCMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+/** ISO timestamp when the current UTC calendar month resets. */
+export function nextUtcMonthIso(now: Date = new Date()): string {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0)).toISOString();
 }
 
 // ---- configuration -----------------------------------------------------------
@@ -82,6 +155,8 @@ export type BillingConfig = {
   webhookKey: string;
   baseUrl: string;
   proProductId: string;
+  proAnnualProductId: string | null;
+  proFoundingProductId: string | null;
 };
 
 /**
@@ -90,7 +165,12 @@ export type BillingConfig = {
  * would take money and never grant the plan.
  */
 type BillingEnv = Partial<Record<
-  "DODO_PAYMENTS_API_KEY" | "DODO_PAYMENTS_WEBHOOK_KEY" | "DODO_PAYMENTS_ENVIRONMENT" | "TROVE_PRO_PRODUCT_ID",
+  | "DODO_PAYMENTS_API_KEY"
+  | "DODO_PAYMENTS_WEBHOOK_KEY"
+  | "DODO_PAYMENTS_ENVIRONMENT"
+  | "TROVE_PRO_PRODUCT_ID"
+  | "TROVE_PRO_ANNUAL_PRODUCT_ID"
+  | "TROVE_PRO_FOUNDING_PRODUCT_ID",
   string | undefined
 >>;
 
@@ -102,6 +182,8 @@ function billingEnvFromProcess(): BillingEnv {
     DODO_PAYMENTS_WEBHOOK_KEY: process.env.DODO_PAYMENTS_WEBHOOK_KEY,
     DODO_PAYMENTS_ENVIRONMENT: process.env.DODO_PAYMENTS_ENVIRONMENT,
     TROVE_PRO_PRODUCT_ID: process.env.TROVE_PRO_PRODUCT_ID,
+    TROVE_PRO_ANNUAL_PRODUCT_ID: process.env.TROVE_PRO_ANNUAL_PRODUCT_ID,
+    TROVE_PRO_FOUNDING_PRODUCT_ID: process.env.TROVE_PRO_FOUNDING_PRODUCT_ID,
   };
 }
 
@@ -110,13 +192,38 @@ export function billingConfigFromEnv(env: BillingEnv = billingEnvFromProcess()):
   const webhookKey = env.DODO_PAYMENTS_WEBHOOK_KEY?.trim();
   const proProductId = env.TROVE_PRO_PRODUCT_ID?.trim();
   if (!apiKey || !webhookKey || !proProductId) return null;
-  const live = env.DODO_PAYMENTS_ENVIRONMENT?.trim().toLowerCase() === "live";
+  const envName = env.DODO_PAYMENTS_ENVIRONMENT?.trim().toLowerCase();
+  const live = envName === "live" || envName === "live_mode";
   return {
     apiKey,
     webhookKey,
     proProductId,
+    proAnnualProductId: env.TROVE_PRO_ANNUAL_PRODUCT_ID?.trim() || null,
+    proFoundingProductId: env.TROVE_PRO_FOUNDING_PRODUCT_ID?.trim() || null,
     baseUrl: live ? "https://live.dodopayments.com" : "https://test.dodopayments.com",
   };
+}
+
+/** All configured Dodo product IDs that grant the Pro plan. */
+export function proProductIds(config: BillingConfig): Set<string> {
+  const ids = new Set<string>([config.proProductId]);
+  if (config.proAnnualProductId) ids.add(config.proAnnualProductId);
+  if (config.proFoundingProductId) ids.add(config.proFoundingProductId);
+  return ids;
+}
+
+/** Pick the Dodo product ID for a checkout request. */
+export function productIdForCheckout(
+  config: BillingConfig,
+  options: { interval?: BillingInterval | undefined; founding?: boolean | undefined } = {},
+): string {
+  if (options.interval === "yearly" && config.proAnnualProductId) {
+    return config.proAnnualProductId;
+  }
+  if (options.founding && config.proFoundingProductId) {
+    return config.proFoundingProductId;
+  }
+  return config.proProductId;
 }
 
 // ---- webhooks (Standard Webhooks, https://www.standardwebhooks.com) ----------
@@ -194,7 +301,10 @@ function str(value: unknown): string | null {
  * when a provider event lacks it (a subscription changed from the provider's
  * dashboard), the store falls back to the customer id it already knows.
  */
-export function subscriptionUpdateFromEvent(payload: unknown, proProductId: string): SubscriptionUpdate | null {
+export function subscriptionUpdateFromEvent(
+  payload: unknown,
+  proProductOrSet: string | Set<string>,
+): SubscriptionUpdate | null {
   if (!payload || typeof payload !== "object") return null;
   const { type, data } = payload as { type?: unknown; data?: unknown };
   if (typeof type !== "string" || !SUBSCRIPTION_EVENT.test(type) || !data || typeof data !== "object") return null;
@@ -205,10 +315,13 @@ export function subscriptionUpdateFromEvent(payload: unknown, proProductId: stri
   const metadata = (subscription.metadata ?? {}) as Record<string, unknown>;
   const productId = str(subscription.product_id);
   const status = str(subscription.status) ?? type.slice("subscription.".length);
+  const isProProduct = typeof proProductOrSet === "string"
+    ? productId === proProductOrSet
+    : productId !== null && proProductOrSet.has(productId);
   return {
     userId: str(metadata.trove_user_id),
-    // An unknown product is not Pro: only the product this deployment sells grants it.
-    plan: productId === proProductId ? "pro" : "free",
+    // An unknown product is not Pro: only a configured Pro product grants it.
+    plan: isProProduct ? "pro" : "free",
     status,
     providerCustomerId: str(customer.customer_id),
     providerSubscriptionId: subscriptionId,
@@ -241,18 +354,30 @@ async function providerRequest(config: BillingConfig, path: string, body: unknow
   return text ? JSON.parse(text) as Record<string, unknown> : {};
 }
 
-/** Start a hosted checkout for Pro and return the page to send the user to. */
+/** Start a hosted checkout for Pro (monthly, annual, or founding) and return the page URL. */
 export async function createCheckout(
   config: BillingConfig,
-  input: { userId: string; email: string | null; name: string | null; customerId: string | null; returnUrl: string },
+  input: {
+    userId: string;
+    email: string | null;
+    name: string | null;
+    customerId: string | null;
+    returnUrl: string;
+    interval?: BillingInterval;
+    founding?: boolean;
+  },
 ): Promise<string> {
   const customer = input.customerId
     ? { customer_id: input.customerId }
     : input.email
       ? { email: input.email, name: input.name ?? input.email }
       : undefined;
+  const productId = productIdForCheckout(config, {
+    interval: input.interval,
+    founding: input.founding,
+  });
   const result = await providerRequest(config, "/checkouts", {
-    product_cart: [{ product_id: config.proProductId, quantity: 1 }],
+    product_cart: [{ product_id: productId, quantity: 1 }],
     ...(customer ? { customer } : {}),
     return_url: input.returnUrl,
     metadata: { trove_user_id: input.userId },
@@ -275,21 +400,84 @@ export async function createPortalLink(config: BillingConfig, customerId: string
   return link;
 }
 
-// ---- the write gate ----------------------------------------------------------
+// ---- quota gates -------------------------------------------------------------
+
+function formatMb(bytes: number): string {
+  const mb = bytes / MB;
+  return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+}
 
 export class PlanLimitError extends Error {
   readonly code = "plan_limit";
-  constructor(readonly plan: Plan, readonly used: number) {
-    super(
-      `This Trove account is on the ${plan.name} plan, which keeps ${plan.noteLimit?.toLocaleString("en-US")} notes, `
-      + `and it holds ${used.toLocaleString("en-US")}. Reading and recall still work. `
-      + "To keep saving, upgrade to Pro at https://mytrove.in/keys, or retire notes you no longer need with forget.",
+  readonly metric: LimitMetric;
+  readonly limit: number;
+  readonly resetsAt?: string;
+
+  constructor(
+    readonly plan: Plan,
+    readonly used: number,
+    options: { metric?: LimitMetric; limit?: number; resetsAt?: string } = {},
+  ) {
+    const metric = options.metric ?? "notes";
+    const limit = options.limit ?? (
+      metric === "notes"
+        ? (plan.noteLimit ?? 0)
+        : metric === "import_bytes"
+          ? (plan.importBytesLimit ?? 0)
+          : (plan.monthlyRecallLimit ?? 0)
     );
+    let message: string;
+    if (metric === "import_bytes") {
+      message =
+        `This Trove account is on the ${plan.name} plan, which includes ${formatMb(limit)} of imported text, `
+        + `and it currently holds ${formatMb(used)}. Reading and recall still work. `
+        + "Upgrade to Pro at https://mytrove.in/keys for 250 MB of imports.";
+    } else if (metric === "recalls") {
+      const resetNote = options.resetsAt ? ` Your counter resets on ${options.resetsAt.slice(0, 10)}.` : "";
+      message =
+        `This Trove account is on the ${plan.name} plan, which includes ${limit.toLocaleString("en-US")} recalls a month, `
+        + `and has used ${used.toLocaleString("en-US")}.${resetNote} Direct reads, grep, and exports still work. `
+        + "Upgrade to Pro at https://mytrove.in/keys for more monthly recalls.";
+    } else {
+      message =
+        `This Trove account is on the ${plan.name} plan, which keeps ${limit.toLocaleString("en-US")} notes, `
+        + `and it holds ${used.toLocaleString("en-US")}. Reading and recall still work. `
+        + "To keep saving, upgrade to Pro at https://mytrove.in/keys, or retire notes you no longer need with forget.";
+    }
+    super(message);
+    this.metric = metric;
+    this.limit = limit;
+    if (options.resetsAt) this.resetsAt = options.resetsAt;
   }
 }
 
 /** Throws PlanLimitError when one more note would pass the plan's limit. */
-export function assertRoomFor(plan: PlanId, liveNotes: number): void {
-  const limit = PLANS[plan].noteLimit;
-  if (limit !== null && liveNotes >= limit) throw new PlanLimitError(PLANS[plan], liveNotes);
+export function assertRoomFor(planOrId: PlanId | Plan, liveNotes: number): void {
+  const plan = typeof planOrId === "string" ? PLANS[planOrId] : planOrId;
+  const limit = plan.noteLimit;
+  if (limit !== null && liveNotes >= limit) {
+    throw new PlanLimitError(plan, liveNotes, { metric: "notes", limit });
+  }
+}
+
+/** Throws PlanLimitError when an incoming import would exceed the plan's imported-text byte limit. */
+export function assertRoomForImport(planOrId: PlanId | Plan, importedBytes: number, incomingBytes: number): void {
+  const plan = typeof planOrId === "string" ? PLANS[planOrId] : planOrId;
+  const limit = plan.importBytesLimit;
+  if (limit !== null && importedBytes + Math.max(0, incomingBytes) > limit) {
+    throw new PlanLimitError(plan, importedBytes, { metric: "import_bytes", limit });
+  }
+}
+
+/** Throws PlanLimitError when the caller has reached the plan's monthly recall limit. */
+export function assertRoomForRecall(planOrId: PlanId | Plan, monthlyRecalls: number, now: Date = new Date()): void {
+  const plan = typeof planOrId === "string" ? PLANS[planOrId] : planOrId;
+  const limit = plan.monthlyRecallLimit;
+  if (limit !== null && monthlyRecalls >= limit) {
+    throw new PlanLimitError(plan, monthlyRecalls, {
+      metric: "recalls",
+      limit,
+      resetsAt: nextUtcMonthIso(now),
+    });
+  }
 }

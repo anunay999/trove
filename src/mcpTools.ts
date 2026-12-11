@@ -49,10 +49,14 @@ export type TroveMcpServerOptions = {
   /** Skills extension catalog (SEP-2640), loaded once by the entry point. */
   skills?: SkillsExtension | null;
   /**
-   * Called before a write that can add a note; throws when the caller's plan
-   * has no room (src/billing.ts). Absent on self-hosted instances.
+   * Called before a write that can add a note or imported document; throws
+   * when the caller's plan has no room (src/billing.ts). Absent when self-hosted.
    */
-  beforeWrite?: (write: { space?: string | undefined; revises: boolean }) => Promise<void>;
+  beforeWrite?: (write: { space?: string | undefined; revises: boolean; importBytes?: number }) => Promise<void>;
+  /** Called after an import succeeds so cached imported-byte totals stay fresh. */
+  afterImport?: (info: { space?: string | undefined; importBytes: number }) => void;
+  /** Called before a metered recall; throws PlanLimitError when exhausted. */
+  beforeRecall?: () => Promise<void>;
 };
 
 export function createTroveMcpServer(
@@ -122,7 +126,10 @@ export function createTroveMcpServer(
       description: toolDescription("recall"),
       inputSchema: recallInputSchema,
     },
-    async (input) => withScopes(authContext, ["graph:read"], async () => jsonToolResult(await store.recall(input, operationContext))),
+    async (input) => withScopes(authContext, ["graph:read"], async () => {
+      await options.beforeRecall?.();
+      return jsonToolResult(await store.recall(input, operationContext));
+    }),
   );
 
   server.registerTool(
@@ -209,8 +216,11 @@ export function createTroveMcpServer(
         authContext,
         ["graph:write:ingest"],
         async () => {
-          await options.beforeWrite?.({ space: input.space, revises: false });
-          return jsonToolResult(await ingest(store, input, operationContext));
+          const importBytes = Buffer.byteLength(input.contentText, "utf8");
+          await options.beforeWrite?.({ space: input.space, revises: false, importBytes });
+          const result = await ingest(store, input, operationContext);
+          options.afterImport?.({ space: input.space, importBytes });
+          return jsonToolResult(result);
         },
       ),
     );

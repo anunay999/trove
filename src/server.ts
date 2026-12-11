@@ -99,16 +99,27 @@ import { troveTools, visibleTiers } from "./toolDefinitions.js";
 import { UserStore, type ApiKeySummary } from "./users.js";
 import {
   BillingProviderError,
+  FOUNDING_ENDS_AT,
+  FOUNDING_PRICE_USD_MONTHLY,
   PLANS,
   PlanLimitError,
   WebhookSignatureError,
   assertRoomFor,
+  assertRoomForImport,
+  assertRoomForRecall,
   billingConfigFromEnv,
   createCheckout,
   createPortalLink,
   effectivePlan,
+  isFoundingFreeActive,
+  isFoundingMember,
+  nextUtcMonthIso,
+  proProductIds,
+  resolvePlanLimits,
   subscriptionUpdateFromEvent,
+  utcPeriodYm,
   verifyWebhook,
+  type PlanId,
 } from "./billing.js";
 import { BillingStore } from "./billingStore.js";
 import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
@@ -137,24 +148,69 @@ const userStore = process.env.DATABASE_URL
 // and accounts exist. Self-hosted, both are null and nothing is metered.
 const billing = userStore ? billingConfigFromEnv() : null;
 const billingStore = billing && process.env.DATABASE_URL
-  ? new BillingStore({ connectionString: process.env.DATABASE_URL })
+  ? new BillingStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
   : null;
 
+async function resolveCallerBilling(auth: AuthContext) {
+  const userId = auth.identity!.userId;
+  const [account, allPlans] = await Promise.all([
+    billingStore!.account(userId),
+    billingStore!.plans(),
+  ]);
+  const planId = effectivePlan(account);
+  const plan = resolvePlanLimits(allPlans[planId], account?.limitOverrides);
+  return {
+    account,
+    allPlans,
+    planId,
+    plan,
+    ownerId: auth.ownerId ?? userId,
+  };
+}
+
 /**
- * Throws PlanLimitError when this caller's plan has no room for another note.
- * Only metered: a signed-in account writing to its own space. Service tokens,
- * admins, "view as" sessions, team spaces and revisions of an existing note
- * all pass, as does every write when billing is off.
+ * Throws PlanLimitError when this caller's plan has no room for another note
+ * or imported document. Only metered: a signed-in account writing to its own
+ * space. Service tokens, admins, "view as" sessions, team spaces and revisions
+ * of an existing note all pass, as does every write when billing is off.
  */
 async function assertRoomToWrite(
   auth: AuthContext | undefined,
-  write: { space?: string | undefined; revises: boolean },
+  write: { space?: string | undefined; revises: boolean; importBytes?: number },
 ): Promise<void> {
   if (!billingStore || !auth?.identity || auth.impersonating) return;
-  if (auth.identity.role === "admin" || write.revises || write.space === "team") return;
-  const plan = effectivePlan(await billingStore.account(auth.identity.userId));
-  if (PLANS[plan].noteLimit === null) return;
-  assertRoomFor(plan, await billingStore.liveNotes(auth.ownerId ?? auth.identity.userId));
+  if (auth.identity.role === "admin" || write.space === "team") return;
+  if (write.importBytes !== undefined) {
+    const { plan, ownerId } = await resolveCallerBilling(auth);
+    if (plan.importBytesLimit === null) return;
+    assertRoomForImport(plan, await billingStore.importedBytes(ownerId), write.importBytes);
+    return;
+  }
+  if (write.revises) return;
+  const { plan, ownerId } = await resolveCallerBilling(auth);
+  if (plan.noteLimit === null) return;
+  assertRoomFor(plan, await billingStore.liveNotes(ownerId));
+}
+
+function recordImportAdded(auth: AuthContext | undefined, space: string | undefined, importBytes: number): void {
+  if (!billingStore || !auth?.identity || auth.impersonating || space === "team") return;
+  billingStore.noteImportAdded(auth.ownerId ?? auth.identity.userId, importBytes);
+}
+
+/**
+ * Throws PlanLimitError when this caller has exhausted their monthly recall
+ * allowance, and records the recall when allowed. Direct read/grep/export are
+ * never metered.
+ */
+async function assertRoomToRecall(auth: AuthContext | undefined): Promise<void> {
+  if (!billingStore || !auth?.identity || auth.impersonating) return;
+  if (auth.identity.role === "admin") return;
+  const { plan, ownerId } = await resolveCallerBilling(auth);
+  if (plan.monthlyRecallLimit !== null) {
+    const used = await billingStore.monthlyRecalls(ownerId);
+    assertRoomForRecall(plan, used);
+  }
+  await billingStore.recordRecall(ownerId);
 }
 
 const authResolvers: AuthResolvers = {};
@@ -215,6 +271,8 @@ const mcpHandler = createMcpHandler(
       tasks: taskStore !== null,
       skills: mcpSkills,
       beforeWrite: (write) => assertRoomToWrite(authContext, write),
+      afterImport: ({ space, importBytes }) => recordImportAdded(authContext, space, importBytes),
+      beforeRecall: () => assertRoomToRecall(authContext),
     });
   },
   { onerror: (error) => console.error("[mcp]", error) },
@@ -434,7 +492,15 @@ app.all("/mcp", async (context) => {
 app.onError((error, context) => {
   if (error instanceof TeamSpaceError) return context.json({ error: error.code, message: error.message }, 400);
   if (error instanceof PlanLimitError) {
-    return context.json({ error: error.code, message: error.message, plan: error.plan.id, used: error.used }, 402);
+    return context.json({
+      error: error.code,
+      message: error.message,
+      plan: error.plan.id,
+      metric: error.metric,
+      used: error.used,
+      limit: error.limit,
+      ...(error.resetsAt ? { resetsAt: error.resetsAt } : {}),
+    }, 402);
   }
   if (error instanceof z.ZodError) {
     return context.json({
@@ -657,6 +723,7 @@ app.post("/v1/recall", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), recallInputSchema);
+  await assertRoomToRecall(auth);
   return context.json(await store.recall(input, operationContextFromAuth(auth)));
 });
 
@@ -669,6 +736,7 @@ app.post("/v1/graph-chat", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), graphChatInputSchema);
+  await assertRoomToRecall(auth);
   return graphChatResponse(store, input, operationContextFromAuth(auth), {
     model: chatModel,
     // A closed tab must abort the model call, not leave it streaming to nobody.
@@ -717,8 +785,11 @@ app.post("/v1/ingest", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:ingest"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), ingestInputSchema);
-  await assertRoomToWrite(auth, { space: input.space, revises: false });
-  return context.json(await ingest(store, input, operationContextFromAuth(auth)), 201);
+  const importBytes = Buffer.byteLength(input.contentText, "utf8");
+  await assertRoomToWrite(auth, { space: input.space, revises: false, importBytes });
+  const result = await ingest(store, input, operationContextFromAuth(auth));
+  recordImportAdded(auth, input.space, importBytes);
+  return context.json(result, 201);
 });
 
 app.post("/v1/capture", async (context) => {
@@ -1028,23 +1099,41 @@ app.get("/v1/billing", async (context) => {
   if (auth instanceof Response) return auth;
   const identity = requireIdentity(auth);
   if (identity instanceof Response) return identity;
-  const plans = Object.values(PLANS);
-  if (!billingStore) return context.json({ enabled: false, plans });
-  const account = await billingStore.account(identity.userId);
-  const plan = effectivePlan(account);
+  if (!billingStore) return context.json({ enabled: false, plans: Object.values(PLANS) });
+  const ownerId = auth.ownerId ?? identity.userId;
+  const periodYm = utcPeriodYm();
+  const [account, allPlans, notes, importedBytes, recalls] = await Promise.all([
+    billingStore.account(identity.userId),
+    billingStore.plans(),
+    billingStore.liveNotes(ownerId, { fresh: true }),
+    billingStore.importedBytes(ownerId, { fresh: true }),
+    billingStore.monthlyRecalls(ownerId, periodYm),
+  ]);
+  const planId = effectivePlan(account);
+  const resolvedPlan = resolvePlanLimits(allPlans[planId], account?.limitOverrides);
   return context.json({
     enabled: true,
-    plan,
+    plan: planId,
     status: account?.status ?? "none",
-    founding: account?.status === "founding",
+    founding: isFoundingMember(account),
+    foundingFreeActive: isFoundingFreeActive(account),
+    foundingEndsAt: account?.foundingEndsAt ?? null,
+    foundingPriceUsdMonthly: FOUNDING_PRICE_USD_MONTHLY,
+    hasAnnualCheckout: Boolean(billing?.proAnnualProductId),
     usage: {
-      notes: await billingStore.liveNotes(auth.ownerId ?? identity.userId, { fresh: true }),
-      limit: PLANS[plan].noteLimit,
+      notes,
+      limit: resolvedPlan.noteLimit,
+      importedBytes,
+      importBytesLimit: resolvedPlan.importBytesLimit,
+      recalls,
+      recallLimit: resolvedPlan.monthlyRecallLimit,
+      periodYm,
+      recallsResetAt: nextUtcMonthIso(),
     },
     currentPeriodEnd: account?.currentPeriodEnd ?? null,
     cancelAtPeriodEnd: account?.cancelAtPeriodEnd ?? false,
     canManage: !!account?.providerCustomerId,
-    plans,
+    plans: Object.values(allPlans),
   });
 });
 
@@ -1056,6 +1145,10 @@ function billingProviderFailure(context: HonoContext, error: unknown): Response 
   throw error;
 }
 
+const checkoutInputSchema = z.object({
+  interval: z.enum(["monthly", "yearly"]).optional(),
+}).optional();
+
 // Start a Pro checkout. The provider's page collects the card and the tax.
 app.post("/v1/billing/checkout", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, []);
@@ -1064,8 +1157,19 @@ app.post("/v1/billing/checkout", async (context) => {
   if (identity instanceof Response) return identity;
   if (!billing || !billingStore) return context.json({ error: "billing_disabled" }, 404);
   if (auth.impersonating) return context.json({ error: "impersonating", message: "Stop viewing as another account first." }, 400);
+  const rawBody = await context.req.text();
+  let parsedBody: z.infer<typeof checkoutInputSchema>;
+  if (rawBody.trim()) {
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(rawBody);
+    } catch {
+      return context.json({ error: "invalid_input", message: "Request body must be valid JSON." }, 400);
+    }
+    parsedBody = checkoutInputSchema.parse(rawJson);
+  }
   const account = await billingStore.account(identity.userId);
-  if (effectivePlan(account) === "pro") {
+  if (effectivePlan(account) === "pro" && !isFoundingFreeActive(account)) {
     return context.json({ error: "already_pro", message: "This account already has Pro." }, 409);
   }
   const origin = requestOrigin(context.req.url, context.req.raw.headers);
@@ -1076,6 +1180,8 @@ app.post("/v1/billing/checkout", async (context) => {
       name: null,
       customerId: account?.providerCustomerId ?? null,
       returnUrl: `${origin}/keys?billing=done`,
+      interval: parsedBody?.interval ?? "monthly",
+      founding: isFoundingMember(account),
     });
     return context.json({ url });
   } catch (error) {
@@ -1125,7 +1231,7 @@ app.post("/v1/billing/webhook", async (context) => {
   const eventType = String((payload as { type?: unknown }).type ?? "unknown");
   if (!await billingStore.claimWebhook(webhookId, eventType)) return context.json({ received: true, duplicate: true });
   try {
-    const update = subscriptionUpdateFromEvent(payload, billing.proProductId);
+    const update = subscriptionUpdateFromEvent(payload, proProductIds(billing));
     const userId = update ? await billingStore.applySubscription(update) : null;
     if (update && !userId) console.warn(`[billing] ${eventType} for ${update.providerSubscriptionId} matched no user`);
     return context.json({ received: true });
@@ -1180,6 +1286,61 @@ app.post("/v1/admin/users/status", async (context) => {
   const updated = await userStore!.setUserStatus(input.clerkUserId, input.status, identity.userId);
   if (!updated) return context.json({ error: "not_found", message: "No such user." }, 404);
   return context.json({ user: updated });
+});
+
+const updateBillingPlanInputSchema = z.object({
+  name: z.string().trim().min(1).max(64).optional(),
+  noteLimit: z.number().int().min(0).nullable().optional(),
+  importBytesLimit: z.number().int().min(0).nullable().optional(),
+  monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
+  priceUsdMonthly: z.number().int().min(0).optional(),
+  priceUsdYearly: z.number().int().min(0).optional(),
+});
+
+const setLimitOverridesInputSchema = z.object({
+  noteLimit: z.number().int().min(0).nullable().optional(),
+  importBytesLimit: z.number().int().min(0).nullable().optional(),
+  monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
+});
+
+// Live-configurable plan limits & per-user overrides (no redeploy needed).
+app.get("/v1/admin/billing/plans", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireAdmin(auth);
+  if (identity instanceof Response) return identity;
+  const plans = billingStore ? await billingStore.plans({ fresh: true }) : PLANS;
+  return context.json({
+    plans: Object.values(plans),
+    foundingEndsAt: FOUNDING_ENDS_AT,
+    foundingPriceUsdMonthly: FOUNDING_PRICE_USD_MONTHLY,
+  });
+});
+
+app.put("/v1/admin/billing/plans/:id", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireAdmin(auth);
+  if (identity instanceof Response) return identity;
+  if (!billingStore) return context.json({ error: "billing_disabled" }, 404);
+  const rawId = context.req.param("id");
+  if (rawId !== "free" && rawId !== "pro") {
+    return context.json({ error: "invalid_plan", message: "Plan id must be free or pro." }, 400);
+  }
+  const input = await parseJsonOrThrow(context.req.json(), updateBillingPlanInputSchema);
+  const plan = await billingStore.updatePlan(rawId as PlanId, input);
+  return context.json({ plan });
+});
+
+app.put("/v1/admin/billing/users/:userId/overrides", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireAdmin(auth);
+  if (identity instanceof Response) return identity;
+  if (!billingStore) return context.json({ error: "billing_disabled" }, 404);
+  const input = await parseJsonOrThrow(context.req.json(), setLimitOverridesInputSchema);
+  const account = await billingStore.setLimitOverrides(context.req.param("userId"), input);
+  return context.json({ account });
 });
 
 async function authorizeRequest(headers: Headers, scopes: TroveScope[]): Promise<AuthContext | Response> {
@@ -1308,6 +1469,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
       // their per-request instances. Polling tasks survive in Postgres.
       await mcpHandler.close();
       await taskStore?.close();
+      await billingStore?.close();
       await userStore?.close();
       if ("close" in store && typeof store.close === "function") await store.close();
       // Spans are batched, so whatever is still buffered dies with the process

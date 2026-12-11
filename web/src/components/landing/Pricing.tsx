@@ -10,21 +10,31 @@ const TIERS = [
     price: "Free",
     cadence: "forever",
     blurb: "The whole server, AGPL-licensed. Your Postgres, your keys.",
-    points: ["Unlimited notes", "Every MCP client", "Dashboard and graph explorer"],
+    points: ["Unlimited notes, imports, and recalls", "Every MCP client", "Dashboard and 3D graph explorer"],
   },
   {
     name: "Free",
     price: "$0",
     cadence: "hosted",
-    blurb: "Try it with your agents in two minutes, no card.",
-    points: ["1,000 notes", "Claude, Codex, Cursor and any MCP client", "Sources and time travel on every note"],
+    blurb: "Try it with your agents in two minutes, no card required.",
+    points: [
+      "250 notes",
+      "5 MB of imported text",
+      "1,000 recalls a month",
+      "Claude, Codex, Cursor, and any MCP client",
+    ],
   },
   {
     name: "Pro",
-    price: "$12",
-    cadence: "a month",
+    price: "$15",
+    cadence: "a month · or $144/year",
     blurb: "For a working graph that every agent you run reads and writes.",
-    points: ["50,000 notes", "Everything in Free", "Supports an independent open-source project"],
+    points: [
+      "5,000 notes",
+      "250 MB of imported text",
+      "25,000 recalls a month",
+      "Supports an independent open-source project",
+    ],
     featured: true,
   },
 ] as const;
@@ -78,6 +88,9 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
           </div>
         ))}
       </div>
+      <p className="mt-6 text-center text-xs text-muted-foreground">
+        Founding members who joined before paid plans keep Pro free until 31 March 2027, then $10/month.
+      </p>
     </div>
   );
 }
