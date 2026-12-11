@@ -68,50 +68,57 @@ describe("live event bus and SSE stream", () => {
 
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
+    // Hold a ref'd deadline timer while reading an in-memory ReadableStream
+    // whose keepalive interval is intentionally unref'd for clean server exit.
+    const guard = setTimeout(() => controller.abort(), 2000);
 
-    // First chunk is `: connected\n\n`
-    const first = await reader.read();
-    assert.equal(first.done, false);
-    assert.match(decoder.decode(first.value), /^: connected/);
+    try {
+      // First chunk is `: connected\n\n`
+      const first = await reader.read();
+      assert.equal(first.done, false);
+      assert.match(decoder.decode(first.value), /^: connected/);
 
-    publishLiveEvent(owner, {
-      type: "recall",
-      actorId: "claude-code",
-      nodeIds: ["node-1", "node-2"],
-      count: 2,
-      title: "refund policy",
-    });
+      publishLiveEvent(owner, {
+        type: "recall",
+        actorId: "claude-code",
+        nodeIds: ["node-1", "node-2"],
+        count: 2,
+        title: "refund policy",
+      });
 
-    // Read until we see both our data frame and a `: ping` keepalive frame.
-    let seenData: LiveEvent | null = null;
-    let seenPing = false;
-    let buffer = "";
-    const deadline = Date.now() + 2000;
-    while ((!seenData || !seenPing) && Date.now() < deadline) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      buffer += decoder.decode(chunk.value, { stream: true });
-      let split = buffer.indexOf("\n\n");
-      while (split >= 0) {
-        const frame = buffer.slice(0, split).trim();
-        buffer = buffer.slice(split + 2);
-        if (frame === ": ping") seenPing = true;
-        else if (frame.startsWith("data:")) {
-          seenData = JSON.parse(frame.slice(5).trim()) as LiveEvent;
+      // Read until we see both our data frame and a `: ping` keepalive frame.
+      let seenData: LiveEvent | null = null;
+      let seenPing = false;
+      let buffer = "";
+      const deadline = Date.now() + 2000;
+      while ((!seenData || !seenPing) && Date.now() < deadline) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let split = buffer.indexOf("\n\n");
+        while (split >= 0) {
+          const frame = buffer.slice(0, split).trim();
+          buffer = buffer.slice(split + 2);
+          if (frame === ": ping") seenPing = true;
+          else if (frame.startsWith("data:")) {
+            seenData = JSON.parse(frame.slice(5).trim()) as LiveEvent;
+          }
+          split = buffer.indexOf("\n\n");
         }
-        split = buffer.indexOf("\n\n");
       }
+
+      assert.ok(seenData, "expected live event SSE data frame");
+      assert.equal(seenData.type, "recall");
+      assert.equal(seenData.actorId, "claude-code");
+      assert.deepEqual(seenData.nodeIds, ["node-1", "node-2"]);
+      assert.equal(seenData.count, 2);
+      assert.equal(seenPing, true, "expected keepalive : ping frame");
+    } finally {
+      clearTimeout(guard);
+      controller.abort();
+      await reader.cancel().catch(() => undefined);
     }
 
-    assert.ok(seenData, "expected live event SSE data frame");
-    assert.equal(seenData.type, "recall");
-    assert.equal(seenData.actorId, "claude-code");
-    assert.deepEqual(seenData.nodeIds, ["node-1", "node-2"]);
-    assert.equal(seenData.count, 2);
-    assert.equal(seenPing, true, "expected keepalive : ping frame");
-
-    controller.abort();
-    await reader.cancel().catch(() => undefined);
     assert.equal(activeLiveListenerCount(owner), 0);
   });
 
