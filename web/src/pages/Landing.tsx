@@ -2,7 +2,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { ArrowUpRight } from "lucide-react";
 import { AgentLogos } from "@/components/AgentLogos";
 import { WaitlistForm } from "@/components/WaitlistForm";
-import { Handoff } from "@/components/landing/Handoff";
+import { AsOf } from "@/components/landing/AsOf";
 import { Pricing } from "@/components/landing/Pricing";
 import { CopyCommand } from "@/components/bencho/CopyCommand";
 import { Faq } from "@/components/bencho/Faq";
@@ -81,7 +81,7 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
         </div>
 
         <motion.div {...enter(2)} className="min-w-0">
-          <Handoff />
+          <AsOf />
         </motion.div>
       </section>
 

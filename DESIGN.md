@@ -35,15 +35,15 @@ Rules:
 ## Components
 
 - **Bencho blocks** (`web/src/components/bencho/`), restated in Trove tokens: Copy field (`CopyCommand`), FAQ accordion (`Faq`), Tick and Glint sounds (`sounds.ts`, silent under reduced motion).
-- **Handoff** (`web/src/components/landing/Handoff.tsx`): the landing hero. One agent is told a fact; Trove stores the distilled version with its source and strikes (never deletes) the old belief; days later a different agent asks and gets the answer in milliseconds with the receipt. Three scenes rotate. Hard edges (4 to 6px radii), hairlines, mono uppercase only for agent names, times and counts, snappy 140 to 300ms transitions.
-- **Graph modes** (`web/src/pages/GraphView.tsx`): a sliding Graph / Rings / 3D switch. **Rings** (`web/src/components/Rings.tsx`) is a radial tree around one note, adapted from Bencho's network graph.
+- **As of** (`web/src/components/landing/AsOf.tsx`): the landing hero, adapted from Bencho's time scrubber, reply versions and cited answer. An agent asks a question; drag (or fling) the day ruler and the answer changes to whatever was true that day, with its source, and the replaced answer named in amber as "kept in history". Play walks from the first fact to today; arrows switch between three questions. Days after today are a hatched band. Hard edges (4 to 6px radii), hairlines, mono uppercase only for labels, dates and counts.
+- **Graph modes** (`web/src/pages/GraphView.tsx`): a sliding Graph / Rings / 3D switch. **Rings** (`web/src/components/Rings.tsx`) is a radial tree around one note, adapted from Bencho's network graph. It is also a dial, after Bencho's route-covered: drag anywhere to turn it (a fling coasts), press a note to bring it round to the top and light its path home, press it again to centre on it. A bottom bar steps or plays a tour of the first ring, one leg per note.
 - **Ask the graph** (`web/src/components/GraphChat.tsx`, `chat.css`): Bencho AI chat input, Thinking trace and Cited answer. Citation chips are numbered in order of first appearance. Hovering one lifts a card and lights the node.
 
 ## Motion
 
 - Easing: `cubic-bezier(0.22, 1, 0.36, 1)` for anything that settles; linear only for progress fills and shimmer.
 - Durations: 150 to 250ms for state, 400 to 900ms for arrivals.
-- Every animation has a reduced-motion path: the hero shows the answered state of the first scene, the Rings flow and halo stop, the chat drops its blur-in.
+- Every animation has a reduced-motion path: the hero jumps instead of springing and Play lands on today, the dial snaps instead of turning, the Rings flow and halo stop, the chat drops its blur-in.
 
 ## Copy
 
