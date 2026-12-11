@@ -346,7 +346,7 @@ describe("lifecycle triggers", () => {
     assert.equal(eventCall?.body.eventName, "waitlist_approved");
     assert.deepEqual(eventCall?.body.eventProperties, {
       firstName: "Dev",
-      appUrl: "https://mytrove.in",
+      appUrl: "https://app.mytrove.in",
       mcpUrl: "https://mytrove.in/mcp",
       waitlistStatus: "approved",
     });
@@ -398,7 +398,7 @@ describe("lifecycle triggers", () => {
     assert.deepEqual(txCall?.body.dataVariables, {
       firstName: "Samira",
       plan: "Founding Pro",
-      appUrl: "https://mytrove.in",
+      appUrl: "https://app.mytrove.in",
       mcpUrl: "https://mytrove.in/mcp",
       docsUrl: "https://mytrove.in/skills.md",
     });
@@ -444,8 +444,8 @@ describe("lifecycle triggers", () => {
       priceUsd: 144,
       subscriptionId: "sub_abc123",
       nextBillingDate: "2027-12-11T00:00:00Z",
-      billingUrl: "https://mytrove.in/usage",
-      appUrl: "https://mytrove.in",
+      billingUrl: "https://app.mytrove.in/usage",
+      appUrl: "https://app.mytrove.in",
     });
 
     const dup = await notifyPlanUpgraded({

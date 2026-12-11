@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 
 export const LOOPS_API_BASE_URL = "https://app.loops.so/api/v1";
-export const DEFAULT_APP_URL = "https://mytrove.in";
+export const DEFAULT_APP_URL = "https://app.mytrove.in";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_RETRIES = 2;
@@ -462,8 +462,32 @@ export type LifecycleDeps = {
   requestOptions?: LoopsRequestOptions | undefined;
 };
 
+/**
+ * The dashboard's origin for links in emails. Since the landing/app split the
+ * dashboard (/usage, /keys, /admin) lives on app.<domain> and the bare domain
+ * shows only the landing, so a request that arrived on the bare domain (a
+ * billing webhook, say) still links people to the app host.
+ */
+export function dashboardUrl(appUrl?: string): string {
+  const raw = (appUrl?.trim() || DEFAULT_APP_URL).replace(/\/+$/, "");
+  try {
+    const url = new URL(raw);
+    const host = url.hostname;
+    const local = host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost");
+    if (!local && !host.startsWith("app.") && host.split(".").length === 2) url.hostname = `app.${host}`;
+    return url.origin;
+  } catch {
+    return DEFAULT_APP_URL;
+  }
+}
+
+/** The public front door (MCP endpoint, skills docs): the dashboard origin without `app.`. */
+export function frontDoorUrl(appUrl: string): string {
+  return appUrl.replace("://app.", "://");
+}
+
 function cleanBaseUrl(appUrl?: string): string {
-  return (appUrl?.trim() || DEFAULT_APP_URL).replace(/\/+$/, "");
+  return dashboardUrl(appUrl);
 }
 
 /**
@@ -520,7 +544,7 @@ export async function notifyWaitlistApproved(
     dataVariables: {
       firstName: firstName ?? "there",
       appUrl,
-      mcpUrl: `${appUrl}/mcp`,
+      mcpUrl: `${frontDoorUrl(appUrl)}/mcp`,
       waitlistStatus: "approved",
     },
   }, deps.requestOptions);
@@ -595,8 +619,8 @@ export async function notifyFirstSignIn(
       firstName: firstName ?? "there",
       plan: planName,
       appUrl,
-      mcpUrl: `${appUrl}/mcp`,
-      docsUrl: `${appUrl}/skills.md`,
+      mcpUrl: `${frontDoorUrl(appUrl)}/mcp`,
+      docsUrl: `${frontDoorUrl(appUrl)}/skills.md`,
     },
   }, deps.requestOptions);
 

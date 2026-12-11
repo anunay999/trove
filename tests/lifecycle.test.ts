@@ -6,9 +6,17 @@ import {
   Lifecycle,
   billingLifecycleEvents,
   crossesApproachingShare,
+  newPaidMember,
   dailyLifecycleEvents,
 } from "../src/lifecycle.js";
+import type { LoopsConfig } from "../src/loops.js";
 import type { AppUser } from "../src/users.js";
+
+const LOOPS: LoopsConfig = {
+  apiKey: "key",
+  baseUrl: "https://app.loops.so/api/v1",
+  transactionalIds: { waitlistApproved: null, welcome: null, planUpgraded: null, weeklyDigest: null },
+};
 
 const PRODUCTS = { annualProductId: "pdt_annual", foundingProductId: "pdt_founding" };
 const NOW = new Date("2026-12-11T12:00:00Z");
@@ -32,17 +40,14 @@ function account(overrides: Partial<BillingAccount> = {}): BillingAccount {
 const names = (events: { name: string }[]) => events.map((event) => event.name);
 
 describe("billing lifecycle events", () => {
-  it("a first paid subscription is a new member", () => {
-    const events = billingLifecycleEvents(null, account(), PRODUCTS);
-    assert.deepEqual(names(events), [LIFECYCLE_EVENTS.subscriptionStarted]);
-    assert.equal(events[0]!.properties?.interval, "monthly");
+  it("a first paid subscription is a new member for Slack, not a lifecycle event (plan_upgraded sends that email)", () => {
+    assert.deepEqual(billingLifecycleEvents(null, account(), PRODUCTS), []);
+    assert.deepEqual(newPaidMember(null, account(), PRODUCTS), { interval: "monthly", founding: false });
   });
 
   it("reports annual and founding checkouts", () => {
-    const annual = billingLifecycleEvents(null, account({ productId: "pdt_annual" }), PRODUCTS);
-    assert.equal(annual[0]!.properties?.interval, "yearly");
-    const founding = billingLifecycleEvents(null, account({ productId: "pdt_founding" }), PRODUCTS);
-    assert.equal(founding[0]!.properties?.founding, true);
+    assert.equal(newPaidMember(null, account({ productId: "pdt_annual" }), PRODUCTS)?.interval, "yearly");
+    assert.equal(newPaidMember(null, account({ productId: "pdt_founding" }), PRODUCTS)?.founding, true);
   });
 
   it("a repeated delivery of the same state sends nothing", () => {
@@ -57,6 +62,7 @@ describe("billing lifecycle events", () => {
 
   it("recovering from a failed payment does not welcome them again", () => {
     assert.deepEqual(billingLifecycleEvents(account({ status: "on_hold" }), account(), PRODUCTS), []);
+    assert.equal(newPaidMember(account({ status: "on_hold" }), account(), PRODUCTS), null);
   });
 
   it("cancelling at period end is a cancellation, once", () => {
@@ -127,6 +133,8 @@ describe("Lifecycle client", () => {
     status: "waitlisted",
     createdAt: NOW.toISOString(),
     approvedAt: null,
+    welcomeEmailSentAt: null,
+    digestOptOut: false,
   };
 
   function recorder() {
@@ -135,7 +143,9 @@ describe("Lifecycle client", () => {
       calls.push({
         url: String(url),
         body: JSON.parse(String(init?.body ?? "{}")),
-        headers: (init?.headers ?? {}) as Record<string, string>,
+        headers: Object.fromEntries(
+          Object.entries((init?.headers ?? {}) as Record<string, string>).map(([key, value]) => [key.toLowerCase(), value]),
+        ),
       });
       return new Response("{}", { status: 200 });
     }) as typeof fetch;
@@ -144,15 +154,15 @@ describe("Lifecycle client", () => {
 
   it("sends nothing when nothing is configured", async () => {
     const { calls, fetchImpl } = recorder();
-    const lifecycle = new Lifecycle({ loopsApiKey: null, slackWebhookUrl: null }, fetchImpl);
+    const lifecycle = new Lifecycle({ loops: null, slackWebhookUrl: null }, fetchImpl);
     await lifecycle.userCreated(user);
-    await lifecycle.accessGranted({ ...user, status: "active" });
+    await lifecycle.waitlistJoined("b@example.com");
     assert.equal(calls.length, 0);
   });
 
   it("a waiting sign-up gets the waitlist event and pings Slack to approve", async () => {
     const { calls, fetchImpl } = recorder();
-    const lifecycle = new Lifecycle({ loopsApiKey: "key", slackWebhookUrl: "https://hooks.slack.test/x" }, fetchImpl);
+    const lifecycle = new Lifecycle({ loops: LOOPS, slackWebhookUrl: "https://hooks.slack.test/x" }, fetchImpl);
     await lifecycle.userCreated(user);
     const loops = calls.find((call) => call.url.endsWith("/events/send"));
     assert.equal(loops?.body.eventName, LIFECYCLE_EVENTS.waitlistJoined);
@@ -164,17 +174,28 @@ describe("Lifecycle client", () => {
     assert.match(String(slack?.body.text), /ada@example\.com/);
   });
 
-  it("access granted carries a per-user idempotency key", async () => {
+  it("a landing-form entry carries a per-email idempotency key and links Slack to the app host", async () => {
     const { calls, fetchImpl } = recorder();
-    const lifecycle = new Lifecycle({ loopsApiKey: "key", slackWebhookUrl: null }, fetchImpl);
-    await lifecycle.accessGranted({ ...user, status: "active", approvedAt: NOW.toISOString() });
-    assert.equal(calls[0]?.body.eventName, LIFECYCLE_EVENTS.accessGranted);
-    assert.equal(calls[0]?.headers["idempotency-key"], "access:u1");
+    const lifecycle = new Lifecycle({ loops: LOOPS, slackWebhookUrl: "https://hooks.slack.test/x" }, fetchImpl);
+    await lifecycle.waitlistJoined("Ada@Example.com");
+    const loops = calls.find((call) => call.url.endsWith("/events/send"));
+    assert.equal(loops?.body.eventName, LIFECYCLE_EVENTS.waitlistJoined);
+    assert.equal(loops?.headers["idempotency-key"], "waitlist:ada@example.com");
+    const slack = calls.find((call) => call.url.startsWith("https://hooks.slack.test"));
+    assert.match(String(slack?.body.text), /https:\/\/app\.mytrove\.in\/admin\?invite=/);
+  });
+
+  it("a new paying member pings Slack and sends no duplicate welcome event", async () => {
+    const { calls, fetchImpl } = recorder();
+    const lifecycle = new Lifecycle({ loops: LOOPS, slackWebhookUrl: "https://hooks.slack.test/x" }, fetchImpl);
+    await lifecycle.billingChanged({ id: "u1", email: "ada@example.com", displayName: null }, null, account(), PRODUCTS);
+    assert.equal(calls.filter((call) => call.url.endsWith("/events/send")).length, 0);
+    assert.match(String(calls.find((call) => call.url.startsWith("https://hooks.slack.test"))?.body.text), /New Pro member/);
   });
 
   it("the 80% nudge goes out on the crossing write", async () => {
     const { calls, fetchImpl } = recorder();
-    const lifecycle = new Lifecycle({ loopsApiKey: "key", slackWebhookUrl: null }, fetchImpl);
+    const lifecycle = new Lifecycle({ loops: LOOPS, slackWebhookUrl: null }, fetchImpl);
     await lifecycle.usageMoved({ id: "u1", email: "ada@example.com" }, PLANS.free, "notes", 199, "all");
     await lifecycle.usageMoved({ id: "u1", email: "ada@example.com" }, PLANS.free, "notes", 200, "all");
     assert.equal(calls.length, 1);
@@ -183,9 +204,10 @@ describe("Lifecycle client", () => {
 
   it("a Loops failure never throws", async () => {
     const lifecycle = new Lifecycle(
-      { loopsApiKey: "key", slackWebhookUrl: "https://hooks.slack.test/x" },
+      { loops: LOOPS, slackWebhookUrl: "https://hooks.slack.test/x" },
       (async () => { throw new Error("down"); }) as typeof fetch,
       () => {},
+      { maxRetries: 0 },
     );
     await lifecycle.userCreated(user);
     await lifecycle.waitlistJoined("b@example.com");

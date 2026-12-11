@@ -12,7 +12,7 @@
  */
 
 import {
-  DEFAULT_APP_URL,
+  dashboardUrl,
   dispatchLoopsEmail,
   loopsConfigFromEnv,
   splitDisplayName,
@@ -323,7 +323,7 @@ export function formatWeeklyDigestVariables(
   metrics: WeeklyUserMetrics,
   options: { weekKey: string; appUrl?: string | undefined },
 ): Record<string, LoopsScalar> {
-  const appUrl = (options.appUrl?.trim() || DEFAULT_APP_URL).replace(/\/+$/, "");
+  const appUrl = dashboardUrl(options.appUrl);
   const { firstName } = splitDisplayName(user.displayName);
 
   const topHubsSummary = metrics.topHubs.length > 0
@@ -359,7 +359,7 @@ export function formatWeeklyDigestVariables(
     unsourcedNotesCount: metrics.unsourcedNotesCount,
     needsAttentionCount: metrics.needsAttentionCount,
     appUrl,
-    overviewUrl: `${appUrl}/overview`,
+    overviewUrl: `${appUrl}/`,
     settingsUrl: `${appUrl}/settings`,
   };
 }

@@ -6,6 +6,12 @@
  * in Loops workflows the operator edits without a deploy. docs/lifecycle.md
  * lists every event, the workflow it starts and how to switch each one on.
  *
+ * src/loops.ts owns the Loops client and the three ledger-backed emails
+ * (waitlist_approved, first_sign_in, plan_upgraded) plus the weekly digest.
+ * This module adds the rest of the lifecycle on the same client: the waitlist
+ * and invites, billing trouble, plan limits, going quiet, renewals and the
+ * founding-member deadline.
+ *
  * The operator also gets a Slack message for the moments that need a person:
  * a new waitlist entry to approve, a new paying member, a cancellation.
  *
@@ -21,31 +27,34 @@
 
 import type { AppUser } from "./users.js";
 import type { BillingAccount, Plan, LimitMetric } from "./billing.js";
+import {
+  loopsConfigFromEnv,
+  sendLoopsEvent,
+  upsertLoopsContact,
+  type LoopsConfig,
+  type LoopsRequestOptions,
+} from "./loops.js";
 
 /** Event names as Loops sees them. Renaming one breaks the workflow it starts. */
 export const LIFECYCLE_EVENTS = {
   /** Joined the waitlist (landing form, or a Clerk sign-up that is waiting). */
-  waitlistJoined: "waitlistJoined",
+  waitlistJoined: "waitlist_joined",
   /** The operator invited a waitlisted email; carries `inviteUrl`. */
-  waitlistInvited: "waitlistInvited",
-  /** An account became active for the first time (approval, invite or open sign-up). */
-  accessGranted: "accessGranted",
-  /** Started paying for Pro (monthly, annual or founding). */
-  subscriptionStarted: "subscriptionStarted",
+  waitlistInvited: "waitlist_invited",
   /** A renewal charge failed; the plan is in its grace period. */
-  paymentFailed: "paymentFailed",
+  paymentFailed: "payment_failed",
   /** Cancelled, or set to cancel at the end of the period. */
-  subscriptionCancelled: "subscriptionCancelled",
+  subscriptionCancelled: "subscription_cancelled",
   /** Usage crossed 80% of a plan limit. */
-  planLimitApproaching: "planLimitApproaching",
+  planLimitApproaching: "plan_limit_approaching",
   /** Usage hit a plan limit and a write or recall was refused. */
-  planLimitReached: "planLimitReached",
+  planLimitReached: "plan_limit_reached",
   /** No activity for QUIET_AFTER_DAYS. */
-  wentQuiet: "wentQuiet",
+  wentQuiet: "went_quiet",
   /** An annual plan renews in RENEWAL_NOTICE_DAYS. */
-  renewalUpcoming: "renewalUpcoming",
+  renewalUpcoming: "renewal_upcoming",
   /** A founding member's free Pro ends in 30 or 7 days. */
-  foundingEnding: "foundingEnding",
+  foundingEnding: "founding_ending",
 } as const;
 
 export type LifecycleEventName = (typeof LIFECYCLE_EVENTS)[keyof typeof LIFECYCLE_EVENTS];
@@ -59,7 +68,6 @@ export const RENEWAL_NOTICE_DAYS = 7;
 /** Days before founding Pro ends that a reminder goes out. */
 export const FOUNDING_NOTICE_DAYS = [30, 7] as const;
 
-const LOOPS_API = "https://app.loops.so/api/v1";
 const REQUEST_TIMEOUT_MS = 5_000;
 // The dashboard (and /admin) lives on the app host since #201; the bare domain is the landing.
 const PUBLIC_ORIGIN = "https://app.mytrove.in";
@@ -81,13 +89,14 @@ export type LifecycleEvent = {
 };
 
 export type LifecycleConfig = {
-  loopsApiKey: string | null;
+  /** The shared Loops client config (src/loops.ts); null means no email leaves. */
+  loops: LoopsConfig | null;
   slackWebhookUrl: string | null;
 };
 
-export function lifecycleConfigFromEnv(): LifecycleConfig {
+export function lifecycleConfigFromEnv(loops: LoopsConfig | null = loopsConfigFromEnv()): LifecycleConfig {
   return {
-    loopsApiKey: process.env.LOOPS_API_KEY?.trim() || null,
+    loops,
     slackWebhookUrl: process.env.TROVE_SLACK_WEBHOOK_URL?.trim() || null,
   };
 }
@@ -99,32 +108,48 @@ export class Lifecycle {
     private config: LifecycleConfig,
     private fetchImpl: Fetch = fetch,
     private log: (message: string) => void = (message) => console.warn(`[lifecycle] ${message}`),
+    private loopsOptions: LoopsRequestOptions = {},
   ) {}
 
   get emailsEnabled(): boolean {
-    return this.config.loopsApiKey !== null;
+    return this.config.loops !== null;
+  }
+
+  private get requestOptions(): LoopsRequestOptions {
+    return { fetchImpl: this.fetchImpl, logError: this.log, ...this.loopsOptions };
   }
 
   /** Record an event on a contact (creating or updating the contact). Never throws. */
   async track(contact: LifecycleContact, event: LifecycleEvent): Promise<void> {
-    if (!this.config.loopsApiKey) return;
-    const body: Record<string, unknown> = {
-      email: contact.email,
-      eventName: event.name,
-    };
-    if (contact.userId) body.userId = contact.userId;
-    if (event.properties) body.eventProperties = event.properties;
-    // Loops reads contact properties from the top level of the event body.
-    Object.assign(body, contactPropertiesFor(contact));
-    await this.loops("/events/send", "POST", body, event.idempotencyKey);
+    if (!this.config.loops) return;
+    try {
+      const result = await sendLoopsEvent(this.config.loops, {
+        email: contact.email,
+        userId: contact.userId ?? undefined,
+        eventName: event.name,
+        eventProperties: event.properties,
+        contactProperties: contactPropertiesFor(contact),
+        idempotencyKey: event.idempotencyKey,
+      }, this.requestOptions);
+      if (!result.ok) this.log(`loops ${event.name} failed: ${result.error ?? result.status ?? "unknown"}`);
+    } catch (error) {
+      this.log(`loops ${event.name} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Create or update a contact's properties without starting anything. Never throws. */
   async updateContact(contact: LifecycleContact): Promise<void> {
-    if (!this.config.loopsApiKey) return;
-    const body: Record<string, unknown> = { email: contact.email, ...contactPropertiesFor(contact) };
-    if (contact.userId) body.userId = contact.userId;
-    await this.loops("/contacts/update", "PUT", body);
+    if (!this.config.loops) return;
+    try {
+      await upsertLoopsContact(this.config.loops, {
+        email: contact.email,
+        userId: contact.userId ?? undefined,
+        firstName: contact.firstName ?? undefined,
+        properties: contact.properties,
+      }, this.requestOptions);
+    } catch (error) {
+      this.log(`loops contact failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** A message to the operator's Slack. Never throws. */
@@ -140,29 +165,6 @@ export class Lifecycle {
       if (!response.ok) this.log(`slack ${response.status}`);
     } catch (error) {
       this.log(`slack failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
-  private async loops(path: string, method: string, body: unknown, idempotencyKey?: string): Promise<void> {
-    try {
-      const headers: Record<string, string> = {
-        authorization: `Bearer ${this.config.loopsApiKey}`,
-        "content-type": "application/json",
-      };
-      if (idempotencyKey) headers["idempotency-key"] = idempotencyKey.slice(0, 100);
-      const response = await this.fetchImpl(`${LOOPS_API}${path}`, {
-        method,
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      // 409: the idempotency key was already used, which is the point of it.
-      if (!response.ok && response.status !== 409) {
-        const text = await response.text().catch(() => "");
-        this.log(`loops ${path} ${response.status}: ${text.slice(0, 200)}`);
-      }
-    } catch (error) {
-      this.log(`loops ${path} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -212,15 +214,6 @@ export class Lifecycle {
     ]);
   }
 
-  /** An account became active for the first time. Starts the welcome and onboarding sequence. */
-  async accessGranted(user: AppUser): Promise<void> {
-    if (!user.email) return;
-    await this.track(contactForUser(user), {
-      name: LIFECYCLE_EVENTS.accessGranted,
-      idempotencyKey: `access:${user.id}`,
-    });
-  }
-
   /** A billing webhook changed an account. */
   async billingChanged(
     user: { id: string; email: string | null; displayName: string | null },
@@ -230,6 +223,11 @@ export class Lifecycle {
   ): Promise<void> {
     if (!user.email) return;
     const events = billingLifecycleEvents(previous, next, products);
+    // The "welcome to the club" email is plan_upgraded (src/loops.ts); this is the operator's ping.
+    const member = newPaidMember(previous, next, products);
+    if (member) {
+      await this.notify(`New Pro member: ${user.email}, ${member.interval}${member.founding ? " (founding)" : ""}`);
+    }
     const contact: LifecycleContact = {
       email: user.email,
       userId: user.id,
@@ -367,28 +365,10 @@ const FAILED = new Set(["on_hold", "past_due", "failed"]);
 export function billingLifecycleEvents(
   previous: BillingAccount | null,
   next: BillingAccount,
-  products: { annualProductId: string | null; foundingProductId: string | null },
+  _products: { annualProductId: string | null; foundingProductId: string | null },
 ): LifecycleEvent[] {
   const events: LifecycleEvent[] = [];
-  const wasPaying = previous !== null && previous.plan === "pro" && PAYING.has(previous.status);
-  const isPaying = next.plan === "pro" && PAYING.has(next.status);
   const subscription = next.providerSubscriptionId ?? "none";
-
-  if (isPaying && !wasPaying) {
-    // A recovered failed payment is not a new member.
-    const recovered = previous !== null && previous.providerSubscriptionId === next.providerSubscriptionId
-      && FAILED.has(previous.status);
-    if (!recovered) {
-      events.push({
-        name: LIFECYCLE_EVENTS.subscriptionStarted,
-        properties: {
-          interval: intervalOf(next, products),
-          founding: products.foundingProductId !== null && next.productId === products.foundingProductId,
-        },
-        idempotencyKey: `started:${subscription}`,
-      });
-    }
-  }
 
   if (FAILED.has(next.status) && !(previous && FAILED.has(previous.status))) {
     events.push({
@@ -411,12 +391,30 @@ export function billingLifecycleEvents(
   return events;
 }
 
+/**
+ * A new paying member from one webhook, for the operator's Slack: pro and
+ * active now, not before, and not a failed payment on the same subscription
+ * that recovered.
+ */
+export function newPaidMember(
+  previous: BillingAccount | null,
+  next: BillingAccount,
+  products: { annualProductId: string | null; foundingProductId: string | null },
+): { interval: "yearly" | "monthly"; founding: boolean } | null {
+  const wasPaying = previous !== null && previous.plan === "pro" && PAYING.has(previous.status);
+  const isPaying = next.plan === "pro" && PAYING.has(next.status);
+  if (!isPaying || wasPaying) return null;
+  const recovered = previous !== null && previous.providerSubscriptionId === next.providerSubscriptionId
+    && FAILED.has(previous.status);
+  if (recovered) return null;
+  return {
+    interval: intervalOf(next, products),
+    founding: products.foundingProductId !== null && next.productId === products.foundingProductId,
+  };
+}
+
 function slackLineForBillingEvent(event: LifecycleEvent, email: string): string | null {
   switch (event.name) {
-    case LIFECYCLE_EVENTS.subscriptionStarted: {
-      const founding = event.properties?.founding === true ? " (founding)" : "";
-      return `New Pro member: ${email}, ${event.properties?.interval ?? "monthly"}${founding}`;
-    }
     case LIFECYCLE_EVENTS.paymentFailed:
       return `Payment failed: ${email}`;
     case LIFECYCLE_EVENTS.subscriptionCancelled:

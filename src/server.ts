@@ -213,14 +213,13 @@ function markWelcomedInMemory(userId: string): void {
 
 // Lifecycle emails and operator pings (src/lifecycle.ts). Off unless
 // LOOPS_API_KEY / TROVE_SLACK_WEBHOOK_URL are set.
-const lifecycle = new Lifecycle(lifecycleConfigFromEnv());
+const lifecycle = new Lifecycle(lifecycleConfigFromEnv(loops));
 const lifecycleProducts = {
   annualProductId: billing?.proAnnualProductId ?? null,
   foundingProductId: billing?.proFoundingProductId ?? null,
 };
 userStore?.onLifecycle({
   userCreated: (user) => void lifecycle.userCreated(user),
-  accessGranted: (user) => void lifecycle.accessGranted(user),
 });
 
 /** Run a metered check; when it refuses, tell the lifecycle once before rethrowing. */
