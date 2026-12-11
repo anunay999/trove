@@ -68,7 +68,7 @@ import {
   reciprocalRankFusion,
   reportSearchArm,
 } from "./retrievalPolicy.js";
-import { isTextUnit, type SearchObserver, sha256, type CleanupCandidatesResult, type DeleteSourcesResult, type GraphEvent, type GraphEventFeed, type GraphEventStats, type MemoryDay, type ReconcileFlag, type GraphJob, type GraphOperationContext, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodNode, type NeighborhoodResult, type ProjectResult, type ReadResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch } from "./graphCore.js";
+import { isTextUnit, type SearchObserver, sha256, type CleanupCandidatesResult, type DeleteSourcesResult, type GraphEvent, type GraphEventFeed, type GraphEventStats, type MemoryDay, type MemoryTimestamp, type ReconcileFlag, type GraphJob, type GraphOperationContext, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodNode, type NeighborhoodResult, type ProjectResult, type ReadResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch } from "./graphCore.js";
 import {
   CLEANUP_MAX_NOTES,
   CLEANUP_MAX_SOURCES,
@@ -1386,6 +1386,27 @@ export class InMemoryGraphStore implements GraphStore {
     return [...counts.entries()]
       .map(([date, memories]) => ({ date, memories }))
       .sort((left, right) => left.date.localeCompare(right.date));
+  }
+
+  memoryTimestamps(): MemoryTimestamp[] {
+    const firstWrite = new Map<string, string>();
+    for (const revision of this.revisions.values()) {
+      const current = firstWrite.get(revision.nodeId);
+      if (current === undefined || revision.createdAt < current) {
+        firstWrite.set(revision.nodeId, revision.createdAt);
+      }
+    }
+    const rows: MemoryTimestamp[] = [];
+    for (const node of this.nodes.values()) {
+      if (this.deletedNodeIds.has(node.id)) continue;
+      rows.push({
+        id: node.id,
+        type: node.type,
+        createdAt: firstWrite.get(node.id) ?? node.updatedAt,
+      });
+    }
+    rows.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+    return rows;
   }
 
   exportGraph(_context?: GraphOperationContext, options?: { includeContent?: boolean; includeViews?: boolean }): GraphSnapshot {

@@ -118,6 +118,9 @@ export type GraphEventStats = {
  */
 export type MemoryDay = { date: string; memories: number };
 
+/** Per-node type and first-write timestamp for real composition timeline bucketing. */
+export type MemoryTimestamp = { id: string; type: GraphNode["type"]; createdAt: string };
+
 /**
  * Row counts for the two owner types the embedding backfill touches.
  *
@@ -620,6 +623,8 @@ export type GraphStore = {
   leaderboard(context?: GraphOperationContext, options?: LeaderboardOptions): MaybePromise<LeaderboardEntry[]>;
   /** UTC day buckets of first-written memories, ascending; empty days absent. */
   memoryDays(context?: GraphOperationContext): MaybePromise<MemoryDay[]>;
+  /** Live nodes with their type and first-write timestamp, ascending by createdAt. */
+  memoryTimestamps(context?: GraphOperationContext): MaybePromise<MemoryTimestamp[]>;
   lint(context?: GraphOperationContext): MaybePromise<GraphLintReport>;
   /**
    * Settle any buffered activation bumps. Reads strengthen a node's activation

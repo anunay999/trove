@@ -9,6 +9,7 @@ import { Overview } from "@/pages/Overview";
 const GraphView = lazy(() => import("@/pages/GraphView").then((m) => ({ default: m.GraphView })));
 import { Landing } from "@/pages/Landing";
 import { Agents } from "@/pages/Agents";
+import { UsageActivity } from "@/pages/UsageActivity";
 import { Settings, type SettingsSection } from "@/pages/Settings";
 import { WaitlistGate } from "@/pages/WaitlistGate";
 import { Gauge, KeyRound, ShieldCheck } from "lucide-react";
@@ -40,15 +41,15 @@ type Tab = "overview" | "graph" | "agents" | "usage" | "keys" | "settings" | "ad
 // tests/web-routes.test.ts enforces 1-to-1 sync.
 const TABS: Tab[] = ["overview", "graph", "agents", "usage", "keys", "settings", "admin"];
 
-const SETTINGS_TABS = new Set<Tab>(["usage", "keys", "settings", "admin"]);
+const SETTINGS_TABS = new Set<Tab>(["keys", "settings", "admin"]);
 
 function isSettingsTab(candidate: Tab): boolean {
   return SETTINGS_TABS.has(candidate);
 }
 
 function settingsSectionFor(candidate: Tab): SettingsSection {
-  if (candidate === "keys" || candidate === "admin") return candidate;
-  return "usage";
+  if (candidate === "admin") return "admin";
+  return "keys";
 }
 
 /** Quick account shortcuts in the Clerk avatar dropdown. */
@@ -76,8 +77,14 @@ function searchWithoutOverviewParams(search: string): string {
   const params = new URLSearchParams(search);
   params.delete("scope");
   params.delete("brief");
+  params.delete("node");
   const next = params.toString();
   return next ? `?${next}` : "";
+}
+
+function nodeIdFromSearch(search: string): string | null {
+  const raw = new URLSearchParams(search).get("node")?.trim();
+  return raw ? raw : null;
 }
 
 const clerkEnabled = !!import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
@@ -100,7 +107,11 @@ export default function App() {
   // The app is dark only; components still take `dark` so their palettes stay explicit.
   const dark = true;
   const [stats, setStats] = useState<Stats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
   const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
+  const [graphFocusNodeId, setGraphFocusNodeId] = useState<string | null>(() =>
+    nodeIdFromSearch(window.location.search),
+  );
   // A "view as" that the API refused bounces back to yourself on reload; this
   // carries the reason across so the switcher is not silently inert.
   const [error, setError] = useState<string | null>(() => takeImpersonationBounce());
@@ -114,7 +125,7 @@ export default function App() {
   const [probedTeam, setProbedTeam] = useState(false);
   const hasTeam = !!(me?.hasTeam ?? probedTeam);
   // Agents reads lint from the same stats, and that is always your own graph.
-  const statsScope = hasTeam && tab === "overview" ? overviewScope : "mine";
+  const statsScope = hasTeam && (tab === "overview" || tab === "usage") ? overviewScope : "mine";
   const snapshotScope = hasTeam ? graphScope : "mine";
   const [signedIn, setSignedIn] = useState(false);
   const [drawer, setDrawer] = useState<{ open: boolean; mode: "sign-in" | "sign-up"; email?: string }>({ open: false, mode: "sign-in" });
@@ -195,6 +206,7 @@ export default function App() {
   const loadStats = useCallback(async () => {
     const seq = (statsSeq.current += 1);
     setError(null);
+    setStatsLoading(true);
     try {
       const statsResult = await fetchStats(statsScope);
       if (seq !== statsSeq.current) return;
@@ -202,6 +214,8 @@ export default function App() {
     } catch (cause) {
       if (seq !== statsSeq.current) return;
       setError(cause instanceof Error ? cause.message : "Failed to load Trove stats.");
+    } finally {
+      if (seq === statsSeq.current) setStatsLoading(false);
     }
   }, [statsScope]);
 
@@ -228,7 +242,7 @@ export default function App() {
 
   useEffect(() => {
     if (!canLoad) return;
-    if (tab === "overview" || tab === "agents") void loadStats();
+    if (tab === "overview" || tab === "agents" || tab === "usage") void loadStats();
   }, [canLoad, tab, loadStats]);
 
   useEffect(() => {
@@ -288,7 +302,7 @@ export default function App() {
     ? (isAdmin
         ? ["overview", "graph", "agents", "usage", "keys", "settings", "admin"]
         : ["overview", "graph", "agents", "usage", "keys", "settings"])
-    : ["overview", "graph", "agents"];
+    : ["overview", "graph", "agents", "usage"];
   // "View as" is a lens on another member's graph; account settings, billing,
   // API keys, and admin controls belong to your own account.
   const tabs: Tab[] = impersonating
@@ -296,13 +310,14 @@ export default function App() {
     : allTabs;
   const activeTab: Tab = tabs.includes(tab) ? tab : "overview";
   const accountMenu = clerkEnabled && !isFrontDoor && signedIn;
-  // Primary header destinations: Overview, Graph, Agents, and (when signed in) Settings.
+  // Primary header destinations: Overview, Graph, Agents, Usage, and (when signed in) Settings.
   const navTabs: Array<{ id: Tab; label: string; active: boolean }> = [
     { id: "overview", label: "Overview", active: activeTab === "overview" },
     { id: "graph", label: "Graph", active: activeTab === "graph" },
     { id: "agents", label: "Agents", active: activeTab === "agents" },
-    ...(tabs.includes("usage")
-      ? [{ id: "usage" as const, label: "Settings", active: isSettingsTab(activeTab) }]
+    { id: "usage", label: "Usage", active: activeTab === "usage" },
+    ...(tabs.includes("keys")
+      ? [{ id: "keys" as const, label: "Settings", active: isSettingsTab(activeTab) }]
       : []),
   ];
 
@@ -310,8 +325,9 @@ export default function App() {
   // forward walk the tabs instead of walking out of the app.
   const selectTab = useCallback((next: Tab, hash = "") => {
     setTab(next);
+    if (next === "graph") setGraphFocusNodeId(null);
     const nextPath = pathForTab(next);
-    const nextSearch = next === "overview"
+    const nextSearch = next === "overview" || next === "usage"
       ? (overviewScope === "team" ? "?scope=team" : "")
       : searchWithoutOverviewParams(window.location.search);
     if (
@@ -325,6 +341,16 @@ export default function App() {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
   }, [overviewScope]);
+
+  const exploreInGraph = useCallback((nodeId: string) => {
+    if (statsScope === "team" && hasTeam) setGraphScope("team");
+    setGraphFocusNodeId(nodeId);
+    setTab("graph");
+    const nextUrl = `/graph?node=${encodeURIComponent(nodeId)}`;
+    if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+      window.history.pushState(null, "", nextUrl);
+    }
+  }, [statsScope, hasTeam]);
 
   const accountMenuItems: AccountMenuItem[] = tabs.flatMap((candidate) => {
     const item = MENU_TABS[candidate];
@@ -351,6 +377,7 @@ export default function App() {
     const onPopState = () => {
       setTab(tabFromPath(window.location.pathname));
       setOverviewScope(overviewScopeFromSearch(window.location.search));
+      setGraphFocusNodeId(nodeIdFromSearch(window.location.search));
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -480,7 +507,7 @@ export default function App() {
             </nav>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3 sm:flex-1 sm:justify-end">
-            {dashboardReady && !showLanding && (activeTab === "overview" || activeTab === "graph") && (
+            {dashboardReady && !showLanding && (activeTab === "overview" || activeTab === "graph" || activeTab === "usage") && (
               <button
                 type="button"
                 onClick={() => void load()}
@@ -657,8 +684,9 @@ export default function App() {
               if (statsScope === "team" && hasTeam) setGraphScope("team");
               selectTab("graph");
             }}
+            onExploreInGraph={exploreInGraph}
             onOpenAgents={() => selectTab("agents")}
-            onOpenUsage={tabs.includes("usage") ? () => selectTab("usage") : undefined}
+            onOpenUsage={() => selectTab("usage")}
           />
         </main>
       ) : activeTab === "graph" ? (
@@ -671,6 +699,7 @@ export default function App() {
               layoutOwner={layoutOwner && snapshotScope !== "mine" ? `${layoutOwner}~${snapshotScope}` : layoutOwner}
               scope={snapshotScope}
               onScopeChange={hasTeam ? changeGraphScope : undefined}
+              initialNodeId={graphFocusNodeId}
               onNavigateUsage={tabs.includes("usage") ? (hash) => selectTab("usage", hash ?? "") : undefined}
             />
           </Suspense>
@@ -678,6 +707,16 @@ export default function App() {
       ) : activeTab === "agents" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
           <Agents stats={stats} onOpenKeys={tabs.includes("keys") ? () => selectTab("keys") : undefined} />
+        </main>
+      ) : activeTab === "usage" ? (
+        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
+          <UsageActivity
+            stats={stats}
+            statsLoading={statsLoading}
+            scope={statsScope}
+            onScopeChange={hasTeam ? changeOverviewScope : undefined}
+            hasAccountSettings={hasAccountSettings && !impersonating}
+          />
         </main>
       ) : (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
@@ -688,6 +727,7 @@ export default function App() {
             canViewAdmin={tabs.includes("admin")}
             selfClerkUserId={identity?.clerkUserId}
             onOpenAgents={() => selectTab("agents")}
+            onOpenUsage={() => selectTab("usage")}
           />
         </main>
       )}

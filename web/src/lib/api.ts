@@ -54,6 +54,20 @@ export type Scope = "mine" | "team" | "all";
 
 export type CountRow = { key: string; count: number };
 
+export interface DotSwarmSeries {
+  key: string;
+  label: string;
+  hint?: string;
+  total: number;
+  buckets: number[];
+}
+
+export interface DotSwarmData {
+  axisLabel: string;
+  labels: string[];
+  series: DotSwarmSeries[];
+}
+
 export type LeaderboardEntry = {
   id: string;
   name: string;
@@ -136,8 +150,12 @@ export type Stats = {
       message: string;
     }>;
   };
+  compositionSwarm?: DotSwarmData;
+  vitalitySwarm?: DotSwarmData;
   leaderboard?: LeaderboardEntry[];
 };
+
+export type StatsResponse = Stats;
 
 export type TextUnitEvidence = {
   id: string;

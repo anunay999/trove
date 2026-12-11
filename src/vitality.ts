@@ -406,3 +406,288 @@ export function summarizeVitality(
 ): VitalitySummary {
   return classifyGraphVitality(nodes, edges, lintFindings, now).summary;
 }
+
+export interface DotSwarmSeries {
+  key: string;
+  label: string;
+  hint?: string;
+  total: number;
+  buckets: number[];
+}
+
+export interface DotSwarmData {
+  axisLabel: string;
+  labels: string[];
+  series: DotSwarmSeries[];
+}
+
+const SWARM_BUCKET_COUNT = 24;
+const HOUR_MS = 60 * 60 * 1000;
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const NODE_TYPE_META: Record<string, { label: string; hint: string }> = {
+  claim: { label: "Claim", hint: "Facts & assertions" },
+  entity: { label: "Entity", hint: "Named concepts & subjects" },
+  decision: { label: "Decision", hint: "Choices & rationale" },
+  project: { label: "Project", hint: "Initiatives & workstreams" },
+  pattern: { label: "Pattern", hint: "Reusable workflows" },
+  domain: { label: "Domain", hint: "Knowledge areas" },
+  person: { label: "Person", hint: "People & collaborators" },
+  infrastructure: { label: "Infra", hint: "Systems & services" },
+  task: { label: "Task", hint: "Action items" },
+  question: { label: "Question", hint: "Open questions" },
+  community: { label: "Topic", hint: "Topic clusters" },
+  view: { label: "View", hint: "Saved views" },
+};
+
+function emptySwarmBuckets(): number[] {
+  return Array.from({ length: SWARM_BUCKET_COUNT }, () => 0);
+}
+
+function formatNodeTypeMeta(key: string): { label: string; hint?: string } {
+  const known = NODE_TYPE_META[key];
+  if (known) return known;
+  return {
+    label: key.replaceAll("_", " ").replace(/^\w/, (c) => c.toUpperCase()),
+  };
+}
+
+function formatUtcMonthDay(ms: number, includeYear = false): string {
+  const date = new Date(ms);
+  const base = `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
+  return includeYear ? `${base} '${String(date.getUTCFullYear()).slice(-2)}` : base;
+}
+
+function formatUtcHour(ms: number): string {
+  const date = new Date(ms);
+  return `${String(date.getUTCHours()).padStart(2, "0")}:00`;
+}
+
+function formatUtcDayHour(ms: number): string {
+  const date = new Date(ms);
+  return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()} ${String(date.getUTCHours()).padStart(2, "0")}h`;
+}
+
+/**
+ * Bucket live memories by top node types across 24 real time intervals.
+ *
+ * Uses up to 4 tracks: when >4 distinct types exist, top 3 get dedicated
+ * tracks and the rest fold into "Other" so every memory is accounted for
+ * (`sum(buckets) === total`). Adapts the 24-column axis to the graph's real
+ * span (24h, 2-12d, 24d, or full date span) with outlier folding so rare
+ * ancient imports never compress recent history into a single column.
+ */
+export function buildCompositionSwarm(
+  rows: ReadonlyArray<{ type: GraphNode["type"]; createdAt: string }>,
+  now: Date = new Date(),
+): DotSwarmData {
+  const nowMs = now.getTime();
+  const todayStartMs = Math.floor(nowMs / DAY_MS) * DAY_MS;
+
+  if (rows.length === 0) {
+    const startDayMs = todayStartMs - (SWARM_BUCKET_COUNT - 1) * DAY_MS;
+    return {
+      axisLabel: "Last 24 days",
+      labels: Array.from({ length: SWARM_BUCKET_COUNT }, (_, i) =>
+        formatUtcMonthDay(startDayMs + i * DAY_MS),
+      ),
+      series: [],
+    };
+  }
+
+  const parsed = rows.map((row) => {
+    const raw = parseMs(row.createdAt);
+    const ms = raw === null ? nowMs : Math.min(nowMs, raw);
+    return { type: row.type, ms };
+  });
+
+  const sortedMs = parsed.map((row) => row.ms).sort((a, b) => a - b);
+  const rawMinMs = sortedMs[0] ?? nowMs;
+  let anchorMs = rawMinMs;
+  let hasOlderFold = false;
+  if (sortedMs.length >= 20) {
+    const p05Ms = sortedMs[Math.floor(sortedMs.length * 0.05)] ?? rawMinMs;
+    const p05Span = Math.max(0, nowMs - p05Ms);
+    if (p05Span > 0 && nowMs - rawMinMs > 3 * p05Span) {
+      anchorMs = p05Ms;
+      hasOlderFold = true;
+    }
+  }
+  const spanMs = Math.max(0, nowMs - anchorMs);
+
+  let axisLabel: string;
+  let labels: string[];
+  let bucketFor: (ms: number) => number;
+
+  if (spanMs < DAY_MS) {
+    const endHourMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS + HOUR_MS;
+    const startHourMs = endHourMs - SWARM_BUCKET_COUNT * HOUR_MS;
+    axisLabel = hasOlderFold ? "Last 24 hours (incl. earlier)" : "Last 24 hours";
+    labels = Array.from({ length: SWARM_BUCKET_COUNT }, (_, i) => {
+      const label = formatUtcHour(startHourMs + i * HOUR_MS);
+      return i === 0 && hasOlderFold ? `≤${label}` : label;
+    });
+    bucketFor = (ms) =>
+      ms < startHourMs
+        ? 0
+        : Math.min(SWARM_BUCKET_COUNT - 1, Math.floor((ms - startHourMs) / HOUR_MS));
+  } else if (spanMs >= 12 * DAY_MS && spanMs <= SWARM_BUCKET_COUNT * DAY_MS) {
+    const startDayMs = todayStartMs - (SWARM_BUCKET_COUNT - 1) * DAY_MS;
+    axisLabel = hasOlderFold ? "Last 24 days (incl. earlier)" : "Last 24 days";
+    labels = Array.from({ length: SWARM_BUCKET_COUNT }, (_, i) => {
+      const label = formatUtcMonthDay(startDayMs + i * DAY_MS);
+      return i === 0 && hasOlderFold ? `≤${label}` : label;
+    });
+    bucketFor = (ms) =>
+      ms < startDayMs
+        ? 0
+        : Math.min(SWARM_BUCKET_COUNT - 1, Math.floor((ms - startDayMs) / DAY_MS));
+  } else if (spanMs < 12 * DAY_MS) {
+    const stepMs = spanMs / SWARM_BUCKET_COUNT;
+    const daysSpan = Math.max(2, Math.ceil(spanMs / DAY_MS));
+    axisLabel = hasOlderFold ? `Last ${daysSpan} days (incl. earlier)` : `Last ${daysSpan} days`;
+    labels = Array.from({ length: SWARM_BUCKET_COUNT }, (_, i) => {
+      const label = formatUtcDayHour(anchorMs + (i + 0.5) * stepMs);
+      return i === 0 && hasOlderFold ? `≤${label}` : label;
+    });
+    bucketFor = (ms) =>
+      ms <= anchorMs
+        ? 0
+        : Math.min(SWARM_BUCKET_COUNT - 1, Math.floor(((ms - anchorMs) / spanMs) * SWARM_BUCKET_COUNT));
+  } else {
+    const startDayMs = Math.floor(anchorMs / DAY_MS) * DAY_MS;
+    const endDayMs = todayStartMs + DAY_MS;
+    const totalSpanMs = Math.max(DAY_MS, endDayMs - startDayMs);
+    const stepMs = totalSpanMs / SWARM_BUCKET_COUNT;
+    const includeYear = totalSpanMs > 300 * DAY_MS;
+    axisLabel = `${formatUtcMonthDay(startDayMs, includeYear)} – ${formatUtcMonthDay(nowMs, includeYear)}`;
+    labels = Array.from({ length: SWARM_BUCKET_COUNT }, (_, i) => {
+      const label = formatUtcMonthDay(startDayMs + (i + 0.5) * stepMs, includeYear);
+      return i === 0 && hasOlderFold ? `≤${label}` : label;
+    });
+    bucketFor = (ms) =>
+      ms <= startDayMs
+        ? 0
+        : Math.min(SWARM_BUCKET_COUNT - 1, Math.floor(((ms - startDayMs) / totalSpanMs) * SWARM_BUCKET_COUNT));
+  }
+
+  const typeCounts = new Map<string, number>();
+  for (const row of parsed) {
+    typeCounts.set(row.type, (typeCounts.get(row.type) ?? 0) + 1);
+  }
+  const rankedTypes = [...typeCounts.entries()]
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    .map(([type]) => type);
+
+  const hasOther = rankedTypes.length > 4;
+  const primaryTypes = hasOther ? rankedTypes.slice(0, 3) : rankedTypes;
+  const trackIndexByType = new Map<string, number>();
+  const series: DotSwarmSeries[] = primaryTypes.map((type, idx) => {
+    trackIndexByType.set(type, idx);
+    const meta = formatNodeTypeMeta(type);
+    return {
+      key: type,
+      label: meta.label,
+      ...(meta.hint ? { hint: meta.hint } : {}),
+      total: 0,
+      buckets: emptySwarmBuckets(),
+    };
+  });
+
+  if (hasOther) {
+    const otherCount = rankedTypes.length - 3;
+    series.push({
+      key: "other",
+      label: "Other",
+      hint: `${otherCount} other type${otherCount === 1 ? "" : "s"}`,
+      total: 0,
+      buckets: emptySwarmBuckets(),
+    });
+  }
+
+  for (const row of parsed) {
+    const trackIdx = trackIndexByType.get(row.type) ?? (hasOther ? 3 : -1);
+    if (trackIdx < 0) continue;
+    const track = series[trackIdx]!;
+    const bucketIdx = bucketFor(row.ms);
+    track.buckets[bucketIdx] = (track.buckets[bucketIdx] ?? 0) + 1;
+    track.total += 1;
+  }
+
+  return { axisLabel, labels, series };
+}
+
+/**
+ * Bucket classified nodes across 4 unmistakable vitality tracks over 24 real
+ * vitality-score bands (0% → 100%).
+ *
+ * `contested` and `superseded` combine into the `attention` ("Needs review")
+ * track so all 4 tracks partition 100% of non-view memories cleanly and show
+ * thriving memories clustered on the right while fading/attention ones trail
+ * across the lower score bands.
+ */
+export function buildVitalitySwarm(byNodeId: Map<string, NodeVitality>): DotSwarmData {
+  const labels = Array.from({ length: SWARM_BUCKET_COUNT }, (_, i) => {
+    const lo = Math.round((i / SWARM_BUCKET_COUNT) * 100);
+    const hi = Math.round(((i + 1) / SWARM_BUCKET_COUNT) * 100);
+    return `${lo}–${hi}%`;
+  });
+
+  const series: DotSwarmSeries[] = [
+    {
+      key: "thriving",
+      label: "Thriving",
+      hint: "Recalled or updated recently",
+      total: 0,
+      buckets: emptySwarmBuckets(),
+    },
+    {
+      key: "steady",
+      label: "Steady",
+      hint: "Healthy & grounded",
+      total: 0,
+      buckets: emptySwarmBuckets(),
+    },
+    {
+      key: "fading",
+      label: "Going stale",
+      hint: "Untouched & decaying",
+      total: 0,
+      buckets: emptySwarmBuckets(),
+    },
+    {
+      key: "attention",
+      label: "Needs review",
+      hint: "Replaced, weak, or conflicted",
+      total: 0,
+      buckets: emptySwarmBuckets(),
+    },
+  ];
+
+  const trackForState = (state: VitalityState): number => {
+    switch (state) {
+      case "thriving":
+        return 0;
+      case "steady":
+        return 1;
+      case "fading":
+        return 2;
+      case "contested":
+      case "superseded":
+        return 3;
+    }
+  };
+
+  for (const vitality of byNodeId.values()) {
+    const track = series[trackForState(vitality.state)]!;
+    const bucketIdx = Math.min(SWARM_BUCKET_COUNT - 1, Math.floor(clamp01(vitality.vitalityScore) * SWARM_BUCKET_COUNT));
+    track.buckets[bucketIdx] = (track.buckets[bucketIdx] ?? 0) + 1;
+    track.total += 1;
+  }
+
+  return {
+    axisLabel: "Vitality score (0% → 100%)",
+    labels,
+    series,
+  };
+}

@@ -1,9 +1,8 @@
-import { Gauge, KeyRound, ShieldCheck } from "lucide-react";
-import { PlanCard } from "@/components/PlanCard";
+import { ArrowUpRight, Gauge, KeyRound, ShieldCheck } from "lucide-react";
 import { ApiKeys } from "@/pages/ApiKeys";
 import { Admin } from "@/pages/Admin";
 
-export type SettingsSection = "usage" | "keys" | "admin";
+export type SettingsSection = "keys" | "admin";
 
 type NavItem = {
   id: SettingsSection;
@@ -17,7 +16,6 @@ type NavGroup = {
 };
 
 const SECTION_TITLE: Record<SettingsSection, string> = {
-  usage: "Usage & billing",
   keys: "API keys",
   admin: "Admin",
 };
@@ -29,6 +27,7 @@ export function Settings({
   canViewAdmin,
   selfClerkUserId,
   onOpenAgents,
+  onOpenUsage,
 }: {
   section: SettingsSection;
   onSectionChange: (next: SettingsSection) => void;
@@ -36,15 +35,15 @@ export function Settings({
   canViewAdmin: boolean;
   selfClerkUserId?: string;
   onOpenAgents?: () => void;
+  onOpenUsage?: () => void;
 }) {
   const groups: NavGroup[] = [
-    {
-      heading: "Workspace",
-      items: [
-        { id: "usage", label: "Usage & billing", icon: <Gauge className="size-4" /> },
-        ...(canViewKeys ? [{ id: "keys" as const, label: "API keys", icon: <KeyRound className="size-4" /> }] : []),
-      ],
-    },
+    ...(canViewKeys
+      ? [{
+          heading: "Workspace",
+          items: [{ id: "keys" as const, label: "API keys", icon: <KeyRound className="size-4" /> }],
+        }]
+      : []),
     ...(canViewAdmin
       ? [{
           heading: "Administration",
@@ -54,7 +53,9 @@ export function Settings({
   ];
 
   const allItems = groups.flatMap((group) => group.items);
-  const active: SettingsSection = allItems.some((item) => item.id === section) ? section : "usage";
+  const active: SettingsSection = allItems.some((item) => item.id === section)
+    ? section
+    : (allItems[0]?.id ?? "keys");
 
   return (
     <div className="flex flex-col gap-6 md:flex-row md:gap-12">
@@ -88,6 +89,22 @@ export function Settings({
               })}
             </div>
           ))}
+
+          {onOpenUsage ? (
+            <div className="flex shrink-0 items-center gap-1.5 md:flex-col md:items-stretch md:gap-1 md:border-t md:pt-4">
+              <button
+                type="button"
+                onClick={onOpenUsage}
+                className="flex shrink-0 items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Gauge className="size-4" aria-hidden />
+                  Usage &amp; billing
+                </span>
+                <ArrowUpRight className="size-3.5 opacity-60" aria-hidden />
+              </button>
+            </div>
+          ) : null}
         </nav>
       </aside>
 
@@ -98,9 +115,7 @@ export function Settings({
           <span className="text-foreground">{SECTION_TITLE[active]}</span>
         </div>
 
-        {active === "usage" ? (
-          <PlanCard />
-        ) : active === "keys" ? (
+        {active === "keys" ? (
           <ApiKeys onOpenAgents={onOpenAgents} />
         ) : (
           <Admin selfClerkUserId={selfClerkUserId} />

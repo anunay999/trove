@@ -2,92 +2,285 @@
   position: relative;
   color: var(--foreground);
   --r-sig: var(--cta-bg, #10b981);
+  --r-warn: var(--signal, #e3a15f);
   --r-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.rings[data-live] {
+  cursor: grabbing;
 }
 .rings svg {
   display: block;
   overflow: visible;
 }
 
-.rings-guides circle {
+/* ── concentric guide rings ── */
+.rings-guides circle,
+.rings-guides ellipse {
   fill: none;
-  stroke: var(--border);
-  stroke-dasharray: 2 6;
+  stroke: color-mix(in srgb, var(--foreground) 14%, var(--background));
+  stroke-width: 1;
+  stroke-dasharray: 2 5;
   stroke-linecap: round;
 }
+.rings-guides .rings-guide-islands {
+  stroke: color-mix(in srgb, var(--foreground) 7%, var(--background));
+  stroke-dasharray: 1 7;
+}
 .rings-guides text {
-  fill: var(--muted-foreground);
+  fill: color-mix(in srgb, var(--muted-foreground) 72%, var(--background));
   font-family: var(--font-mono);
   font-size: 10px;
-  opacity: 0.7;
 }
 
+/* ── spokes: opaque color-mix dimming (no overlapping alpha mud) ── */
 .rings-link {
+  --ring-edge-color: color-mix(in srgb, var(--foreground) 24%, var(--background));
+  --ring-edge-mix: 100%;
   fill: none;
-  stroke: color-mix(in srgb, var(--foreground) 18%, transparent);
+  stroke: color-mix(in srgb, var(--ring-edge-color) var(--ring-edge-mix), var(--background));
   stroke-width: 1;
-  transition: stroke 200ms, opacity 200ms, d 650ms var(--r-ease);
+  stroke-linecap: round;
+  transition: stroke 180ms ease, stroke-width 180ms var(--r-ease);
 }
-.rings-link[data-cold] { opacity: 0.25; }
+.rings-link[data-status="review"] {
+  --ring-edge-color: color-mix(in srgb, var(--r-warn) 76%, var(--background));
+  stroke-width: 1.15;
+  stroke-dasharray: 2 3;
+}
+.rings-link[data-cold] {
+  --ring-edge-mix: 24%;
+}
 .rings-link[data-lit] {
-  stroke: var(--r-sig);
-  stroke-width: 1.6;
+  --ring-edge-color: var(--r-sig);
+  --ring-edge-mix: 100%;
+  stroke-width: 1.75;
   stroke-dasharray: 4 5;
-  opacity: 1;
   animation: rings-flow 900ms linear infinite;
+}
+.rings-link[data-lit][data-status="review"] {
+  --ring-edge-color: var(--r-warn);
+  stroke-width: 1.85;
+  stroke-dasharray: 2 3;
+  animation: rings-flow-short 900ms linear infinite;
 }
 @keyframes rings-flow {
   to { stroke-dashoffset: 18; }
 }
+@keyframes rings-flow-short {
+  to { stroke-dashoffset: 10; }
+}
 
+/* ── nodes: concentric status rings + color-mix dimming ── */
 .rings-node {
+  --ring-mix: 100%;
+  --ring-label-mix: 100%;
   cursor: pointer;
   outline: none;
-  transition: transform 650ms var(--r-ease), opacity 200ms;
-  animation: rings-in 500ms var(--r-ease) both;
+  transition: transform 650ms var(--r-ease);
+  animation: rings-in 420ms var(--r-ease) both;
 }
-.rings-node[data-depth="0"] { cursor: default; }
-.rings-node[data-dim] { opacity: 0.3; }
+.rings[data-live] .rings-node {
+  transition: none;
+}
+.rings-node[data-depth="0"] {
+  cursor: default;
+}
+.rings-node[data-dim] {
+  --ring-mix: 24%;
+  --ring-label-mix: 24%;
+}
 @keyframes rings-in {
   from { opacity: 0; }
 }
-.rings-dot {
-  fill: var(--k);
-  stroke: var(--background);
-  stroke-width: 2;
-  transition: r 200ms var(--r-ease);
+
+.rings-mark {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: scale 180ms var(--r-ease);
 }
-.rings-node[data-hot] .rings-dot,
-.rings-node:focus-visible .rings-dot {
+.rings-node[data-hot]:not([data-depth="0"]) .rings-mark,
+.rings-node[data-front]:not([data-depth="0"]) .rings-mark {
+  scale: 1.16;
+}
+
+.rings-dot {
+  fill: color-mix(in srgb, var(--ring-node-color) var(--ring-mix), var(--background));
+  stroke: var(--background);
+  stroke-width: 1.5;
+  transition: fill 180ms ease, stroke 180ms ease;
+}
+
+/* Healthy / active node: solid outer ring with concentric background gap */
+.rings-status-ring {
+  fill: var(--background);
+  stroke: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--foreground) 44%, var(--background)) var(--ring-mix),
+    var(--background)
+  );
+  stroke-width: 1.25;
+  transition: stroke 180ms ease, stroke-width 180ms ease;
+}
+.rings-status-ring[data-thriving] {
+  stroke: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--foreground) 66%, var(--background)) var(--ring-mix),
+    var(--background)
+  );
+}
+
+/* Fading / contested / superseded node: amber dotted outer halo */
+.rings-status-review {
+  fill: var(--background);
+  stroke: color-mix(in srgb, var(--r-warn) var(--ring-mix), var(--background));
+  stroke-width: 1.35;
+  stroke-dasharray: 1.5 2;
+  transition: stroke 180ms ease, stroke-width 180ms ease;
+}
+
+.rings-node[data-hot] .rings-status-ring,
+.rings-node:focus-visible .rings-status-ring {
   stroke: var(--foreground);
   stroke-width: 1.5;
 }
-.rings-node[data-depth="1"][data-hot] .rings-dot { r: 13px; }
-.rings-node[data-depth="2"][data-hot] .rings-dot { r: 9px; }
+.rings-node[data-front] .rings-status-ring {
+  stroke: var(--r-sig);
+  stroke-width: 1.65;
+}
+.rings-node[data-hot] .rings-status-review,
+.rings-node[data-front] .rings-status-review,
+.rings-node:focus-visible .rings-status-review {
+  stroke: var(--r-warn);
+  stroke-width: 1.65;
+}
+
 .rings-halo {
-  fill: color-mix(in srgb, var(--k) 14%, transparent);
-  stroke: color-mix(in srgb, var(--k) 40%, transparent);
-  stroke-width: 1;
+  fill: color-mix(in srgb, var(--ring-node-color) 12%, var(--background));
+  stroke: color-mix(in srgb, var(--ring-node-color) 42%, var(--background));
+  stroke-width: 1.25;
   transform-box: fill-box;
   transform-origin: center;
   animation: rings-breathe 3.2s ease-in-out infinite;
 }
-@keyframes rings-breathe {
-  50% { transform: scale(1.18); opacity: 0.55; }
+.rings-halo-review {
+  fill: color-mix(in srgb, var(--r-warn) 10%, var(--background));
+  stroke: color-mix(in srgb, var(--r-warn) 72%, var(--background));
+  stroke-dasharray: 2 3;
 }
+@keyframes rings-breathe {
+  50% { transform: scale(1.14); }
+}
+
+/* Live SSE emerald pulse ring + expanding ripple */
+.rings-live-ring {
+  fill: none;
+  stroke: var(--r-sig);
+  stroke-width: 1.6;
+  pointer-events: none;
+}
+.rings-live-ripple {
+  fill: none;
+  stroke: var(--r-sig);
+  stroke-width: 1.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  pointer-events: none;
+  animation: rings-live-pulse 1.9s var(--r-ease) forwards;
+}
+@keyframes rings-live-pulse {
+  0% { transform: scale(1); opacity: 0.85; }
+  100% { transform: scale(2.15); opacity: 0; }
+}
+
 .rings-chat {
   fill: none;
   stroke-width: 2;
 }
 
-.rings-label {
+/* ── outer disjoint islands (cluster hubs + 0-degree orphans) ── */
+.rings-island[data-island="cluster"] {
+  --ring-mix: 76%;
+  --ring-label-mix: 68%;
+}
+.rings-island[data-island="orphan"] {
+  --ring-mix: 58%;
+  --ring-label-mix: 56%;
+}
+.rings-island[data-dim] {
+  --ring-mix: 20%;
+  --ring-label-mix: 20%;
+}
+.rings-island[data-hot],
+.rings-island:focus-visible {
+  --ring-mix: 100%;
+  --ring-label-mix: 100%;
+}
+.rings-island[data-hot] .rings-mark,
+.rings-island:focus-visible .rings-mark {
+  scale: 1.22;
+}
+.rings-island-hit {
+  fill: transparent;
+  stroke: none;
+}
+.rings-island-halo {
+  fill: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--ring-node-color) 8%, var(--background)) var(--ring-mix),
+    var(--background)
+  );
+  stroke: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--foreground) 34%, var(--background)) var(--ring-mix),
+    var(--background)
+  );
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  transition: stroke 180ms ease, stroke-width 180ms ease, fill 180ms ease;
+}
+.rings-island[data-hot] .rings-island-halo:not(.rings-status-review),
+.rings-island:focus-visible .rings-island-halo:not(.rings-status-review) {
+  stroke: var(--foreground);
+  stroke-width: 1.35;
+  stroke-dasharray: none;
+}
+.rings-island-sat {
+  fill: color-mix(
+    in srgb,
+    var(--ring-sat-color, var(--ring-node-color)) var(--ring-mix),
+    var(--background)
+  );
+  stroke: var(--background);
+  stroke-width: 1;
+  pointer-events: none;
+  transition: fill 180ms ease;
+}
+.rings-label-island {
+  font-size: 10px;
+  fill: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--foreground) 76%, var(--background)) var(--ring-label-mix),
+    var(--background)
+  );
+}
+.rings-island[data-hot] .rings-label-island {
   fill: var(--foreground);
+}
+
+/* ── labels ── */
+.rings-label {
+  fill: color-mix(in srgb, var(--foreground) var(--ring-label-mix), var(--background));
   font-size: 11.5px;
   paint-order: stroke;
   stroke: var(--background);
   stroke-width: 4px;
   stroke-linejoin: round;
   pointer-events: none;
+  transition: fill 180ms ease;
 }
 .rings-label[data-depth="0"] {
   font-family: var(--font-display);
@@ -95,20 +288,31 @@
   font-weight: 500;
 }
 .rings-label[data-depth="2"] {
-  fill: var(--muted-foreground);
+  fill: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--foreground) 68%, var(--background)) var(--ring-label-mix),
+    var(--background)
+  );
   font-size: 10.5px;
 }
+.rings-label[data-struck] {
+  text-decoration: line-through;
+  stroke: none;
+  stroke-width: 0;
+  fill: color-mix(in srgb, var(--muted-foreground) var(--ring-label-mix), var(--background));
+}
 
+/* ── hover card ── */
 .rings-card {
   position: absolute;
   z-index: 3;
-  width: 240px;
+  width: 244px;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--popover) 92%, transparent);
+  background: color-mix(in srgb, var(--popover) 94%, transparent);
   backdrop-filter: blur(8px);
-  box-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.7);
+  box-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.72);
   pointer-events: none;
   font-size: 12px;
   animation: rings-card 180ms var(--r-ease);
@@ -124,10 +328,21 @@
   font-size: 11px;
   text-transform: capitalize;
 }
-.rings-card-dot {
+.rings-card-swatch {
   width: 7px;
   height: 7px;
-  border-radius: 999px;
+  border-radius: 2px;
+  flex: none;
+}
+.rings-card-status {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--r-warn) 42%, transparent);
+  background: color-mix(in srgb, var(--r-warn) 12%, transparent);
+  color: var(--r-warn);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: none;
 }
 .rings-card-hops {
   margin-left: auto;
@@ -139,6 +354,10 @@
   font-size: 13.5px;
   font-weight: 500;
   line-height: 1.35;
+}
+.rings-card-title[data-struck] {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
 }
 .rings-card-via {
   margin-top: 6px;
@@ -153,34 +372,10 @@
   margin-top: 8px;
   color: var(--muted-foreground);
   font-size: 11px;
-  opacity: 0.8;
+  opacity: 0.82;
 }
 
-.rings-foot {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rings-node,
-  .rings-link { transition-duration: 1ms; }
-  .rings-halo,
-  .rings-link[data-lit] { animation: none; }
-}
-
-/* ── the dial ── */
-
-.rings { cursor: grab; touch-action: none; user-select: none; }
-.rings[data-live] { cursor: grabbing; }
-.rings[data-live] .rings-node { transition: opacity 200ms; }
-.rings[data-live] .rings-link { transition: stroke 200ms, opacity 200ms; }
-.rings-node[data-front] .rings-dot { stroke: var(--r-sig); stroke-width: 2; }
-.rings-node[data-depth="1"][data-front] .rings-dot { r: 14px; }
-
+/* ── toolbar: tour dial + Near/All segmented spring toggle + rolling legend ── */
 .rings-ctl {
   position: absolute;
   left: 50%;
@@ -188,22 +383,33 @@
   z-index: 4;
   transform: translateX(-50%);
   display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100% - 32px));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--popover, #1a1a19) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 14px 36px -20px rgb(0 0 0 / 0.7);
+  cursor: default;
+}
+.rings-ctl-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 6px;
+}
+.rings-ctl-nav {
+  display: flex;
   align-items: center;
   gap: 2px;
-  width: min(400px, calc(100% - 32px));
-  padding: 6px 12px 6px 6px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--popover, #0e1116) 92%, transparent);
-  backdrop-filter: blur(8px);
-  cursor: default;
+  flex: none;
 }
 .rings-ctl-btn {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: none;
@@ -215,7 +421,8 @@
 .rings-ctl-btn:active { transform: scale(0.94); }
 .rings-ctl-btn:focus-visible { outline: 2px solid var(--r-sig); outline-offset: 1px; }
 .rings-ctl-btn[data-main] { color: var(--foreground); }
-.rings-ctl-body { flex: 1; min-width: 0; margin-left: 8px; }
+.rings-ctl-body { flex: 1; min-width: 0; }
+.rings-ctl-body-solo { padding-left: 6px; }
 .rings-ctl-title {
   display: flex;
   align-items: baseline;
@@ -232,7 +439,7 @@
   font-variant-numeric: tabular-nums;
 }
 .rings-ctl-hint { color: var(--muted-foreground); }
-.rings-legs { display: flex; gap: 3px; margin-top: 6px; }
+.rings-legs { display: flex; gap: 3px; margin-top: 5px; }
 .rings-leg {
   position: relative;
   flex: 1;
@@ -265,11 +472,139 @@
 @keyframes rings-leg { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 .rings-leg:focus-visible { outline: 2px solid var(--r-sig); outline-offset: 1px; border-radius: 2px; }
 
+/* ── Near | All segmented spring toggle (Bencho blast-radius) ── */
+.rings-seg {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+}
+.rings-seg button {
+  position: relative;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  background: none;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color 160ms ease, scale 160ms var(--r-ease);
+}
+.rings-seg button:hover { color: var(--foreground); }
+.rings-seg button[data-on] { color: var(--foreground); }
+.rings-seg button:active { scale: 0.96; }
+.rings-seg button:focus-visible { outline: 2px solid var(--r-sig); outline-offset: 0; border-radius: 6px; }
+.rings-seg-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--foreground) 12%, var(--card, #1a1a19));
+  border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+  z-index: 0;
+}
+.rings-seg-label {
+  position: relative;
+  z-index: 1;
+  white-space: nowrap;
+}
+
+/* ── rolling numeric legend footer strip ── */
+.rings-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+.rings-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.rings-stat[data-review] {
+  color: color-mix(in srgb, var(--r-warn) 88%, var(--foreground));
+}
+.rings-sep {
+  opacity: 0.45;
+  user-select: none;
+}
+.rings-fig,
+.rings-fig-static {
+  display: inline-flex;
+  justify-content: center;
+  min-width: 1.5ch;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.rings-stat[data-review] .rings-fig,
+.rings-stat[data-review] .rings-fig-static {
+  color: var(--r-warn);
+}
+.rings-fig > span {
+  display: inline-block;
+}
+.rings-key {
+  flex: none;
+  display: block;
+}
+.rings-key-solid {
+  fill: none;
+  stroke: color-mix(in srgb, var(--foreground) 60%, var(--background));
+  stroke-width: 1.3;
+}
+.rings-key-dot {
+  fill: var(--muted-foreground);
+}
+.rings-key-review {
+  fill: none;
+  stroke: var(--r-warn);
+  stroke-width: 1.3;
+  stroke-dasharray: 1.5 2;
+}
+.rings-key-dot-review {
+  fill: var(--r-warn);
+}
+.rings-key-island {
+  fill: none;
+  stroke: color-mix(in srgb, var(--foreground) 52%, var(--background));
+  stroke-width: 1.15;
+  stroke-dasharray: 1.5 2;
+}
+.rings-overflow {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .rings-node,
+  .rings-link,
+  .rings-mark { transition-duration: 1ms; }
+  .rings-halo,
+  .rings-link[data-lit],
+  .rings-live-ripple,
   .rings-leg[data-run]::after { animation: none; }
+  .rings-live-ripple { display: none; }
 }
 
 /* Phones: the mode switch and the type legend own the bottom edge. */
 @media (max-width: 640px) {
   .rings-ctl { bottom: 118px; }
+  .rings-overflow { display: none; }
 }

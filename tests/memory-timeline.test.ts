@@ -154,5 +154,8 @@ describe("memory timeline against the live driver", { skip: !hasPostgres() }, ()
     const total = after.reduce((sum, day) => sum + day.memories, 0);
     const snapshot = await store.exportGraph(context);
     assert.equal(total, snapshot.nodes.length, "series and node count disagree");
+
+    const timestamps = await store.memoryTimestamps(context);
+    assert.equal(timestamps.length, snapshot.nodes.length, "memoryTimestamps and node count disagree");
   });
 });

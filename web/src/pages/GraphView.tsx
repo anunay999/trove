@@ -1,23 +1,13 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ToggleButton, ToggleButtonGroup } from "@astryxdesign/core/ToggleButton";
-import { motion } from "motion/react";
 import Rings from "@/components/Rings";
 import { Theme } from "@astryxdesign/core/theme";
 import { gothicTheme } from "@/themes/gothic";
-import type { Graph3DHandle } from "@/components/Graph3D";
-import ForceGraph2D from "react-force-graph-2d";
-import { forceCollide, forceRadial, forceX, forceY } from "d3-force-3d";
 import { useResizable } from "@astryxdesign/core/Resizable";
 import { Skeleton } from "@/components/ui/skeleton";
 import { GraphChat, RetrievalHud, type ChatTurn, type Stage } from "@/components/GraphChat";
-import { playTick } from "@/components/bencho/sounds";
-import {
-  highlightInk,
-  usePrefersReducedMotion,
-  type ChatHighlights,
-} from "@/lib/graphChatState";
+import { usePrefersReducedMotion, type ChatHighlights } from "@/lib/graphChatState";
 import { plainText, renderDocument } from "@/lib/markdown";
-import { loadLayout, saveLayout } from "@/lib/graphLayoutCache";
 import { typeColor } from "@/lib/viz";
 import {
   fetchDocument,
@@ -35,15 +25,6 @@ import {
   type VitalityState,
 } from "@/lib/api";
 
-const Graph3D = lazy(() => import("@/components/Graph3D"));
-
-class Graph3DBoundary extends Component<{ children: React.ReactNode; onFailure: () => void }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
-  componentDidCatch() { this.props.onFailure(); }
-  render() { return this.state.failed ? null : this.props.children; }
-}
-
 type VizNode = {
   id: string;
   title: string;
@@ -52,14 +33,6 @@ type VizNode = {
   accessCount: number;
   degree: number;
   vitality?: VitalityState;
-  x?: number;
-  y?: number;
-};
-
-type VizLink = {
-  source: string | VizNode;
-  target: string | VizNode;
-  predicate: string;
 };
 
 /** Click-to-copy node id, shown in the node card and document reader. */
@@ -102,15 +75,6 @@ function NodeIdChip({ id }: { id: string }) {
  * where space is scarce, and hard-capped at half the width — past that the
  * canvas stops being the canvas, which is the whole point of the page.
  */
-/** Middle value, so an outlying atom cannot drag the framing toward itself. */
-function median(values: number[]): number {
-  const sorted = [...values].sort((left, right) => left - right);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0
-    ? ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
-    : (sorted[middle] ?? 0);
-}
-
 const RAIL_BREAKPOINT_PX = 1280;
 const RAIL_FRACTION_NARROW = 0.3;
 const RAIL_FRACTION_WIDE = 0.4;
@@ -166,57 +130,102 @@ function formatLiveActivity(event: LiveEvent): string {
   }
 }
 
-const NODE_VITALITY_LABEL: Record<VitalityState, { label: string; dot: string; struck?: boolean }> = {
-  thriving: { label: "Thriving", dot: "bg-[var(--cta-bg)]" },
-  steady: { label: "Steady", dot: "bg-muted-foreground/50" },
-  fading: { label: "Fading", dot: "bg-[var(--signal)]" },
-  contested: { label: "Contested", dot: "bg-[var(--signal)]" },
-  superseded: { label: "Superseded", dot: "bg-[var(--signal)]", struck: true },
+const NODE_VITALITY_LABEL: Record<VitalityState, { label: string; badgeClass: string; struck?: boolean }> = {
+  thriving: {
+    label: "Thriving",
+    badgeClass: "border-[var(--cta-bg)]/35 bg-[var(--cta-bg)]/10 text-[var(--cta-bg)]",
+  },
+  steady: {
+    label: "Steady",
+    badgeClass: "border-border/70 bg-muted/40 text-muted-foreground",
+  },
+  fading: {
+    label: "Fading",
+    badgeClass: "border-[var(--signal)]/40 bg-[var(--signal)]/10 text-[var(--signal)]",
+  },
+  contested: {
+    label: "Contested",
+    badgeClass: "border-[var(--signal)]/40 bg-[var(--signal)]/10 text-[var(--signal)]",
+  },
+  superseded: {
+    label: "Superseded",
+    badgeClass: "border-[var(--signal)]/40 bg-[var(--signal)]/10 text-[var(--signal)]",
+    struck: true,
+  },
 };
 
-/** Team memories in the All view get this ring; the fill keeps the type colour. */
-const teamInk = (dark: boolean) => (dark ? "#34d399" : "#0f8a63");
+function readNodeParam(search: string): string | null {
+  const value = new URLSearchParams(search).get("node");
+  return value && value.trim() ? value.trim() : null;
+}
+
+function writeNodeParam(nodeId: string | null): void {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  const current = url.searchParams.get("node");
+  if (nodeId) {
+    if (current === nodeId) return;
+    url.searchParams.set("node", nodeId);
+  } else {
+    if (!current) return;
+    url.searchParams.delete("node");
+  }
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+function resolveDeepLinkNode(target: string | null, nodes: VizNode[]): VizNode | null {
+  const trimmed = target?.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  return (
+    nodes.find((node) => node.id === trimmed) ??
+    nodes.find((node) => node.slug === trimmed) ??
+    nodes.find((node) => node.slug.toLowerCase() === lower) ??
+    null
+  );
+}
+
+const noopPacked = () => {};
 
 export function GraphView({
   snapshot,
   dark,
-  layoutOwner,
   scope = "mine",
   onScopeChange,
   onNavigateUsage,
+  initialNodeId = null,
 }: {
   snapshot: GraphSnapshot | null;
   dark: boolean;
-  /** Whose layout this is. Null means do not restore and do not save. */
-  layoutOwner: string | null;
+  /** Retained for caller compatibility; Rings lays out concentrically from the active centre. */
+  layoutOwner?: string | null;
   scope?: Scope;
   /** Set only when the caller is in a team; without it the scope control is hidden. */
   onScopeChange?: (scope: Scope) => void;
   /** Jump to Settings → Usage & billing (optionally to `#cleanup`). */
   onNavigateUsage?: (hash?: string) => void;
+  /** Optional node id or slug to select & center (also reads `?node=` from the URL). */
+  initialNodeId?: string | null;
 }) {
   const teamIds = useMemo(() => new Set(snapshot?.teamNodeIds ?? []), [snapshot]);
   const containerRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const graphRef = useRef<any>(null);
-  const graph3DRef = useRef<Graph3DHandle>(null);
-  const [mode, setMode] = useState<"2d" | "rings" | "3d">("rings");
-  const [threeDError, setThreeDError] = useState(false);
-  const on3DFailure = useCallback(() => { setMode("rings"); setThreeDError(true); }, []);
   const searchRef = useRef<HTMLInputElement>(null);
-  const frameLabels = useRef<Array<{ text: string; x: number; y: number; priority: number; degree: number }>>([]);
-  const didFitRef = useRef(false);
   const [size, setSize] = useState({ width: 800, height: 600 });
   const [query, setQuery] = useState("");
   const [activeMatch, setActiveMatch] = useState(0);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [urlNodeParam, setUrlNodeParam] = useState<string | null>(() =>
+    typeof window !== "undefined" ? readNodeParam(window.location.search) : null,
+  );
+  const [userSelection, setUserSelection] = useState<{ key: string; id: string | null } | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [focusType, setFocusType] = useState<NodeType | null>(null);
   const [detail, setDetail] = useState<NodeDetail | null>(null);
-  const [document, setDocument] = useState<SourceDocument | null>(null);
-  const [docOpen, setDocOpen] = useState(false);
-  const [sourceAsset, setSourceAsset] = useState<SourceAsset | null>(null);
-  const [sourceAssetLoading, setSourceAssetLoading] = useState(false);
+  const [documentState, setDocumentState] = useState<{ nodeId: string; doc: SourceDocument } | null>(null);
+  const [docOpenForId, setDocOpenForId] = useState<string | null>(null);
+  const [sourceAssetState, setSourceAssetState] = useState<{
+    docId: string;
+    asset: SourceAsset | null;
+  } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   // null: the chat is not driving the graph. A Map (even an empty one): it is,
   // so every node NOT in it is dimmed and every node in it wears its state.
@@ -230,7 +239,7 @@ export function GraphView({
   const reducedMotion = usePrefersReducedMotion();
   const [liveConnected, setLiveConnected] = useState(false);
   const [liveActivity, setLiveActivity] = useState<{ label: string; at: number } | null>(null);
-  const livePulsesRef = useRef<Map<string, number>>(new Map());
+  const [livePulses, setLivePulses] = useState<Map<string, number>>(() => new Map());
   const [livePulseVersion, setLivePulseVersion] = useState(0);
 
   // Subscribe to the live SSE event stream only while mounted AND tab is visible.
@@ -270,14 +279,18 @@ export function GraphView({
       prunePulseTimer = window.setTimeout(() => {
         prunePulseTimer = null;
         const now = performance.now();
-        let changed = false;
-        for (const [id, stampedAt] of livePulsesRef.current) {
-          if (now - stampedAt >= LIVE_PULSE_DURATION_MS) {
-            livePulsesRef.current.delete(id);
-            changed = true;
+        setLivePulses((prev) => {
+          let changed = false;
+          const next = new Map(prev);
+          for (const [id, stampedAt] of next) {
+            if (now - stampedAt >= LIVE_PULSE_DURATION_MS) {
+              next.delete(id);
+              changed = true;
+            }
           }
-        }
-        if (changed) setLivePulseVersion((v) => v + 1);
+          if (changed) setLivePulseVersion((v) => v + 1);
+          return changed ? next : prev;
+        });
       }, LIVE_PULSE_DURATION_MS + 60);
     };
 
@@ -292,9 +305,13 @@ export function GraphView({
           if (disposed) return;
           const now = performance.now();
           if (event.nodeIds.length > 0) {
-            for (const id of event.nodeIds) {
-              livePulsesRef.current.set(id, now);
-            }
+            setLivePulses((prev) => {
+              const next = new Map(prev);
+              for (const id of event.nodeIds) {
+                next.set(id, now);
+              }
+              return next;
+            });
             setLivePulseVersion((v) => v + 1);
             schedulePrune();
           }
@@ -357,35 +374,6 @@ export function GraphView({
     };
   }, [scope]);
 
-  // In 2D mode, gently step canvas redraws only while live emerald ripples are active
-  // (0 idle frames when quiet; static highlight under prefers-reduced-motion).
-  useEffect(() => {
-    if (mode !== "2d" || reducedMotion || livePulsesRef.current.size === 0) return;
-    let raf = 0;
-    const tick = () => {
-      const now = performance.now();
-      let anyActive = false;
-      for (const stampedAt of livePulsesRef.current.values()) {
-        if (now - stampedAt < LIVE_PULSE_DURATION_MS) {
-          anyActive = true;
-          break;
-        }
-      }
-      if (!anyActive) return;
-      // Nudge ForceGraph2D's canvas repaint without reheating the physics engine.
-      const graph = graphRef.current;
-      if (graph && typeof graph.zoom === "function") {
-        const currentZoom = graph.zoom();
-        if (typeof currentZoom === "number" && Number.isFinite(currentZoom)) {
-          graph.zoom(currentZoom);
-        }
-      }
-      raf = window.requestAnimationFrame(tick);
-    };
-    raf = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(raf);
-  }, [livePulseVersion, mode, reducedMotion]);
-
   const closeChat = useCallback(() => {
     setChatOpen(false);
     setHighlights(null);
@@ -393,17 +381,9 @@ export function GraphView({
   }, []);
 
   /**
-   * Read the remembered layout ONCE per owner, not on every render: the value
-   * seeds the node objects, so a fresh Map each render would rebuild the graph
-   * data and restart the simulation it is meant to shorten.
-   */
-  const savedLayout = useMemo(() => loadLayout(layoutOwner), [layoutOwner]);
-
-  /**
    * The chat rail. The graph is the canvas and this is the companion beside it,
    * so it starts narrow and the reader can trade one for the other; the width
-   * it settles on is what the canvas is sized against and what the camera
-   * subtracts when it centres a pack.
+   * it settles on is what the canvas is sized against.
    */
   const rail = useResizable(railSizing());
 
@@ -418,6 +398,70 @@ export function GraphView({
     return () => observer.disconnect();
   }, []);
 
+  const nodes = useMemo<VizNode[]>(() => {
+    if (!snapshot) return [];
+    const degree = new Map<string, number>();
+    for (const edge of snapshot.edges) {
+      degree.set(edge.fromNodeId, (degree.get(edge.fromNodeId) ?? 0) + 1);
+      degree.set(edge.toNodeId, (degree.get(edge.toNodeId) ?? 0) + 1);
+    }
+    return snapshot.nodes.map((node): VizNode => ({
+      id: node.id,
+      title: node.title,
+      type: node.type,
+      slug: node.slug,
+      accessCount: node.accessCount,
+      degree: degree.get(node.id) ?? 0,
+      ...(node.vitality ? { vitality: node.vitality } : {}),
+    }));
+  }, [snapshot]);
+
+  const initialTarget = initialNodeId?.trim() || null;
+  const urlTarget = urlNodeParam?.trim() || null;
+  const deepLinkKey = `${initialTarget ?? ""}|${urlTarget ?? ""}`;
+  const resolvedDeepLinkId = useMemo(() => {
+    if (nodes.length === 0) return null;
+    return (
+      resolveDeepLinkNode(initialTarget, nodes)?.id ??
+      resolveDeepLinkNode(urlTarget, nodes)?.id ??
+      null
+    );
+  }, [initialTarget, urlTarget, nodes]);
+
+  const selectedId =
+    userSelection && userSelection.key === deepLinkKey
+      ? userSelection.id
+      : resolvedDeepLinkId;
+
+  const selectNode = useCallback(
+    (id: string | null) => {
+      const nextKey = `${initialTarget ?? ""}|${id ?? ""}`;
+      setUrlNodeParam(id);
+      setUserSelection({ key: nextKey, id });
+      writeNodeParam(id);
+    },
+    [initialTarget],
+  );
+
+  // Keep `?node=` synced in URL history when an initial/slug deep-link resolves.
+  useEffect(() => {
+    if (selectedId) writeNodeParam(selectedId);
+  }, [selectedId]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readNodeParam(window.location.search);
+      setUrlNodeParam(next);
+      if (!next) {
+        setUserSelection({ key: `${initialTarget ?? ""}|`, id: null });
+      } else {
+        setUserSelection(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [initialTarget]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -425,110 +469,18 @@ export function GraphView({
         searchRef.current?.focus();
       }
       if (event.key === "Escape") {
-        if (query) setQuery("");
-        else if (selectedId) setSelectedId(null);
+        if (query) {
+          setQuery("");
+          setActiveMatch(0);
+        } else if (selectedId) selectNode(null);
         else if (chatOpen) closeChat();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [query, selectedId, chatOpen, closeChat]);
+  }, [query, selectedId, chatOpen, closeChat, selectNode]);
 
-  const data = useMemo(() => {
-    if (!snapshot) return { nodes: [] as VizNode[], links: [] as VizLink[] };
-    const degree = new Map<string, number>();
-    for (const edge of snapshot.edges) {
-      degree.set(edge.fromNodeId, (degree.get(edge.fromNodeId) ?? 0) + 1);
-      degree.set(edge.toNodeId, (degree.get(edge.toNodeId) ?? 0) + 1);
-    }
-    return {
-      nodes: snapshot.nodes.map((node): VizNode => {
-        // Start each node where it settled last time. The simulation still
-        // runs, so new nodes find a place and the shape stays live, but a
-        // reload no longer rearranges a graph the reader had already learned.
-        const saved = savedLayout?.get(node.id);
-        return {
-          id: node.id,
-          title: node.title,
-          type: node.type,
-          slug: node.slug,
-          accessCount: node.accessCount,
-          degree: degree.get(node.id) ?? 0,
-          ...(node.vitality ? { vitality: node.vitality } : {}),
-          ...(saved ? { x: saved.x, y: saved.y } : {}),
-        };
-      }),
-      links: snapshot.edges.map((edge) => ({
-        source: edge.fromNodeId,
-        target: edge.toNodeId,
-        predicate: edge.predicate,
-      })),
-    };
-  }, [snapshot, savedLayout]);
-
-  // Links shape the layout: leaves sit tight around their hub, hubs repel each
-  // other into separate clusters, and collision and gravity only prevent overlap
-  // and keep orphans in frame.
-  useEffect(() => {
-    const graph = graphRef.current;
-    if (!graph || data.nodes.length === 0) return;
-    const radiusOf = (node: VizNode) => 2.5 + Math.sqrt((node.degree ?? 0) + 1) * 1.3;
-    const degreeOf = (end: string | VizNode) => (typeof end === "string" ? 1 : Math.max(1, end.degree));
-    const linkMinDegree = (link: VizLink) => Math.min(degreeOf(link.source), degreeOf(link.target));
-
-    graph
-      .d3Force("charge")
-      ?.strength((node: VizNode) => -(20 + Math.sqrt(node.degree ?? 0) * 12))
-      .distanceMax(900)
-      .theta(0.9);
-    graph
-      .d3Force("link")
-      ?.distance((link: VizLink) => 16 + Math.sqrt(linkMinDegree(link)) * 4)
-      .strength((link: VizLink) => 1 / Math.sqrt(linkMinDegree(link)));
-    graph.d3Force(
-      "collide",
-      forceCollide().radius((node: VizNode) => radiusOf(node) + 1.5).strength(0.7).iterations(1),
-    );
-    // Unlinked notes sit on a ring outside the linked core. Pulled to the
-    // centre, a thousand of them packed into a disc that hid every cluster.
-    const pull = (node: VizNode) => (node.degree === 0 ? 0 : 0.015);
-    graph.d3Force("x", forceX(0).strength(pull));
-    graph.d3Force("y", forceY(0).strength(pull));
-    const ring = 40 * Math.sqrt(data.nodes.filter((node) => node.degree > 0).length);
-    graph.d3Force("ring", forceRadial(ring).strength((node: VizNode) => (node.degree === 0 ? 0.3 : 0)));
-
-    // Re-shape from the new forces, and let onEngineStop refit to the result.
-    didFitRef.current = false;
-    graph.d3ReheatSimulation();
-  }, [data, mode]);
-
-  // Opening or closing the chat changes the canvas box, and whatever the camera
-  // was framing before is now half off the edge. Re-fit the connected core so
-  // the graph still reads; the pack's own fit takes over from there.
-  const didMountChat = useRef(false);
-  useEffect(() => {
-    if (!didMountChat.current) {
-      didMountChat.current = true;
-      return;
-    }
-    if (mode === "3d") {
-      const timer = window.setTimeout(() => graph3DRef.current?.fit(), 60);
-      return () => window.clearTimeout(timer);
-    }
-    const graph = graphRef.current;
-    if (!graph || data.nodes.length === 0) return;
-    const timer = window.setTimeout(
-      () => graph.zoomToFit(reducedMotion ? 0 : 400, 60, (node: VizNode) => node.degree > 0),
-      60,
-    );
-    return () => window.clearTimeout(timer);
-  // Deliberately keyed on chatOpen alone: a data change has its own fit path
-  // (didFitRef + onEngineStop), and adding it here would fire this one before
-  // the simulation has laid anything out.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatOpen]);
-
-  const nodeById = useMemo(() => new Map(data.nodes.map((node) => [node.id, node])), [data]);
+  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   /*
    * When each memory was last written, for the chat's freshness strip. The
    * snapshot is already in hand, so the strip costs no request; `updatedAt` is
@@ -539,16 +491,19 @@ export function GraphView({
     [snapshot],
   );
   const selected = selectedId ? nodeById.get(selectedId) ?? null : null;
+  const activeDetail = detail && detail.node.id === selectedId ? detail : null;
+  const document = documentState && documentState.nodeId === selectedId ? documentState.doc : null;
+  const docOpen = selectedId !== null && docOpenForId === selectedId;
+  const sourceAsset = document && sourceAssetState?.docId === document.id ? sourceAssetState.asset : null;
+  const sourceAssetLoading = Boolean(
+    docOpen && document?.storageUri && sourceAssetState?.docId !== document.id,
+  );
 
   useEffect(() => {
-    setDetail(null);
-    setDocument(null);
-    setDocOpen(false);
-    setSourceAsset(null);
-    setSourceAssetLoading(false);
     if (!selectedId) return;
     let cancelled = false;
-    fetchNode(selectedId)
+    const requestedId = selectedId;
+    fetchNode(requestedId)
       .then((result) => {
         if (cancelled) return;
         setDetail(result);
@@ -570,14 +525,17 @@ export function GraphView({
                 try {
                   const full = await fetchDocument(logicalUri);
                   if (!cancelled) {
-                    setDocument({ ...doc, uri: full.uri, contentText: full.contentText });
+                    setDocumentState({
+                      nodeId: requestedId,
+                      doc: { ...doc, uri: full.uri, contentText: full.contentText },
+                    });
                   }
                   return;
                 } catch {
                   // fall through to the raw source
                 }
               }
-              if (!cancelled) setDocument(doc);
+              if (!cancelled) setDocumentState({ nodeId: requestedId, doc });
             })
             .catch(() => {});
         }
@@ -591,18 +549,15 @@ export function GraphView({
   // Lazy binary asset fetch: only sign a 5-minute R2 URL once the reader opens
   // the source drawer for a multimodal source.
   useEffect(() => {
-    setSourceAsset(null);
-    setSourceAssetLoading(false);
     if (!docOpen || !document?.storageUri) return;
     let cancelled = false;
-    setSourceAssetLoading(true);
-    fetchSourceAsset(document.id)
+    const requestedDocId = document.id;
+    fetchSourceAsset(requestedDocId)
       .then((asset) => {
-        if (!cancelled) setSourceAsset(asset);
+        if (!cancelled) setSourceAssetState({ docId: requestedDocId, asset });
       })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setSourceAssetLoading(false);
+      .catch(() => {
+        if (!cancelled) setSourceAssetState({ docId: requestedDocId, asset: null });
       });
     return () => {
       cancelled = true;
@@ -625,42 +580,29 @@ export function GraphView({
       .filter((row) => row.other !== null);
   }, [snapshot, selectedId, nodeById]);
 
-  const neighborIds = useMemo(
-    () => new Set(selectedEdges.map((edge) => edge.other!.id)),
-    [selectedEdges],
-  );
-
   const typeCounts = useMemo(() => {
     const counts = new Map<NodeType, number>();
-    for (const node of data.nodes) counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
+    for (const node of nodes) counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
     return [...counts.entries()].sort((left, right) => right[1] - left[1]);
-  }, [data]);
+  }, [nodes]);
 
   const matches = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (needle.length < 2) return [];
-    return data.nodes
+    return nodes
       .filter((node) => node.title.toLowerCase().includes(needle) || node.slug.includes(needle))
       .sort((left, right) => right.degree - left.degree)
       .slice(0, 8);
-  }, [query, data]);
-
-  useEffect(() => setActiveMatch(0), [query]);
+  }, [query, nodes]);
 
   const focusNode = useCallback(
     (node: VizNode) => {
-      setSelectedId(node.id);
+      selectNode(node.id);
       setQuery("");
+      setActiveMatch(0);
       searchRef.current?.blur();
-      if (mode === "3d") { graph3DRef.current?.focus(node.id); return; }
-      if (mode === "rings") return;
-      const live = nodeById.get(node.id);
-      if (graphRef.current && live && live.x !== undefined && live.y !== undefined) {
-        graphRef.current.centerAt(live.x, live.y, 600);
-        graphRef.current.zoom(3.2, 600);
-      }
     },
-    [nodeById, mode],
+    [selectNode],
   );
 
   const onSearchKey = (event: React.KeyboardEvent) => {
@@ -678,36 +620,13 @@ export function GraphView({
     }
   };
 
-  const ink = dark ? "#f5f5f2" : "#111111";
-  const linkInk = dark ? "rgba(255,255,255,0.16)" : "rgba(17,17,17,0.13)";
-  // While the chat drives the graph, edges between two lit nodes stay drawn and
-  // the rest recede: the traversal's own path is the thing worth seeing.
-  const litLinkInk = dark ? "rgba(255,255,255,0.34)" : "rgba(17,17,17,0.30)";
-  const coldLinkInk = dark ? "rgba(255,255,255,0.05)" : "rgba(17,17,17,0.04)";
-  const chatting = highlights !== null;
   // A container query in spirit: the chat docks to the side when there is room
   // for a graph beside it, and to the bottom when there is not.
   const narrow = size.width < 720;
   /** What the rail is currently taking from the canvas, or nothing when closed. */
   const railPx = chatOpen && !narrow ? rail.size : 0;
-  /**
-   * How much of the canvas the HUD covers from the bottom edge. The camera
-   * frames the pack in the band above it, so the readout never lands on the
-   * cluster it is describing. Roughly `styles.hud` at eight stages.
-   */
-  const HUD_HEIGHT_PX = 300;
-  /** Matches the readout card's own width; see the HUD styles in GraphChat. */
-  const HUD_WIDTH_PX = 368;
   const hudOpen = chatOpen && !narrow && chatStages.length > 0;
-  /**
-   * Ceiling for the post-pack camera. Close enough to read the labels, far
-   * enough that the dark graph around the lit nodes is still on screen.
-   */
-  const MAX_PACK_ZOOM = 1.6;
-  // How long a newly-lit node keeps its arrival ring. Long enough to notice on
-  // a fast local recall, short enough that a 30-node pack is not a light show.
-  const PULSE_MS = 900;
-  const detailNode = detail?.node;
+  const detailNode = activeDetail?.node;
   const summary = detailNode?.summary ?? snapshot?.nodes.find((n) => n.id === selectedId)?.summary ?? null;
   const evidenceTexts = (detailNode?.evidence ?? [])
     .flatMap((item) => ("text" in item ? [item.text] : []))
@@ -715,20 +634,7 @@ export function GraphView({
 
   return (
     <div ref={containerRef} className="graph-stage relative h-full w-full overflow-hidden bg-background text-foreground">
-      {snapshot && mode === "3d" ? (
-        <Graph3DBoundary onFailure={on3DFailure}>
-          <Suspense fallback={<p role="status" className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading 3D graph...</p>}>
-            <Graph3D ref={graph3DRef} snapshot={snapshot} dark={dark}
-              width={Math.max(240, size.width - railPx)}
-              height={chatOpen && narrow ? Math.round(size.height * 0.38) : size.height}
-              selectedId={selectedId} neighborIds={neighborIds} focusType={focusType}
-              highlights={highlights} reducedMotion={reducedMotion}
-              livePulses={livePulsesRef.current} livePulseVersion={livePulseVersion}
-              onFailure={on3DFailure}
-              onSelect={(id) => { const node = id ? nodeById.get(id) : null; if (node) focusNode(node); else setSelectedId(null); }} />
-          </Suspense>
-        </Graph3DBoundary>
-      ) : snapshot && mode === "rings" ? (
+      {snapshot ? (
         <Rings
           snapshot={snapshot}
           centreId={selectedId}
@@ -737,212 +643,11 @@ export function GraphView({
           dark={dark}
           highlights={highlights}
           externalHoverId={hoverId}
+          focusType={focusType}
+          livePulses={livePulses}
+          livePulseVersion={livePulseVersion}
           onHover={setHoverId}
-          onSelect={(id) => setSelectedId(id)}
-        />
-      ) : snapshot ? (
-        <ForceGraph2D
-          ref={graphRef}
-          // The chat takes real estate rather than floating over it. Handing
-          // the canvas the reduced box is what makes zoomToFit land the lit
-          // nodes where they can be seen instead of centring them under the
-          // panel — and it keeps hit-testing honest at the same time.
-          width={Math.max(240, size.width - railPx)}
-          height={chatOpen && narrow ? Math.round(size.height * 0.38) : size.height}
-          graphData={data}
-          backgroundColor="rgba(0,0,0,0)"
-          nodeLabel={() => ""}
-          linkLabel={(link: VizLink) => link.predicate}
-          linkColor={(link: VizLink) => {
-            if (!highlights) return linkInk;
-            const from = typeof link.source === "string" ? link.source : link.source.id;
-            const to = typeof link.target === "string" ? link.target : link.target.id;
-            return highlights.has(from) && highlights.has(to) ? litLinkInk : coldLinkInk;
-          }}
-          linkWidth={1}
-          linkDirectionalArrowLength={1.8}
-          linkDirectionalArrowRelPos={1}
-          d3VelocityDecay={0.4}
-          // Stop when settled, as d3 does (force-graph's own alphaMin is 0, which
-          // never stops); the time cap is only a backstop for a slow machine.
-          d3AlphaMin={0.001}
-          cooldownTime={60_000}
-          onEngineStop={() => {
-            // Settled: this is the arrangement worth remembering.
-            saveLayout(layoutOwner, data.nodes);
-            if (!didFitRef.current && graphRef.current) {
-              didFitRef.current = true;
-              // Fit the connected core; disconnected orphans drift far out and
-              // would otherwise shrink the whole graph to a dot.
-              graphRef.current.zoomToFit(500, 60, (node: VizNode) => node.degree > 0);
-            }
-          }}
-          onNodeClick={(node) => focusNode(node as VizNode)}
-          onNodeHover={(node) => setHoverId(node ? (node as VizNode).id : null)}
-          onBackgroundClick={() => setSelectedId(null)}
-          onRenderFramePre={() => { frameLabels.current = []; }}
-          onRenderFramePost={(ctx, globalScale) => {
-            // Reserve space for the labels that matter most before painting the
-            // rest. This changes text only: node positions and hit targets stay put.
-            const occupied: Array<{ left: number; right: number; top: number; bottom: number }> = [];
-            ctx.save();
-            ctx.font = `${12 / globalScale}px "Geist Variable", system-ui, sans-serif`;
-            ctx.textAlign = "center";
-            ctx.textBaseline = "top";
-            ctx.fillStyle = ink;
-            ctx.globalAlpha = 1;
-            const padding = 4 / globalScale;
-            // The canvas transform includes pan, zoom and device pixel ratio.
-            const transform = ctx.getTransform();
-            const viewport = {
-              left: -transform.e / transform.a,
-              right: (ctx.canvas.width - transform.e) / transform.a,
-              top: -transform.f / transform.d,
-              bottom: (ctx.canvas.height - transform.f) / transform.d,
-            };
-            let ordinaryCandidates = 0;
-            for (const label of frameLabels.current.sort((a, b) => b.priority - a.priority || b.degree - a.degree)) {
-              if (label.priority < 3 && ordinaryCandidates >= 120) break;
-              const halfWidth = ctx.measureText(label.text).width / 2;
-              const box = { left: label.x - halfWidth - padding, right: label.x + halfWidth + padding, top: label.y - padding, bottom: label.y + 12 / globalScale + padding };
-              if (label.priority < 3) {
-                if (box.right < viewport.left || box.left > viewport.right || box.bottom < viewport.top || box.top > viewport.bottom) continue;
-                // Bound collision work even when zoom reveals a dense graph.
-                // Sorting above gives cited and packed memories first choice.
-                ordinaryCandidates += 1;
-              }
-              const overlaps = occupied.some((other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top);
-              // A hovered or selected memory always gets its full label.
-              if (label.priority < 3 && overlaps) continue;
-              occupied.push(box);
-              ctx.fillText(label.text, label.x, label.y);
-            }
-            ctx.restore();
-          }}
-          nodeCanvasObject={(rawNode, ctx, globalScale) => {
-            const node = rawNode as VizNode;
-            const radius = 2.5 + Math.sqrt(node.degree + 1) * 1.3;
-            const isSelected = node.id === selectedId;
-            const isNeighbor = neighborIds.has(node.id);
-            // A chat turn dims everything retrieval has not touched. It layers
-            // on top of the existing type-focus and selection dimming rather
-            // than replacing either.
-            const lit = highlights?.get(node.id);
-            const isHovered = node.id === hoverId;
-            const dimmed =
-              !isHovered && (
-                (focusType !== null && node.type !== focusType) ||
-                (selectedId !== null && !isSelected && !isNeighbor) ||
-                (chatting && !lit)
-              );
-            ctx.globalAlpha = dimmed ? (chatting && !lit ? 0.07 : 0.12) : 1;
-            ctx.beginPath();
-            ctx.arc(node.x ?? 0, node.y ?? 0, radius, 0, 2 * Math.PI);
-            ctx.fillStyle = typeColor(node.type, dark);
-            ctx.fill();
-            // Ownership is a ring, never a fill. While a chat lights a node the ring belongs to retrieval.
-            if (scope === "all" && !lit && teamIds.has(node.id)) {
-              // A gap before the ring keeps it readable on the green type fills too.
-              // Capped by the node's own size, so zoomed out the rings hug their dots instead of burying the structure.
-              ctx.lineWidth = Math.min(1.5 / globalScale, radius * 0.35);
-              ctx.strokeStyle = teamInk(dark);
-              ctx.beginPath();
-              ctx.arc(node.x ?? 0, node.y ?? 0, radius + Math.min(2.6 / globalScale, radius * 0.6), 0, 2 * Math.PI);
-              ctx.stroke();
-            }
-            if (lit && !dimmed) {
-              // The ring carries the retrieval state; the fill keeps carrying
-              // the node's type, so the graph never stops being itself.
-              const stateInk = highlightInk(lit.state, dark);
-              if (lit.state === "cited") {
-                // A ring alone cannot mark a cited node: the accent collides
-                // with the amber the "pattern" type already owns. The halo is
-                // a shape difference, legible over any fill.
-                ctx.globalAlpha = 0.22;
-                ctx.beginPath();
-                ctx.arc(node.x ?? 0, node.y ?? 0, radius + 6 / globalScale, 0, 2 * Math.PI);
-                ctx.fillStyle = stateInk;
-                ctx.fill();
-                ctx.globalAlpha = 1;
-              }
-              ctx.lineWidth = (lit.state === "cited" ? 2.4 : lit.state === "packed" ? 1.8 : 1.2) / globalScale;
-              ctx.strokeStyle = stateInk;
-              ctx.beginPath();
-              ctx.arc(node.x ?? 0, node.y ?? 0, radius + 2 / globalScale, 0, 2 * Math.PI);
-              ctx.stroke();
-              // The arrival pulse marks WHEN this node was touched. Reduced
-              // motion drops the animation; the state colour still changes.
-              const age = performance.now() - lit.at;
-              if (!reducedMotion && age < PULSE_MS) {
-                const progress = age / PULSE_MS;
-                ctx.globalAlpha = (1 - progress) * 0.55;
-                ctx.lineWidth = 1.4 / globalScale;
-                ctx.beginPath();
-                ctx.arc(node.x ?? 0, node.y ?? 0, radius + (2 + progress * 9) / globalScale, 0, 2 * Math.PI);
-                ctx.stroke();
-                ctx.globalAlpha = 1;
-              }
-            }
-            // Live breathing emerald pulse on recently touched nodes.
-            const livePulseAt = livePulsesRef.current.get(node.id);
-            if (livePulseAt !== undefined) {
-              const pulseAge = performance.now() - livePulseAt;
-              if (pulseAge >= 0 && pulseAge < LIVE_PULSE_DURATION_MS) {
-                const progress = pulseAge / LIVE_PULSE_DURATION_MS;
-                ctx.globalAlpha = reducedMotion ? 0.85 : (1 - progress) * 0.9;
-                ctx.lineWidth = 1.8 / globalScale;
-                ctx.strokeStyle = "#10b981";
-                ctx.beginPath();
-                ctx.arc(node.x ?? 0, node.y ?? 0, radius + 2.4 / globalScale, 0, 2 * Math.PI);
-                ctx.stroke();
-                if (!reducedMotion) {
-                  ctx.globalAlpha = (1 - progress) * 0.5;
-                  ctx.lineWidth = 1.4 / globalScale;
-                  ctx.beginPath();
-                  ctx.arc(node.x ?? 0, node.y ?? 0, radius + (2.5 + progress * 12) / globalScale, 0, 2 * Math.PI);
-                  ctx.stroke();
-                }
-                ctx.globalAlpha = 1;
-              }
-            }
-            if (isSelected) {
-              ctx.lineWidth = 1.5 / globalScale;
-              ctx.strokeStyle = ink;
-              ctx.beginPath();
-              ctx.arc(node.x ?? 0, node.y ?? 0, radius, 0, 2 * Math.PI);
-              ctx.stroke();
-            }
-            const showLabel =
-              isSelected || node.id === hoverId ||
-              (!dimmed && (
-                // Answer memories are eligible without hovering; the frame
-                // pass gives cited and packed labels priority when space is tight.
-                (lit?.state === "cited" || lit?.state === "packed") ||
-                (isNeighbor && globalScale > 1.2) ||
-                globalScale > 2.4 ||
-                (node.degree >= 12 && globalScale > 1.1)));
-            if (showLabel) {
-              const label = !isSelected && node.id !== hoverId && node.title.length > 38
-                ? `${node.title.slice(0, 37)}…`
-                : node.title;
-              frameLabels.current.push({
-                text: label,
-                x: node.x ?? 0,
-                y: (node.y ?? 0) + radius + 5 / globalScale,
-                priority: isSelected || node.id === hoverId ? 3 : lit?.state === "cited" ? 2 : lit?.state === "packed" ? 1 : 0,
-                degree: node.degree,
-              });
-            }
-            ctx.globalAlpha = 1;
-          }}
-          nodePointerAreaPaint={(rawNode, color, ctx) => {
-            const node = rawNode as VizNode;
-            const radius = 2.5 + Math.sqrt(node.degree + 1) * 1.3;
-            ctx.beginPath();
-            ctx.arc(node.x ?? 0, node.y ?? 0, radius + 3, 0, 2 * Math.PI);
-            ctx.fillStyle = color;
-            ctx.fill();
-          }}
+          onSelect={(id) => selectNode(id)}
         />
       ) : (
         <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
@@ -962,11 +667,6 @@ export function GraphView({
       ) : null}
 
       <div className={`pointer-events-none absolute left-4 z-20 flex flex-col items-start gap-2.5 ${chatOpen && narrow ? "top-4" : "bottom-4"}`}>
-        {threeDError ? (
-          <p role="status" className="pointer-events-auto max-w-xs rounded-lg border border-border bg-card p-3 text-sm shadow-sm">
-            3D could not load on this device. You can keep exploring in Rings or 2D.
-          </p>
-        ) : null}
         <details
           className={`pointer-events-auto rounded-xl border border-border/60 bg-card/95 p-2 shadow-sm backdrop-blur ${
             chatOpen && narrow ? "hidden" : ""
@@ -986,59 +686,34 @@ export function GraphView({
                   focusType !== null && focusType !== type ? "opacity-50" : ""
                 }`}
               >
-                <span className="size-2 shrink-0 rounded-full" style={{ background: typeColor(type, dark) }} aria-hidden />
+                <span className="size-2 shrink-0 rounded-[2px]" style={{ background: typeColor(type, dark) }} aria-hidden />
                 <span className="text-foreground">{type}</span>
                 <span className="ml-auto pl-4 tabular-nums text-muted-foreground">{count}</span>
               </button>
             ))}
           </div>
         </details>
-        <div className="pointer-events-auto flex flex-wrap items-center gap-3">
-          <section aria-label="Graph view controls" className="rounded-full border border-border/70 bg-card/90 p-1 shadow-sm backdrop-blur">
-            <ModeSwitch
-              value={mode}
-              onChange={(value) => { setMode(value); setThreeDError(false); setHoverId(null); }}
+        <div
+          role="status"
+          aria-live="polite"
+          title={liveConnected ? "Connected to live memory stream" : "Live memory stream paused"}
+          className="pointer-events-auto flex h-9 max-w-[260px] items-center gap-2 rounded-full border border-border/70 bg-card/90 px-3 text-xs text-muted-foreground shadow-sm backdrop-blur"
+        >
+          <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
+            {liveConnected && liveActivity && !reducedMotion ? (
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--cta-bg)] opacity-60" />
+            ) : null}
+            <span
+              className={`relative inline-flex size-1.5 rounded-full ${
+                liveConnected ? "bg-[var(--cta-bg)]" : "bg-muted-foreground/40"
+              }`}
             />
-          </section>
-          <div
-            role="status"
-            aria-live="polite"
-            title={liveConnected ? "Connected to live memory stream" : "Live memory stream paused"}
-            className="flex h-9 max-w-[260px] items-center gap-2 rounded-full border border-border/70 bg-card/90 px-3 text-xs text-muted-foreground shadow-sm backdrop-blur"
-          >
-            <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
-              {liveConnected && liveActivity && !reducedMotion ? (
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--cta-bg)] opacity-60" />
-              ) : null}
-              <span
-                className={`relative inline-flex size-1.5 rounded-full ${
-                  liveConnected ? "bg-[var(--cta-bg)]" : "bg-muted-foreground/40"
-                }`}
-              />
-            </span>
-            <span className="truncate font-mono text-[11px] text-foreground/90">
-              {liveActivity ? liveActivity.label : liveConnected ? "Live" : "Paused"}
-            </span>
-          </div>
-          {/* ponytail: the 3D scene has no team ring yet; the legend says what 2D shows. */}
-          {scope === "all" && mode === "2d" ? (
-            <p className="flex h-9 items-center gap-3.5 rounded-xl border border-border/70 bg-card px-3 text-xs shadow-sm">
-              <span className="flex items-center gap-1.5">
-                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden><circle cx="7" cy="7" r="3.5" className="fill-muted-foreground" /></svg>
-                Mine
-              </span>
-              <span className="flex items-center gap-1.5">
-                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
-                  <circle cx="7" cy="7" r="5.6" fill="none" stroke={teamInk(dark)} strokeWidth="1.6" />
-                  <circle cx="7" cy="7" r="3.5" className="fill-muted-foreground" />
-                </svg>
-                Team
-              </span>
-            </p>
-          ) : null}
+          </span>
+          <span className="truncate font-mono text-[11px] text-foreground/90">
+            {liveActivity ? liveActivity.label : liveConnected ? "Live" : "Paused"}
+          </span>
         </div>
       </div>
-      {mode === "3d" && !chatOpen ? <p className="pointer-events-none absolute bottom-4 right-4 text-xs text-muted-foreground">Drag to orbit · Scroll to zoom</p> : null}
 
       {/* At 375px the chat takes the bottom two thirds; the floating search
           card would then cover most of what is left of the graph. */}
@@ -1048,7 +723,10 @@ export function GraphView({
             <input
               ref={searchRef}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setActiveMatch(0);
+              }}
               onKeyDown={onSearchKey}
               placeholder={SCOPE_SEARCH[scope]}
               aria-label={SCOPE_SEARCH[scope]}
@@ -1082,19 +760,19 @@ export function GraphView({
                     index === activeMatch ? "bg-muted" : ""
                   }`}
                 >
-                  <span
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ background: typeColor(node.type, dark) }}
-                    aria-hidden
-                  />
                   <span className="truncate text-sm">{node.title}</span>
-                  <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
+                  <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded border border-border/60 bg-background/70 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                    <span
+                      className="size-1.5 shrink-0 rounded-[2px]"
+                      style={{ background: typeColor(node.type, dark) }}
+                      aria-hidden
+                    />
                     {node.type}
                   </span>
                 </button>
               ))}
               <p className="mt-1 border-t border-border/70 px-2 pb-1 pt-2 text-xs text-muted-foreground">
-                {matches.length} of {data.nodes.length} · Enter to open
+                {matches.length} of {nodes.length} · Enter to open
               </p>
             </div>
           ) : query.trim().length >= 2 ? (
@@ -1165,55 +843,7 @@ export function GraphView({
               const node = nodeById.get(nodeId);
               if (node) focusNode(node);
             }}
-            onPacked={(nodeIds) => {
-              // Bring the crawl into frame once the pack is settled. Without it
-              // the lit nodes sit wherever the layout put them — often off-screen
-              // once the panel takes a third of a wide viewport, and nearly
-              // always so at 375px. One move per turn; pan and zoom stay the
-              // viewer's from here on.
-              //
-              // Not zoomToFit: fitting six nodes fills the canvas with six nodes
-              // and the dimmed graph they were pulled out of disappears, which is
-              // the context that makes the demonstration mean anything. Centre on
-              // them, and clamp how close the camera is allowed to get.
-              if (mode === "3d") { graph3DRef.current?.fit(nodeIds); return; }
-              if (mode === "rings") return;
-              const graph = graphRef.current;
-              if (!graph || nodeIds.length === 0) return;
-              const packed = new Set(nodeIds);
-              const placed = data.nodes.filter(
-                (node) => packed.has(node.id) && node.x !== undefined && node.y !== undefined,
-              );
-              if (placed.length === 0) return;
-              const xs = placed.map((node) => node.x as number);
-              const ys = placed.map((node) => node.y as number);
-              const minX = Math.min(...xs);
-              const maxX = Math.max(...xs);
-              const minY = Math.min(...ys);
-              const maxY = Math.max(...ys);
-              const canvasWidth = Math.max(240, size.width - railPx);
-              const canvasHeight = chatOpen && narrow ? Math.round(size.height * 0.38) : size.height;
-              // The HUD is a card in the bottom-right corner, not a full-width
-              // band, so correcting for its whole height pushed the cluster
-              // roughly two and a half times too far up. Weight the lift by how
-              // much of the width it actually covers.
-              const hudInset = hudOpen ? HUD_HEIGHT_PX : 0;
-              const hudShare = hudOpen ? Math.min(1, HUD_WIDTH_PX / canvasWidth) : 0;
-              const usableHeight = Math.max(160, canvasHeight - hudInset * hudShare);
-              const pad = 80;
-              const zoom = Math.min(
-                MAX_PACK_ZOOM,
-                Math.max(0.2, (canvasWidth - pad * 2) / Math.max(40, maxX - minX)),
-                Math.max(0.2, (usableHeight - pad * 2) / Math.max(40, maxY - minY)),
-              );
-              // Frame the middle of the cluster, not the middle of its bounding
-              // box: one packed atom off in a corner drags a box centre halfway
-              // to itself and leaves the mass everyone is looking at off to a
-              // side. The median moves with the nodes, not with the extremes.
-              const ms = reducedMotion ? 0 : 600;
-              graph.centerAt(median(xs), median(ys) + (hudInset * hudShare) / 2 / zoom, ms);
-              graph.zoom(zoom, ms);
-            }}
+            onPacked={noopPacked}
             onClose={closeChat}
           />
         </aside>
@@ -1227,35 +857,33 @@ export function GraphView({
           style={{ right: railPx > 0 ? railPx + 16 : 16 }}
         >
           <div className="flex items-start justify-between gap-3">
-            <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <span
-                className="size-2 rounded-full"
-                style={{ background: typeColor(selected.type, dark) }}
-                aria-hidden
-              />
-              {selected.type}
+            <p className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 rounded border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium capitalize text-foreground/90">
+                <span
+                  className="size-1.5 shrink-0 rounded-[2px]"
+                  style={{ background: typeColor(selected.type, dark) }}
+                  aria-hidden
+                />
+                {selected.type}
+              </span>
               {selected.vitality ? (
                 <span
-                  className={`ml-1 inline-flex items-center gap-1.5 rounded-full border border-border/70 px-2 py-0.5 text-[11px] font-normal ${
-                    NODE_VITALITY_LABEL[selected.vitality].struck ? "line-through text-muted-foreground" : "text-muted-foreground"
+                  className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-normal ${NODE_VITALITY_LABEL[selected.vitality].badgeClass} ${
+                    NODE_VITALITY_LABEL[selected.vitality].struck ? "line-through" : ""
                   }`}
                 >
-                  <span
-                    className={`size-1.5 rounded-full ${NODE_VITALITY_LABEL[selected.vitality].dot}`}
-                    aria-hidden
-                  />
                   {NODE_VITALITY_LABEL[selected.vitality].label}
                 </span>
               ) : null}
               {teamIds.has(selected.id) ? (
-                <span className="ml-1 rounded-full bg-emerald-600/10 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-300">
+                <span className="rounded border border-emerald-500/30 bg-emerald-600/10 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-300">
                   Team
                 </span>
               ) : null}
             </p>
             <button
               type="button"
-              onClick={() => setSelectedId(null)}
+              onClick={() => selectNode(null)}
               aria-label="Close panel"
               className="flex size-7 shrink-0 items-center justify-center rounded-lg text-lg leading-none text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
@@ -1268,7 +896,7 @@ export function GraphView({
             {detailNode ? detailNode.accessCount : selected.accessCount}x
           </p>
           <NodeIdChip id={selected.id} />
-          {!detail ? (
+          {!activeDetail ? (
             <div className="mt-3 flex flex-col gap-2">
               <Skeleton className="h-3.5 w-full" />
               <Skeleton className="h-3.5 w-4/5" />
@@ -1283,7 +911,7 @@ export function GraphView({
           {document ? (
             <button
               type="button"
-              onClick={() => setDocOpen(true)}
+              onClick={() => setDocOpenForId(selected.id)}
               className="mt-4 w-full rounded-lg border border-border/70 px-3 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-muted"
             >
               Open document
@@ -1297,7 +925,7 @@ export function GraphView({
               <button
                 key={edge.id}
                 type="button"
-                onClick={() => edge.other && focusNode(edge.other as VizNode)}
+                onClick={() => edge.other && focusNode(edge.other)}
                 className="flex w-full items-baseline gap-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 title={edge.other?.title}
               >
@@ -1320,14 +948,14 @@ export function GraphView({
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
-                onClick={() => setDocOpen(false)}
+                onClick={() => setDocOpenForId(null)}
                 className="text-xs uppercase tracking-[0.08em] text-muted-foreground hover:text-foreground"
               >
                 ← Back
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedId(null)}
+                onClick={() => selectNode(null)}
                 aria-label="Close panel"
                 className="flex size-7 shrink-0 items-center justify-center rounded-lg text-lg leading-none text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -1426,41 +1054,4 @@ function mediaKindBadge(kind: string, mimeType?: string | null): string {
   if (mimeType?.startsWith("audio/") || kind === "audio") return "AUDIO";
   if (mimeType?.startsWith("image/") || kind === "image") return "IMAGE";
   return "FILE";
-}
-
-const MODES = [
-  { value: "rings", label: "Rings", hint: "One note and what it touches, in hops" },
-  { value: "2d", label: "Graph", hint: "Everything, laid out by its links" },
-  { value: "3d", label: "3D", hint: "The whole graph in space" },
-] as const;
-
-/** Bencho-style segmented control: one pill that slides to the chosen view. */
-function ModeSwitch({ value, onChange }: { value: "2d" | "rings" | "3d"; onChange: (value: "2d" | "rings" | "3d") => void }) {
-  return (
-    <div role="radiogroup" aria-label="Graph view" className="relative flex items-center">
-      {MODES.map((mode) => {
-        const on = mode.value === value;
-        return (
-          <button
-            key={mode.value}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            title={mode.hint}
-            onClick={() => { if (!on) { playTick(0.4); onChange(mode.value); } }}
-            className={`relative h-7 rounded-full px-3.5 text-[13px] transition-colors ${on ? "text-[var(--cta-fg)]" : "text-muted-foreground hover:text-foreground"}`}
-          >
-            {on ? (
-              <motion.span
-                layoutId="graph-mode-pill"
-                className="absolute inset-0 rounded-full bg-[var(--cta-bg)]"
-                transition={{ type: "spring", stiffness: 520, damping: 38 }}
-              />
-            ) : null}
-            <span className="relative">{mode.label}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
 }
