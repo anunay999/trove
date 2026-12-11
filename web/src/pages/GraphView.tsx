@@ -931,52 +931,84 @@ export function GraphView({
         </div>
       ) : null}
 
-      <div className={`absolute left-4 z-10 flex flex-wrap items-center gap-3 ${chatOpen && narrow ? "top-4" : "bottom-20"}`}>
-        <section aria-label="Graph view controls" className="rounded-full border border-border/70 bg-card/90 p-1 shadow-sm backdrop-blur">
-          <ModeSwitch
-            value={mode}
-            onChange={(value) => { setMode(value); setThreeDError(false); setHoverId(null); }}
-          />
-        </section>
-        <div
-          role="status"
-          aria-live="polite"
-          title={liveConnected ? "Connected to live memory stream" : "Live memory stream paused"}
-          className="flex h-9 max-w-[260px] items-center gap-2 rounded-full border border-border/70 bg-card/90 px-3 text-xs text-muted-foreground shadow-sm backdrop-blur"
-        >
-          <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
-            {liveConnected && liveActivity && !reducedMotion ? (
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--cta-bg)] opacity-60" />
-            ) : null}
-            <span
-              className={`relative inline-flex size-1.5 rounded-full ${
-                liveConnected ? "bg-[var(--cta-bg)]" : "bg-muted-foreground/40"
-              }`}
-            />
-          </span>
-          <span className="truncate font-mono text-[11px] text-foreground/90">
-            {liveActivity ? liveActivity.label : liveConnected ? "Live" : "Paused"}
-          </span>
-        </div>
-        {/* ponytail: the 3D scene has no team ring yet; the legend says what 2D shows. */}
-        {scope === "all" && mode === "2d" ? (
-          <p className="flex h-9 items-center gap-3.5 rounded-xl border border-border/70 bg-card px-3 text-xs shadow-sm">
-            <span className="flex items-center gap-1.5">
-              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden><circle cx="7" cy="7" r="3.5" className="fill-muted-foreground" /></svg>
-              Mine
-            </span>
-            <span className="flex items-center gap-1.5">
-              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
-                <circle cx="7" cy="7" r="5.6" fill="none" stroke={teamInk(dark)} strokeWidth="1.6" />
-                <circle cx="7" cy="7" r="3.5" className="fill-muted-foreground" />
-              </svg>
-              Team
-            </span>
+      <div className={`pointer-events-none absolute left-4 z-20 flex flex-col items-start gap-2.5 ${chatOpen && narrow ? "top-4" : "bottom-4"}`}>
+        {threeDError ? (
+          <p role="status" className="pointer-events-auto max-w-xs rounded-lg border border-border bg-card p-3 text-sm shadow-sm">
+            3D could not load on this device. You can keep exploring in Rings or 2D.
           </p>
         ) : null}
+        <details
+          className={`pointer-events-auto rounded-xl border border-border/60 bg-card/95 p-2 shadow-sm backdrop-blur ${
+            chatOpen && narrow ? "hidden" : ""
+          }`}
+        >
+          <summary className="cursor-pointer rounded-lg px-2 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {focusType ? `Node types · ${focusType}` : "Node types"}
+          </summary>
+          <div className="mt-1 flex max-h-[min(22rem,calc(100dvh-17rem))] flex-col gap-0.5 overflow-y-auto pr-0.5">
+            {typeCounts.map(([type, count]) => (
+              <button
+                key={type}
+                type="button"
+                onClick={() => setFocusType(focusType === type ? null : type)}
+                aria-pressed={focusType === type}
+                className={`flex min-h-8 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  focusType !== null && focusType !== type ? "opacity-50" : ""
+                }`}
+              >
+                <span className="size-2 shrink-0 rounded-full" style={{ background: typeColor(type, dark) }} aria-hidden />
+                <span className="text-foreground">{type}</span>
+                <span className="ml-auto pl-4 tabular-nums text-muted-foreground">{count}</span>
+              </button>
+            ))}
+          </div>
+        </details>
+        <div className="pointer-events-auto flex flex-wrap items-center gap-3">
+          <section aria-label="Graph view controls" className="rounded-full border border-border/70 bg-card/90 p-1 shadow-sm backdrop-blur">
+            <ModeSwitch
+              value={mode}
+              onChange={(value) => { setMode(value); setThreeDError(false); setHoverId(null); }}
+            />
+          </section>
+          <div
+            role="status"
+            aria-live="polite"
+            title={liveConnected ? "Connected to live memory stream" : "Live memory stream paused"}
+            className="flex h-9 max-w-[260px] items-center gap-2 rounded-full border border-border/70 bg-card/90 px-3 text-xs text-muted-foreground shadow-sm backdrop-blur"
+          >
+            <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
+              {liveConnected && liveActivity && !reducedMotion ? (
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--cta-bg)] opacity-60" />
+              ) : null}
+              <span
+                className={`relative inline-flex size-1.5 rounded-full ${
+                  liveConnected ? "bg-[var(--cta-bg)]" : "bg-muted-foreground/40"
+                }`}
+              />
+            </span>
+            <span className="truncate font-mono text-[11px] text-foreground/90">
+              {liveActivity ? liveActivity.label : liveConnected ? "Live" : "Paused"}
+            </span>
+          </div>
+          {/* ponytail: the 3D scene has no team ring yet; the legend says what 2D shows. */}
+          {scope === "all" && mode === "2d" ? (
+            <p className="flex h-9 items-center gap-3.5 rounded-xl border border-border/70 bg-card px-3 text-xs shadow-sm">
+              <span className="flex items-center gap-1.5">
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden><circle cx="7" cy="7" r="3.5" className="fill-muted-foreground" /></svg>
+                Mine
+              </span>
+              <span className="flex items-center gap-1.5">
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+                  <circle cx="7" cy="7" r="5.6" fill="none" stroke={teamInk(dark)} strokeWidth="1.6" />
+                  <circle cx="7" cy="7" r="3.5" className="fill-muted-foreground" />
+                </svg>
+                Team
+              </span>
+            </p>
+          ) : null}
+        </div>
       </div>
-      {mode === "3d" && !chatOpen ? <p className="pointer-events-none absolute bottom-20 right-4 text-xs text-muted-foreground">Drag to orbit · Scroll to zoom</p> : null}
-      {threeDError ? <p role="status" className="absolute bottom-32 left-4 z-10 max-w-xs rounded-lg border border-border bg-card p-3 text-sm">3D could not load on this device. You can keep exploring in 2D.</p> : null}
+      {mode === "3d" && !chatOpen ? <p className="pointer-events-none absolute bottom-4 right-4 text-xs text-muted-foreground">Drag to orbit · Scroll to zoom</p> : null}
 
       {/* At 375px the chat takes the bottom two thirds; the floating search
           card would then cover most of what is left of the graph. */}
@@ -1155,33 +1187,6 @@ export function GraphView({
           />
         </aside>
       ) : null}
-
-      <details
-        className={`absolute bottom-4 left-4 rounded-xl border border-border/60 bg-card/95 p-2 ${
-          chatOpen && narrow ? "hidden" : ""
-        }`}
-      >
-        <summary className="cursor-pointer rounded-lg px-2 py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          {focusType ? `Node types · ${focusType}` : "Node types"}
-        </summary>
-        <div className="flex flex-col gap-0.5">
-          {typeCounts.map(([type, count]) => (
-            <button
-              key={type}
-              type="button"
-              onClick={() => setFocusType(focusType === type ? null : type)}
-              aria-pressed={focusType === type}
-              className={`flex min-h-8 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                focusType !== null && focusType !== type ? "opacity-50" : ""
-              }`}
-            >
-              <span className="size-2 rounded-full" style={{ background: typeColor(type, dark) }} aria-hidden />
-              <span className="text-foreground">{type}</span>
-              <span className="ml-auto pl-4 tabular-nums text-muted-foreground">{count}</span>
-            </button>
-          ))}
-        </div>
-      </details>
 
       {selected && !docOpen ? (
         <div
