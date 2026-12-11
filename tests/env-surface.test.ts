@@ -59,7 +59,7 @@ const TEST_SEAMS = new Set([
  * somebody makes on purpose — with this line in the diff — rather than the path
  * of least resistance it was for the first forty-four.
  */
-const MAX_DOCUMENTED = 30; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+const MAX_DOCUMENTED = 33; // 29th BASETEN_API_KEY, 30th TROVE_LLM_PROVIDER, 31-33rd RAZORPAY_KEY_ID/SECRET + VITE_RAZORPAY_KEY_ID.
 // 24 -> 27 on 2026-09-05 for the three LANGFUSE_* credentials. Recorded rather
 // than nudged: they are secrets for an external service, which is exactly what
 // this file is for, and the raise is the decision the ratchet exists to force
@@ -111,6 +111,7 @@ describe("environment surface", () => {
     // code that reads it is not ours.
     const outsideSrc = new Set([
       "VITE_CLERK_PUBLISHABLE_KEY",
+      "VITE_RAZORPAY_KEY_ID",
       "RAW_BLOB_BUCKET",
       "LANGFUSE_BASE_URL",
     ]);

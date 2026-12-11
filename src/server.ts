@@ -92,6 +92,7 @@ import {
 } from "./mcpTasks.js";
 import { createTroveMcpServer } from "./mcpTools.js";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
+import { createRazorpayOrder, RazorpayHttpError, verifyRazorpayPayment } from "./razorpay.js";
 import { troveTools, visibleTiers } from "./toolDefinitions.js";
 import { UserStore, type ApiKeySummary } from "./users.js";
 import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
@@ -998,6 +999,48 @@ app.post("/v1/admin/users/status", async (context) => {
   const updated = await userStore!.setUserStatus(input.clerkUserId, input.status, identity.userId);
   if (!updated) return context.json({ error: "not_found", message: "No such user." }, 404);
   return context.json({ user: updated });
+});
+
+// ---- Billing (Razorpay Standard Web Checkout) -------------------------------
+
+app.post("/api/create-order", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  let body: unknown;
+  try {
+    body = await context.req.json();
+  } catch {
+    return context.json({ error: "invalid_json", message: "Request body must be valid JSON." }, 400);
+  }
+  try {
+    const order = await createRazorpayOrder(body);
+    return context.json(order);
+  } catch (error) {
+    if (error instanceof RazorpayHttpError) {
+      return context.json({ error: error.code, message: error.message }, error.status);
+    }
+    return context.json({ error: "razorpay_order_failed", message: "Failed to create Razorpay order." }, 500);
+  }
+});
+
+app.post("/api/verify-payment", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  let body: unknown;
+  try {
+    body = await context.req.json();
+  } catch {
+    return context.json({ error: "invalid_json", message: "Request body must be valid JSON." }, 400);
+  }
+  try {
+    const verified = verifyRazorpayPayment(body);
+    return context.json(verified);
+  } catch (error) {
+    if (error instanceof RazorpayHttpError) {
+      return context.json({ error: error.code, message: error.message }, error.status);
+    }
+    return context.json({ error: "verification_failed", message: "Failed to verify payment." }, 500);
+  }
 });
 
 async function authorizeRequest(headers: Headers, scopes: TroveScope[]): Promise<AuthContext | Response> {

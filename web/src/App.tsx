@@ -10,9 +10,10 @@ const GraphView = lazy(() => import("@/pages/GraphView").then((m) => ({ default:
 import { Landing } from "@/pages/Landing";
 import { ApiKeys } from "@/pages/ApiKeys";
 import { Agents } from "@/pages/Agents";
+import { Billing } from "@/pages/Billing";
 import { Admin } from "@/pages/Admin";
 import { WaitlistGate } from "@/pages/WaitlistGate";
-import { Bot, KeyRound, ShieldCheck } from "lucide-react";
+import { Bot, CreditCard, KeyRound, ShieldCheck } from "lucide-react";
 import { AuthControls, type AccountMenuItem } from "@/components/AuthControls";
 import { TeamSwitcher } from "@/components/TeamSwitcher";
 import { LoginDrawer } from "@/components/LoginDrawer";
@@ -30,20 +31,20 @@ import {
   type Stats,
 } from "@/lib/api";
 
-type Tab = "overview" | "graph" | "agents" | "keys" | "admin";
+type Tab = "overview" | "graph" | "agents" | "keys" | "billing" | "admin";
 
 // The tab is the URL. /graph is an address you can link, bookmark and reload,
 // and the back button walks the tabs instead of leaving the app. Overview is
-// the root; /overview is accepted and normalised away. Five tabs and the
-// History API do not need a router, and the bundle is already the heaviest
-// thing we ship. Keep this list in step with DASHBOARD_PATHS in
-// src/webRoutes.ts — that is what makes a hard refresh on /graph reach us.
-const TABS: Tab[] = ["overview", "graph", "agents", "keys", "admin"];
+// the root; /overview is accepted and normalised away. Keep this list in step
+// with DASHBOARD_PATHS in src/webRoutes.ts — that is what makes a hard refresh
+// on /graph reach us.
+const TABS: Tab[] = ["overview", "graph", "agents", "keys", "billing", "admin"];
 
 /** Pages that sit in the avatar menu rather than the tab row, for Clerk accounts. */
 const MENU_TABS: Partial<Record<Tab, { label: string; icon: ReactNode }>> = {
   agents: { label: "Agents", icon: <Bot className="size-4" /> },
   keys: { label: "API keys", icon: <KeyRound className="size-4" /> },
+  billing: { label: "Billing", icon: <CreditCard className="size-4" /> },
   admin: { label: "Admin", icon: <ShieldCheck className="size-4" /> },
 };
 
@@ -245,8 +246,8 @@ export default function App() {
   }, []);
 
   const allTabs: Tab[] = signedIn && identity?.status === "active"
-    ? (isAdmin ? ["overview", "graph", "agents", "keys", "admin"] : ["overview", "graph", "agents", "keys"])
-    : ["overview", "graph", "agents"];
+    ? (isAdmin ? ["overview", "graph", "agents", "keys", "billing", "admin"] : ["overview", "graph", "agents", "keys", "billing"])
+    : ["overview", "graph", "agents", "billing"];
   // "View as" is a lens on the graph; API keys always belong to your own
   // account. Hiding the tab keeps the page from contradicting the banner.
   const tabs: Tab[] = impersonating ? allTabs.filter((candidate) => candidate !== "keys") : allTabs;
@@ -581,6 +582,10 @@ export default function App() {
       ) : activeTab === "keys" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
           <ApiKeys />
+        </main>
+      ) : activeTab === "billing" ? (
+        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
+          <Billing email={identity?.email} />
         </main>
       ) : (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">

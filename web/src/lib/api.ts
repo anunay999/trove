@@ -437,3 +437,31 @@ export const approveUser = (clerkUserId: string): Promise<{ user: AppUser }> =>
 
 export const setUserStatus = (clerkUserId: string, status: AppUser["status"]): Promise<{ user: AppUser }> =>
   sendJson("/v1/admin/users/status", { body: { clerkUserId, status } });
+
+// ---- Billing (Razorpay Standard Checkout) ----
+
+export type CreateRazorpayOrderResponse = {
+  order_id: string;
+  amount: number;
+  currency: string;
+};
+
+export type VerifyRazorpayPaymentResponse = {
+  verified: true;
+  order_id: string;
+  payment_id: string;
+};
+
+export const createRazorpayOrder = (input: {
+  amount: number;
+  currency?: string;
+  receipt?: string;
+}): Promise<CreateRazorpayOrderResponse> =>
+  sendJson<CreateRazorpayOrderResponse>("/api/create-order", { body: input });
+
+export const verifyRazorpayPayment = (input: {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}): Promise<VerifyRazorpayPaymentResponse> =>
+  sendJson<VerifyRazorpayPaymentResponse>("/api/verify-payment", { body: input });
