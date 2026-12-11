@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { Skeleton } from "@/components/ui/skeleton";
 import { createKey, fetchKeys, revokeKey, type ApiKeySummary, type ServiceTokenSummary } from "@/lib/api";
-import { PlanCard } from "@/components/PlanCard";
 
 const SCOPE_OPTIONS = [
   { scope: "graph:read", label: "Read", hint: "search, recall, dashboard" },
@@ -8,112 +8,11 @@ const SCOPE_OPTIONS = [
   { scope: "graph:export", label: "Export", hint: "Obsidian / markdown projections" },
 ];
 
-const MCP_TOOLS = ["Claude Code", "Codex", "Cursor"] as const;
-type McpTool = (typeof MCP_TOOLS)[number];
-
-function mcpSnippet(tool: McpTool, key: string): { text: string; hint: string } {
-  const url = `${window.location.origin}/mcp`;
-  if (tool === "Claude Code") {
-    return {
-      text: `claude mcp add trove --transport http ${url} --header "Authorization: Bearer ${key}"`,
-      hint: "Run in any terminal. Tools like remember, recall, and grep appear in every Claude Code session.",
-    };
-  }
-  if (tool === "Codex") {
-    return {
-      text: `[mcp_servers.trove]\ncommand = "npx"\nargs = ["-y", "mcp-remote", "${url}", "--header", "Authorization: Bearer ${key}"]`,
-      hint: "Add to ~/.codex/config.toml. mcp-remote bridges Codex's stdio MCP to the hosted endpoint.",
-    };
-  }
-  return {
-    text: `{\n  "mcpServers": {\n    "trove": {\n      "url": "${url}",\n      "headers": { "Authorization": "Bearer ${key}" }\n    }\n  }\n}`,
-    hint: "Add to ~/.cursor/mcp.json (or via Cursor Settings → MCP → Add server).",
-  };
-}
-
-const SKILLS_INSTALL = "npx skills add anunay999/trove -g";
-
-function McpSetup({ keySecret }: { keySecret: string | null }) {
-  const [tool, setTool] = useState<McpTool>("Claude Code");
-  const [copiedSnippet, setCopiedSnippet] = useState(false);
-  const [copiedSkills, setCopiedSkills] = useState(false);
-  const key = keySecret ?? "<your-api-key>";
-  const snippet = mcpSnippet(tool, key);
-
-  return (
-    <div className="mt-10">
-      <h3 className="text-sm font-semibold">Connect an agent</h3>
-      <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
-        {keySecret
-          ? "Snippets below use your most recent active key."
-          : "Create a key above first; snippets will fill it in automatically."}
-      </p>
-      <div className="mt-3 flex gap-2">
-        {MCP_TOOLS.map((candidate) => (
-          <button
-            key={candidate}
-            type="button"
-            onClick={() => { setTool(candidate); setCopiedSnippet(false); }}
-            className={`rounded-md border px-3 py-1.5 text-[13px] transition-colors ${
-              tool === candidate ? "border-foreground/40 bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {candidate}
-          </button>
-        ))}
-      </div>
-      <div className="mt-3 rounded-lg border bg-card">
-        <div className="flex items-center justify-between border-b px-4 py-2">
-          <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
-            {tool === "Claude Code" ? "terminal" : tool === "Codex" ? "~/.codex/config.toml" : "~/.cursor/mcp.json"}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard.writeText(snippet.text).then(() => {
-                setCopiedSnippet(true);
-                window.setTimeout(() => setCopiedSnippet(false), 1600);
-              });
-            }}
-            className="rounded-md border px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-          >
-            {copiedSnippet ? "Copied" : "Copy"}
-          </button>
-        </div>
-        <pre className="overflow-x-auto px-4 py-3 font-mono text-[12px] leading-relaxed">{snippet.text}</pre>
-      </div>
-      <p className="mt-2 text-[12px] text-muted-foreground">{snippet.hint}</p>
-
-      <p className="mt-5 text-[13px] leading-relaxed text-muted-foreground">
-        Optional: companion skills that coach your agent to use the tools well.
-      </p>
-      <div className="mt-2 rounded-lg border bg-card">
-        <div className="flex items-center justify-between border-b px-4 py-2">
-          <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">skills</span>
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard.writeText(SKILLS_INSTALL).then(() => {
-                setCopiedSkills(true);
-                window.setTimeout(() => setCopiedSkills(false), 1600);
-              });
-            }}
-            className="rounded-md border px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-          >
-            {copiedSkills ? "Copied" : "Copy"}
-          </button>
-        </div>
-        <pre className="overflow-x-auto px-4 py-3 font-mono text-[12px] leading-relaxed">{SKILLS_INSTALL}</pre>
-      </div>
-    </div>
-  );
-}
-
-export function ApiKeys() {
+export function ApiKeys({ onOpenAgents }: { onOpenAgents?: () => void }) {
   const [keys, setKeys] = useState<ApiKeySummary[] | null>(null);
   const [serviceTokens, setServiceTokens] = useState<ServiceTokenSummary[]>([]);
   const [name, setName] = useState("");
-  const [scopes, setScopes] = useState<string[]>(["graph:read"]);
+  const [scopes, setScopes] = useState<string[]>(["graph:read", "graph:write"]);
   const [freshSecret, setFreshSecret] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -162,34 +61,46 @@ export function ApiKeys() {
   const revoked = (keys ?? []).filter((key) => key.revokedAt);
 
   return (
-    <div className="mx-auto w-full max-w-3xl">
-      <PlanCard />
-      <h2 className="font-serif text-2xl tracking-tight">API keys</h2>
-      <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
-        Keys authenticate agents and scripts against your Trove. The secret is shown once at creation; only a hash is stored.
-      </p>
+    <div>
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-baseline sm:justify-between">
+        <div>
+          <h2 className="font-display text-xl font-medium tracking-[-0.025em]">API keys</h2>
+          <p className="mt-1.5 max-w-[65ch] text-[13px] leading-relaxed text-muted-foreground">
+            Keys authenticate agents and scripts against your Trove. Mint one per agent so the audit log stays clear.
+          </p>
+        </div>
+        {onOpenAgents ? (
+          <button
+            type="button"
+            onClick={onOpenAgents}
+            className="shrink-0 text-[13px] text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+          >
+            Connect an agent →
+          </button>
+        ) : null}
+      </div>
 
-      <form onSubmit={submit} className="mt-6 rounded-lg border bg-card p-5">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
+      <form onSubmit={submit} className="mt-6 border-t pt-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
           <label className="flex-1">
-            <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Name</span>
+            <span className="text-[12px] font-medium text-muted-foreground">Key name</span>
             <input
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. laptop-agent"
+              placeholder="e.g. claude-code-laptop"
               className="mt-1.5 h-9 w-full rounded-md border bg-background px-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring"
             />
           </label>
           <button
             type="submit"
             disabled={busy || !name.trim() || scopes.length === 0}
-            className="h-9 shrink-0 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-transform active:scale-[0.98] disabled:opacity-50"
+            className="h-9 shrink-0 rounded-md bg-[var(--cta-bg)] px-4 text-sm font-medium text-[var(--cta-fg)] transition-opacity hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
           >
             {busy ? "Creating…" : "Create key"}
           </button>
         </div>
         <fieldset className="mt-4 flex flex-wrap gap-2">
-          <legend className="mb-1.5 w-full font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Permissions</legend>
+          <legend className="mb-1.5 w-full text-[12px] font-medium text-muted-foreground">Permissions</legend>
           {SCOPE_OPTIONS.map((option) => {
             const checked = scopes.includes(option.scope);
             return (
@@ -211,9 +122,9 @@ export function ApiKeys() {
       </form>
 
       {freshSecret && (
-        <div className="mt-4 rounded-lg border border-amber-600/30 bg-amber-500/5 p-4">
-          <p className="text-[13px] font-medium">Copy this key now — it will not be shown again.</p>
-          <div className="mt-2 flex items-center gap-2">
+        <div className="mt-6 rounded-lg border border-[var(--signal)]/40 bg-[var(--signal)]/5 p-4">
+          <p className="text-[13px] font-medium">Copy this key now — you can also find snippets prefilled on the Agents tab.</p>
+          <div className="mt-2.5 flex items-center gap-2">
             <code className="flex-1 overflow-x-auto rounded-md border bg-background px-3 py-2 font-mono text-[12px]">{freshSecret}</code>
             <button
               type="button"
@@ -235,82 +146,89 @@ export function ApiKeys() {
         </div>
       )}
 
-      {error && <p className="mt-4 text-[13px] text-red-600 dark:text-red-400">{error}</p>}
+      {error && <p className="mt-4 text-[13px] text-destructive">{error}</p>}
 
-      <div className="mt-8">
-        {keys === null ? (
-          <p className="text-[13px] text-muted-foreground">Loading…</p>
-        ) : active.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">No active keys yet. Create one above to connect an agent.</p>
-        ) : (
-          <ul className="divide-y rounded-lg border bg-card">
-            {active.map((key) => (
-              <li key={key.id} className="flex items-center gap-4 px-5 py-3.5">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{key.name}</p>
-                  <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                    {key.keyPrefix}…  ·  {key.scopes.join(", ")}  ·  created {key.createdAt.slice(0, 10)}
-                    {key.lastUsedAt ? `  ·  last used ${key.lastUsedAt.slice(0, 10)}` : "  ·  never used"}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={!key.secret}
-                  title={key.secret ? "Copy key" : "Created before keys were retrievable; recreate to copy"}
-                  onClick={() => {
-                    if (!key.secret) return;
-                    void navigator.clipboard.writeText(key.secret).then(() => {
-                      setCopiedKeyId(key.id);
-                      window.setTimeout(() => setCopiedKeyId((current) => (current === key.id ? null : current)), 1600);
-                    });
-                  }}
-                  aria-label={`Copy ${key.name} key`}
-                  className="flex size-8 shrink-0 items-center justify-center rounded-md border text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {copiedKeyId === key.id ? (
-                    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden>
-                      <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  ) : (
-                    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden>
-                      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-                      <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-                    </svg>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (window.confirm(`Revoke "${key.name}"? Agents using it will lose access immediately.`)) {
-                      void revokeKey(key.id).then(load);
-                    }
-                  }}
-                  className="shrink-0 rounded-md border px-3 py-1.5 text-[12px] text-muted-foreground transition-colors hover:border-red-600/40 hover:text-red-600 dark:hover:text-red-400"
-                >
-                  Revoke
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {revoked.length > 0 && (
-          <p className="mt-3 font-mono text-[11px] text-muted-foreground">
-            {revoked.length} revoked key{revoked.length === 1 ? "" : "s"} retained for audit.
-          </p>
-        )}
-      </div>
-
-      <McpSetup keySecret={active.find((key) => key.secret)?.secret ?? null} />
+      <section className="mt-8 border-t pt-6">
+        <div className="flex items-baseline justify-between gap-4">
+          <h3 className="text-sm font-medium">Active keys</h3>
+          {keys !== null ? (
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              {active.length} active{revoked.length > 0 ? ` · ${revoked.length} revoked` : ""}
+            </span>
+          ) : null}
+        </div>
+        <div className="mt-4">
+          {keys === null ? (
+            <div className="flex flex-col gap-3">
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </div>
+          ) : active.length === 0 ? (
+            <p className="text-[13px] text-muted-foreground">No active keys yet. Create one above to connect an agent.</p>
+          ) : (
+            <ul className="divide-y border-y">
+              {active.map((key) => (
+                <li key={key.id} className="flex items-center gap-4 py-3.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{key.name}</p>
+                    <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {key.keyPrefix}…  ·  {key.scopes.join(", ")}  ·  created {key.createdAt.slice(0, 10)}
+                      {key.lastUsedAt ? `  ·  last used ${key.lastUsedAt.slice(0, 10)}` : "  ·  never used"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!key.secret}
+                    title={key.secret ? "Copy key" : "Created before keys were retrievable; recreate to copy"}
+                    onClick={() => {
+                      if (!key.secret) return;
+                      void navigator.clipboard.writeText(key.secret).then(() => {
+                        setCopiedKeyId(key.id);
+                        window.setTimeout(() => setCopiedKeyId((current) => (current === key.id ? null : current)), 1600);
+                      });
+                    }}
+                    aria-label={`Copy ${key.name} key`}
+                    className="flex size-8 shrink-0 items-center justify-center rounded-md border text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {copiedKeyId === key.id ? (
+                      <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden>
+                        <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    ) : (
+                      <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden>
+                        <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                        <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                      </svg>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm(`Revoke "${key.name}"? Agents using it will lose access immediately.`)) {
+                        void revokeKey(key.id).then(load);
+                      }
+                    }}
+                    className="h-8 shrink-0 rounded-md border px-3 text-[12px] text-muted-foreground transition-colors hover:border-destructive/50 hover:text-destructive"
+                  >
+                    Revoke
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
 
       {serviceTokens.length > 0 && (
-        <div className="mt-10">
-          <h3 className="text-sm font-semibold">Service tokens</h3>
+        <section className="mt-8 border-t pt-6">
+          <h3 className="text-sm font-medium">Service tokens</h3>
           <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
-            Environment-configured agent credentials (MCP, scripts). Managed via <code className="rounded bg-secondary px-1 py-0.5 font-mono text-[11px]">TROVE_SERVICE_TOKENS</code>, not from this page.
+            Environment-configured credentials managed via{" "}
+            <code className="rounded bg-secondary px-1 py-0.5 font-mono text-[11px]">TROVE_SERVICE_TOKENS</code>.
           </p>
-          <ul className="mt-3 divide-y rounded-lg border bg-card">
+          <ul className="mt-4 divide-y border-y">
             {serviceTokens.map((token) => (
-              <li key={token.actorId} className="flex items-center gap-4 px-5 py-3">
+              <li key={token.actorId} className="flex items-center gap-4 py-3">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium">{token.actorId}</p>
                   <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
@@ -346,7 +264,7 @@ export function ApiKeys() {
               </li>
             ))}
           </ul>
-        </div>
+        </section>
       )}
     </div>
   );

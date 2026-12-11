@@ -439,24 +439,24 @@ export class PlanLimitError extends Error {
       message =
         `This Trove account is on the ${plan.name} plan, which includes ${formatMb(limit)} of imported text, `
         + `and it currently holds ${formatMb(used)}. Reading and recall still work. `
-        + "Upgrade to Pro at https://mytrove.in/keys for 250 MB of imports.";
+        + "Upgrade to Pro at https://mytrove.in/usage for 250 MB of imports.";
     } else if (metric === "chats") {
       const resetNote = options.resetsAt ? ` Your counter resets on ${options.resetsAt.slice(0, 10)}.` : "";
       message =
         `This Trove account is on the ${plan.name} plan, which includes ${limit.toLocaleString("en-US")} AI graph-chat answers a month, `
         + `and has used ${used.toLocaleString("en-US")}.${resetNote} Direct recall, grep, and notes still work. `
-        + "Upgrade to Pro at https://mytrove.in/keys for 1,000 monthly graph-chat answers.";
+        + "Upgrade to Pro at https://mytrove.in/usage for 1,000 monthly graph-chat answers.";
     } else if (metric === "recalls") {
       const resetNote = options.resetsAt ? ` Your counter resets on ${options.resetsAt.slice(0, 10)}.` : "";
       message =
         `This Trove account is on the ${plan.name} plan, which includes ${limit.toLocaleString("en-US")} recalls a month, `
         + `and has used ${used.toLocaleString("en-US")}.${resetNote} Direct reads, grep, and exports still work. `
-        + "Upgrade to Pro at https://mytrove.in/keys for more monthly recalls.";
+        + "Upgrade to Pro at https://mytrove.in/usage for more monthly recalls.";
     } else {
       message =
         `This Trove account is on the ${plan.name} plan, which keeps ${limit.toLocaleString("en-US")} notes, `
         + `and it holds ${used.toLocaleString("en-US")}. Reading and recall still work. `
-        + "To keep saving, upgrade to Pro at https://mytrove.in/keys, or retire notes you no longer need with forget.";
+        + "To keep saving, upgrade to Pro at https://mytrove.in/usage, or retire notes you no longer need with forget.";
     }
     super(message);
     this.metric = metric;

@@ -8,11 +8,10 @@ import { Overview } from "@/pages/Overview";
 // landing, which most visitors never scroll past, doesn't download the explorer.
 const GraphView = lazy(() => import("@/pages/GraphView").then((m) => ({ default: m.GraphView })));
 import { Landing } from "@/pages/Landing";
-import { ApiKeys } from "@/pages/ApiKeys";
 import { Agents } from "@/pages/Agents";
-import { Admin } from "@/pages/Admin";
+import { Settings, type SettingsSection } from "@/pages/Settings";
 import { WaitlistGate } from "@/pages/WaitlistGate";
-import { Bot, KeyRound, ShieldCheck } from "lucide-react";
+import { Gauge, KeyRound, ShieldCheck } from "lucide-react";
 import { motion } from "motion/react";
 import { AuthControls, type AccountMenuItem } from "@/components/AuthControls";
 import { TeamSwitcher } from "@/components/TeamSwitcher";
@@ -31,19 +30,29 @@ import {
   type Stats,
 } from "@/lib/api";
 
-type Tab = "overview" | "graph" | "agents" | "keys" | "admin";
+type Tab = "overview" | "graph" | "agents" | "usage" | "keys" | "settings" | "admin";
 
-// The tab is the URL. /graph is an address you can link, bookmark and reload,
-// and the back button walks the tabs instead of leaving the app. Overview is
-// the root; /overview is accepted and normalised away. Five tabs and the
-// History API do not need a router, and the bundle is already the heaviest
-// thing we ship. Keep this list in step with DASHBOARD_PATHS in
-// src/webRoutes.ts — that is what makes a hard refresh on /graph reach us.
-const TABS: Tab[] = ["overview", "graph", "agents", "keys", "admin"];
+// The tab is the URL. /graph, /agents, /usage, /keys, /settings and /admin are
+// first-class addresses you can link, bookmark and reload, and the back button
+// walks them cleanly. Overview is the root; /overview is accepted and normalised
+// away. Keep this list in step with DASHBOARD_PATHS in src/webRoutes.ts —
+// tests/web-routes.test.ts enforces 1-to-1 sync.
+const TABS: Tab[] = ["overview", "graph", "agents", "usage", "keys", "settings", "admin"];
 
-/** Pages that sit in the avatar menu rather than the tab row, for Clerk accounts. */
+const SETTINGS_TABS = new Set<Tab>(["usage", "keys", "settings", "admin"]);
+
+function isSettingsTab(candidate: Tab): boolean {
+  return SETTINGS_TABS.has(candidate);
+}
+
+function settingsSectionFor(candidate: Tab): SettingsSection {
+  if (candidate === "keys" || candidate === "admin") return candidate;
+  return "usage";
+}
+
+/** Quick account shortcuts in the Clerk avatar dropdown. */
 const MENU_TABS: Partial<Record<Tab, { label: string; icon: ReactNode }>> = {
-  agents: { label: "Agents", icon: <Bot className="size-4" /> },
+  usage: { label: "Usage & billing", icon: <Gauge className="size-4" /> },
   keys: { label: "API keys", icon: <KeyRound className="size-4" /> },
   admin: { label: "Admin", icon: <ShieldCheck className="size-4" /> },
 };
@@ -259,16 +268,28 @@ export default function App() {
     setError(null);
   }, []);
 
-  const allTabs: Tab[] = signedIn && identity?.status === "active"
-    ? (isAdmin ? ["overview", "graph", "agents", "keys", "admin"] : ["overview", "graph", "agents", "keys"])
+  const hasAccountSettings = signedIn && identity?.status === "active";
+  const allTabs: Tab[] = hasAccountSettings
+    ? (isAdmin
+        ? ["overview", "graph", "agents", "usage", "keys", "settings", "admin"]
+        : ["overview", "graph", "agents", "usage", "keys", "settings"])
     : ["overview", "graph", "agents"];
-  // "View as" is a lens on the graph; API keys always belong to your own
-  // account. Hiding the tab keeps the page from contradicting the banner.
-  const tabs: Tab[] = impersonating ? allTabs.filter((candidate) => candidate !== "keys") : allTabs;
+  // "View as" is a lens on another member's graph; account settings, billing,
+  // API keys, and admin controls belong to your own account.
+  const tabs: Tab[] = impersonating
+    ? allTabs.filter((candidate) => !isSettingsTab(candidate))
+    : allTabs;
   const activeTab: Tab = tabs.includes(tab) ? tab : "overview";
-  // With a Clerk account, Agents, API keys and Admin live under the avatar; key-only sessions keep them as tabs.
   const accountMenu = clerkEnabled && !isFrontDoor && signedIn;
-  const navTabs = accountMenu ? tabs.filter((candidate) => !MENU_TABS[candidate]) : tabs;
+  // Primary header destinations: Overview, Graph, Agents, and (when signed in) Settings.
+  const navTabs: Array<{ id: Tab; label: string; active: boolean }> = [
+    { id: "overview", label: "Overview", active: activeTab === "overview" },
+    { id: "graph", label: "Graph", active: activeTab === "graph" },
+    { id: "agents", label: "Agents", active: activeTab === "agents" },
+    ...(tabs.includes("usage")
+      ? [{ id: "usage" as const, label: "Settings", active: isSettingsTab(activeTab) }]
+      : []),
+  ];
 
   // Clicking a tab is a navigation, not a state change: push it, so back and
   // forward walk the tabs instead of walking out of the app.
@@ -402,20 +423,20 @@ export default function App() {
             <nav className="order-last -mx-6 flex w-[calc(100%+3rem)] items-center gap-1 overflow-x-auto px-6 py-1 [scrollbar-width:none] sm:order-none sm:mx-0 sm:w-auto sm:min-w-0 sm:shrink sm:justify-center sm:px-0 [&::-webkit-scrollbar]:hidden">
               {navTabs.map((candidate) => (
                 <button
-                  key={candidate}
+                  key={candidate.id}
                   type="button"
-                  onClick={() => selectTab(candidate)}
-                  aria-current={activeTab === candidate ? "page" : undefined}
-                  className={`relative shrink-0 px-3 py-2 text-[13px] capitalize transition-colors ${
-                    activeTab === candidate ? "text-foreground" : "text-muted-foreground hover:text-foreground"
+                  onClick={() => selectTab(candidate.id)}
+                  aria-current={candidate.active ? "page" : undefined}
+                  className={`relative shrink-0 px-3 py-2 text-[13px] transition-colors ${
+                    candidate.active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  {candidate === "keys" ? "API keys" : candidate}
-                  {activeTab === candidate ? (
+                  {candidate.label}
+                  {candidate.active ? (
                     <motion.span
                       layoutId="tab-strata"
                       transition={{ type: "spring", stiffness: 520, damping: 40 }}
-                      className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[var(--glacier)]"
+                      className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[var(--cta-bg)]"
                     />
                   ) : null}
                 </button>
@@ -423,7 +444,7 @@ export default function App() {
             </nav>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3 sm:flex-1 sm:justify-end">
-            {dashboardReady && !showLanding && (
+            {dashboardReady && !showLanding && (activeTab === "overview" || activeTab === "graph") && (
               <button
                 type="button"
                 onClick={() => void load()}
@@ -593,13 +614,16 @@ export default function App() {
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
           <Agents stats={stats} onOpenKeys={tabs.includes("keys") ? () => selectTab("keys") : undefined} />
         </main>
-      ) : activeTab === "keys" ? (
-        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-          <ApiKeys />
-        </main>
       ) : (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-          <Admin selfClerkUserId={identity?.clerkUserId} />
+          <Settings
+            section={settingsSectionFor(activeTab)}
+            onSectionChange={(section) => selectTab(section)}
+            canViewKeys={tabs.includes("keys")}
+            canViewAdmin={tabs.includes("admin")}
+            selfClerkUserId={identity?.clerkUserId}
+            onOpenAgents={() => selectTab("agents")}
+          />
         </main>
       )}
 

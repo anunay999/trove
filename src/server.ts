@@ -1250,7 +1250,7 @@ app.post("/v1/billing/checkout", async (context) => {
       email: identity.email,
       name: null,
       customerId: account?.providerCustomerId ?? null,
-      returnUrl: `${origin}/keys?billing=done`,
+      returnUrl: `${origin}/usage?billing=done`,
       interval: parsedBody?.interval ?? "monthly",
       founding: isFoundingMember(account),
     });
@@ -1274,7 +1274,7 @@ app.post("/v1/billing/portal", async (context) => {
   }
   const origin = requestOrigin(context.req.url, context.req.raw.headers);
   try {
-    return context.json({ url: await createPortalLink(billing, account.providerCustomerId, `${origin}/keys`) });
+    return context.json({ url: await createPortalLink(billing, account.providerCustomerId, `${origin}/usage`) });
   } catch (error) {
     return billingProviderFailure(context, error);
   }
