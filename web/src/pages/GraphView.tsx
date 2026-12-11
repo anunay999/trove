@@ -23,12 +23,14 @@ import {
   fetchDocument,
   fetchNode,
   fetchSource,
+  fetchSourceAsset,
   streamLiveEvents,
   type GraphSnapshot,
   type LiveEvent,
   type NodeDetail,
   type Scope,
   type NodeType,
+  type SourceAsset,
   type SourceDocument,
   type VitalityState,
 } from "@/lib/api";
@@ -213,6 +215,8 @@ export function GraphView({
   const [detail, setDetail] = useState<NodeDetail | null>(null);
   const [document, setDocument] = useState<SourceDocument | null>(null);
   const [docOpen, setDocOpen] = useState(false);
+  const [sourceAsset, setSourceAsset] = useState<SourceAsset | null>(null);
+  const [sourceAssetLoading, setSourceAssetLoading] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   // null: the chat is not driving the graph. A Map (even an empty one): it is,
   // so every node NOT in it is dimmed and every node in it wears its state.
@@ -540,6 +544,8 @@ export function GraphView({
     setDetail(null);
     setDocument(null);
     setDocOpen(false);
+    setSourceAsset(null);
+    setSourceAssetLoading(false);
     if (!selectedId) return;
     let cancelled = false;
     fetchNode(selectedId)
@@ -581,6 +587,27 @@ export function GraphView({
       cancelled = true;
     };
   }, [selectedId]);
+
+  // Lazy binary asset fetch: only sign a 5-minute R2 URL once the reader opens
+  // the source drawer for a multimodal source.
+  useEffect(() => {
+    setSourceAsset(null);
+    setSourceAssetLoading(false);
+    if (!docOpen || !document?.storageUri) return;
+    let cancelled = false;
+    setSourceAssetLoading(true);
+    fetchSourceAsset(document.id)
+      .then((asset) => {
+        if (!cancelled) setSourceAsset(asset);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setSourceAssetLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [docOpen, document?.id, document?.storageUri]);
 
   const selectedEdges = useMemo(() => {
     if (!snapshot || !selectedId) return [];
@@ -1314,6 +1341,69 @@ export function GraphView({
             <NodeIdChip id={selected.id} />
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            {document.storageUri ? (
+              <div className="mb-5">
+                {document.mimeType?.startsWith("image/") ? (
+                  <div className="overflow-hidden rounded-lg border border-border/70 bg-background/70">
+                    {sourceAssetLoading ? (
+                      <div className="p-3">
+                        <Skeleton className="h-44 w-full rounded" />
+                      </div>
+                    ) : sourceAsset ? (
+                      <img
+                        src={sourceAsset.url}
+                        alt={document.title}
+                        loading="lazy"
+                        className="max-h-72 w-full bg-background object-contain p-2"
+                      />
+                    ) : null}
+                    <div className="flex items-center justify-between gap-3 border-t border-border/70 px-3.5 py-2 font-mono text-[11px] text-muted-foreground">
+                      <span className="truncate">
+                        {document.mimeType}
+                        {typeof document.byteSize === "number" ? ` · ${formatAssetBytes(document.byteSize)}` : ""}
+                      </span>
+                      {sourceAsset ? (
+                        <a
+                          href={sourceAsset.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="shrink-0 text-[var(--cta-bg)] hover:underline"
+                        >
+                          Open original ↗
+                        </a>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/70 px-3.5 py-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded border border-border/70 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] text-muted-foreground">
+                          {mediaKindBadge(document.kind, document.mimeType)}
+                        </span>
+                        <span className="truncate text-[13px] font-medium text-foreground">{document.title}</span>
+                      </div>
+                      <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                        {document.mimeType ?? "application/octet-stream"}
+                        {typeof document.byteSize === "number" ? ` · ${formatAssetBytes(document.byteSize)}` : ""}
+                      </p>
+                    </div>
+                    {sourceAsset ? (
+                      <a
+                        href={sourceAsset.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 rounded-md border border-border/70 px-2.5 py-1.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted"
+                      >
+                        Open ↗
+                      </a>
+                    ) : sourceAssetLoading ? (
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">Loading…</span>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            ) : null}
             <div
               className="doc-prose"
               dangerouslySetInnerHTML={{ __html: renderDocument(document.contentText) }}
@@ -1323,6 +1413,19 @@ export function GraphView({
       ) : null}
     </div>
   );
+}
+
+function formatAssetBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function mediaKindBadge(kind: string, mimeType?: string | null): string {
+  if (mimeType === "application/pdf" || kind === "pdf") return "PDF";
+  if (mimeType?.startsWith("audio/") || kind === "audio") return "AUDIO";
+  if (mimeType?.startsWith("image/") || kind === "image") return "IMAGE";
+  return "FILE";
 }
 
 const MODES = [

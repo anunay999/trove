@@ -195,6 +195,9 @@ export class InMemoryGraphStore implements GraphStore {
     if (existing) {
       existing.title = input.title;
       existing.metadata = input.metadata ?? existing.metadata;
+      if (input.storageUri !== undefined) existing.storageUri = input.storageUri;
+      if (input.mimeType !== undefined) existing.mimeType = input.mimeType;
+      if (input.byteSize !== undefined) existing.byteSize = input.byteSize;
       const { contentText: _contentText, metadata: _metadata, ...publicSource } = existing;
       const units = [...this.textUnits.values()]
         .filter((unit) => unit.sourceId === existing.id)
@@ -213,6 +216,9 @@ export class InMemoryGraphStore implements GraphStore {
       contentText: input.contentText,
       metadata: input.metadata ?? {},
       createdAt: now,
+      ...(input.storageUri !== undefined ? { storageUri: input.storageUri } : {}),
+      ...(input.mimeType !== undefined ? { mimeType: input.mimeType } : {}),
+      ...(input.byteSize !== undefined ? { byteSize: input.byteSize } : {}),
     };
     const units = splitTextUnits(source.id, input.contentText);
 

@@ -25,7 +25,8 @@ import {
 } from "./contracts.js";
 import { assertScopes, operationContextFromAuth, type AuthContext, type TroveScope } from "./auth.js";
 import { exportGraphSpaces, forget, ingest, lintSpaces, readAny, remember } from "./agentOps.js";
-import { ownerScope, type GraphStore } from "./graphCore.js";
+import { isTextUnit, ownerScope, type GraphOperationContext, type GraphStore } from "./graphCore.js";
+import { blobConfigFromEnv, parseStorageUri, presignGetUrl } from "./blobStore.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
 import { buildMorningBriefing, buildTopicBrief } from "./briefing.js";
@@ -151,7 +152,12 @@ export function createTroveMcpServer(
         count: result.atoms.length,
         title: input.query,
       });
-      return jsonToolResult(result);
+      const sourceIds = [
+        ...result.citations.flatMap((c) => (c.sourceId ? [c.sourceId] : [])),
+        ...result.evidence.map((e) => e.sourceId),
+      ];
+      const mediaAssets = await collectMediaAssets(store, sourceIds, operationContext);
+      return jsonToolResult(mediaAssets.length > 0 ? { ...result, mediaAssets } : result);
     }),
   );
 
@@ -172,7 +178,26 @@ export function createTroveMcpServer(
       description: toolDescription("read"),
       inputSchema: readAnyInputSchema,
     },
-    async (input) => withScopes(authContext, ["graph:read"], async () => jsonToolResult(await readAny(store, input, operationContext))),
+    async (input) => withScopes(authContext, ["graph:read"], async () => {
+      const result = await readAny(store, input, operationContext);
+      if (!result) return jsonToolResult(null);
+      if (result.kind === "source") {
+        const mediaAssets = result.source.storageUri
+          ? [mediaAssetLinkFor(result.source)]
+          : [];
+        return jsonToolResult(mediaAssets.length > 0 ? { ...result, mediaAssets } : result);
+      }
+      const sourceIds: string[] = [];
+      for (const item of result.node.evidence) {
+        if (isTextUnit(item)) sourceIds.push(item.sourceId);
+        else sourceIds.push(item.id);
+      }
+      for (const annotation of result.node.annotations) {
+        if (annotation.sourceId) sourceIds.push(annotation.sourceId);
+      }
+      const mediaAssets = await collectMediaAssets(store, sourceIds, operationContext);
+      return jsonToolResult(mediaAssets.length > 0 ? { ...result, mediaAssets } : result);
+    }),
   );
 
   if (canWrite) server.registerTool(
@@ -550,6 +575,59 @@ function registerTroveResources(
   );
 
   server.registerResource(
+    "trove-source-asset",
+    new ResourceTemplate("trove://source/{id}/asset", {
+      list: async () => {
+        if (authContext) {
+          try {
+            assertScopes(authContext, ["graph:read"]);
+          } catch {
+            return { resources: [] };
+          }
+        }
+        const rows = await store.sources({ limit: 50 }, operationContext);
+        return {
+          resources: rows
+            .filter((row) => Boolean(row.storageUri))
+            .map((row) => ({
+              uri: `trove://source/${encodeURIComponent(row.id)}/asset`,
+              name: row.id,
+              title: row.title,
+              description: `Binary source asset (${row.mimeType ?? row.kind})`,
+              mimeType: "application/json",
+            })),
+        };
+      },
+    }),
+    {
+      title: "Trove Source Binary Asset",
+      description:
+        "Lazy delivery handle for a binary Layer 1 source (image, PDF, audio, or file). Returns metadata and a short-lived signed downloadUrl without base64 bloat.",
+      mimeType: "application/json",
+    },
+    async (uri, variables) => withScopes(authContext, ["graph:read"], async () => {
+      const rawId = Array.isArray(variables.id) ? variables.id[0] : variables.id;
+      const sourceId = rawId ? decodeURIComponent(rawId) : "";
+      const source = sourceId ? await store.readSource({ sourceId }, operationContext) : null;
+      if (!source || !source.storageUri) {
+        throw new ResourceNotFoundError(uri.href, `Binary asset not found for source "${sourceId}".`);
+      }
+      const blobConfig = blobConfigFromEnv();
+      const parsed = parseStorageUri(source.storageUri);
+      const downloadUrl = blobConfig && parsed
+        ? presignGetUrl({ ...blobConfig, bucket: parsed.bucket }, { key: parsed.key, expiresSeconds: 300 })
+        : null;
+      return jsonResource(uri, {
+        sourceId: source.id,
+        title: source.title,
+        mimeType: source.mimeType ?? "application/octet-stream",
+        byteSize: source.byteSize ?? null,
+        downloadUrl,
+      });
+    }),
+  );
+
+  server.registerResource(
     "trove-health",
     "trove://health",
     {
@@ -779,6 +857,42 @@ function jsonToolResult(value: unknown) {
       },
     ],
   };
+}
+
+type MediaAssetLink = {
+  uri: string;
+  title: string;
+  mimeType: string;
+  byteSize: number | null;
+};
+
+function mediaAssetLinkFor(source: {
+  id: string;
+  title: string;
+  mimeType?: string | null | undefined;
+  byteSize?: number | null | undefined;
+}): MediaAssetLink {
+  return {
+    uri: `trove://source/${source.id}/asset`,
+    title: source.title,
+    mimeType: source.mimeType ?? "application/octet-stream",
+    byteSize: source.byteSize ?? null,
+  };
+}
+
+async function collectMediaAssets(
+  store: GraphStore,
+  sourceIds: string[],
+  context?: GraphOperationContext,
+): Promise<MediaAssetLink[]> {
+  const uniqueIds = [...new Set(sourceIds)];
+  if (uniqueIds.length === 0) return [];
+  const assets: MediaAssetLink[] = [];
+  for (const sourceId of uniqueIds) {
+    const source = await store.readSource({ sourceId }, context);
+    if (source?.storageUri) assets.push(mediaAssetLinkFor(source));
+  }
+  return assets;
 }
 
 function jsonResource(uri: URL, value: unknown) {

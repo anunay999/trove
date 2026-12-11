@@ -3,7 +3,7 @@ import type { GraphOperationContext } from "./graphCore.js";
 
 export class TeamSpaceError extends Error {
   constructor(
-    public readonly code: "no_team" | "credential_in_team_write" | "secret_in_write" | "space_required",
+    public readonly code: "no_team" | "credential_in_team_write" | "secret_in_write" | "secret_in_media" | "space_required",
     message: string,
   ) {
     super(message);

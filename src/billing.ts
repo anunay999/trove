@@ -21,7 +21,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export type PlanId = "free" | "pro";
 export type BillingInterval = "monthly" | "yearly";
-export type LimitMetric = "notes" | "import_bytes" | "recalls" | "chats";
+export type LimitMetric = "notes" | "import_bytes" | "recalls" | "chats" | "storage_bytes" | "media_ingests";
 
 export const MB = 1024 * 1024;
 
@@ -38,6 +38,12 @@ export type PlanLimits = {
   monthlyRecallLimit: number | null;
   /** Monthly narrated graph-chat LLM calls in UTC calendar month. null = unlimited. */
   monthlyChatLimit: number | null;
+  /** Total bytes of stored binary media assets (source.byte_size). null = unlimited. */
+  storageBytesLimit: number | null;
+  /** Maximum single uploaded media file size in bytes. null = unlimited. */
+  maxFileBytes: number | null;
+  /** Monthly multimodal media ingests finalized in UTC calendar month. null = unlimited. */
+  monthlyMediaIngestLimit: number | null;
 };
 
 export type Plan = PlanLimits & {
@@ -54,6 +60,9 @@ export type LimitOverrides = {
   importBytesLimit?: number | null | undefined;
   monthlyRecallLimit?: number | null | undefined;
   monthlyChatLimit?: number | null | undefined;
+  storageBytesLimit?: number | null | undefined;
+  maxFileBytes?: number | null | undefined;
+  monthlyMediaIngestLimit?: number | null | undefined;
 };
 
 /**
@@ -69,6 +78,9 @@ export const PLANS: Record<PlanId, Plan> = {
     importBytesLimit: 5 * MB,
     monthlyRecallLimit: 1_000,
     monthlyChatLimit: 30,
+    storageBytesLimit: 50 * MB,
+    maxFileBytes: 5 * MB,
+    monthlyMediaIngestLimit: 15,
     priceUsdMonthly: 0,
     priceUsdYearly: 0,
   },
@@ -79,6 +91,9 @@ export const PLANS: Record<PlanId, Plan> = {
     importBytesLimit: 250 * MB,
     monthlyRecallLimit: 25_000,
     monthlyChatLimit: 1_000,
+    storageBytesLimit: 500 * MB,
+    maxFileBytes: 15 * MB,
+    monthlyMediaIngestLimit: 200,
     priceUsdMonthly: 15,
     priceUsdYearly: 144,
   },
@@ -139,6 +154,11 @@ export function resolvePlanLimits(plan: Plan, overrides?: LimitOverrides | null)
     importBytesLimit: overrides.importBytesLimit !== undefined ? overrides.importBytesLimit : plan.importBytesLimit,
     monthlyRecallLimit: overrides.monthlyRecallLimit !== undefined ? overrides.monthlyRecallLimit : plan.monthlyRecallLimit,
     monthlyChatLimit: overrides.monthlyChatLimit !== undefined ? overrides.monthlyChatLimit : plan.monthlyChatLimit,
+    storageBytesLimit: overrides.storageBytesLimit !== undefined ? overrides.storageBytesLimit : plan.storageBytesLimit,
+    maxFileBytes: overrides.maxFileBytes !== undefined ? overrides.maxFileBytes : plan.maxFileBytes,
+    monthlyMediaIngestLimit: overrides.monthlyMediaIngestLimit !== undefined
+      ? overrides.monthlyMediaIngestLimit
+      : plan.monthlyMediaIngestLimit,
   };
 }
 
@@ -422,7 +442,7 @@ export class PlanLimitError extends Error {
   constructor(
     readonly plan: Plan,
     readonly used: number,
-    options: { metric?: LimitMetric; limit?: number; resetsAt?: string } = {},
+    options: { metric?: LimitMetric; limit?: number; resetsAt?: string; fileTooLarge?: boolean } = {},
   ) {
     const metric = options.metric ?? "notes";
     const limit = options.limit ?? (
@@ -430,9 +450,13 @@ export class PlanLimitError extends Error {
         ? (plan.noteLimit ?? 0)
         : metric === "import_bytes"
           ? (plan.importBytesLimit ?? 0)
-          : metric === "chats"
-            ? (plan.monthlyChatLimit ?? 0)
-            : (plan.monthlyRecallLimit ?? 0)
+          : metric === "storage_bytes"
+            ? (plan.storageBytesLimit ?? 0)
+            : metric === "media_ingests"
+              ? (plan.monthlyMediaIngestLimit ?? 0)
+              : metric === "chats"
+                ? (plan.monthlyChatLimit ?? 0)
+                : (plan.monthlyRecallLimit ?? 0)
     );
     let message: string;
     if (metric === "import_bytes") {
@@ -440,6 +464,23 @@ export class PlanLimitError extends Error {
         `This Trove account is on the ${plan.name} plan, which includes ${formatMb(limit)} of imported text, `
         + `and it currently holds ${formatMb(used)}. Reading and recall still work. `
         + "Remove large imports at https://mytrove.in/usage#cleanup or upgrade to Pro at https://mytrove.in/usage for 250 MB of imports.";
+    } else if (metric === "storage_bytes") {
+      if (options.fileTooLarge) {
+        message =
+          `This file (${formatMb(used)}) exceeds the ${plan.name} plan's ${formatMb(limit)} single-file upload limit. `
+          + "Upgrade to Pro at https://mytrove.in/usage for files up to 15 MB.";
+      } else {
+        message =
+          `This Trove account is on the ${plan.name} plan, which includes ${formatMb(limit)} of media storage, `
+          + `and it currently holds ${formatMb(used)}. Existing media stays readable and recall still works. `
+          + "Upgrade to Pro at https://mytrove.in/usage for 500 MB of media storage.";
+      }
+    } else if (metric === "media_ingests") {
+      const resetNote = options.resetsAt ? ` Your counter resets on ${options.resetsAt.slice(0, 10)}.` : "";
+      message =
+        `This Trove account is on the ${plan.name} plan, which includes ${limit.toLocaleString("en-US")} media uploads a month, `
+        + `and has used ${used.toLocaleString("en-US")}.${resetNote} Text ingest, notes, and recall still work. `
+        + "Upgrade to Pro at https://mytrove.in/usage for 200 monthly media uploads.";
     } else if (metric === "chats") {
       const resetNote = options.resetsAt ? ` Your counter resets on ${options.resetsAt.slice(0, 10)}.` : "";
       message =
@@ -503,6 +544,50 @@ export function assertRoomForChat(planOrId: PlanId | Plan, monthlyChats: number,
   if (limit !== null && monthlyChats >= limit) {
     throw new PlanLimitError(plan, monthlyChats, {
       metric: "chats",
+      limit,
+      resetsAt: nextUtcMonthIso(now),
+    });
+  }
+}
+
+/**
+ * Throws PlanLimitError when a single media upload exceeds `maxFileBytes` or
+ * would push total binary media storage past `storageBytesLimit`.
+ */
+export function assertRoomForStorage(
+  planOrId: PlanId | Plan,
+  usedStorageBytes: number,
+  incomingBytes: number,
+): void {
+  const plan = typeof planOrId === "string" ? PLANS[planOrId] : planOrId;
+  const incoming = Math.max(0, incomingBytes);
+  if (plan.maxFileBytes !== null && incoming > plan.maxFileBytes) {
+    throw new PlanLimitError(plan, incoming, {
+      metric: "storage_bytes",
+      limit: plan.maxFileBytes,
+      fileTooLarge: true,
+    });
+  }
+  const limit = plan.storageBytesLimit;
+  if (limit !== null && usedStorageBytes + incoming > limit) {
+    throw new PlanLimitError(plan, usedStorageBytes, {
+      metric: "storage_bytes",
+      limit,
+    });
+  }
+}
+
+/** Throws PlanLimitError when the caller has reached the plan's monthly media ingest limit. */
+export function assertRoomForMediaIngest(
+  planOrId: PlanId | Plan,
+  usedMediaIngests: number,
+  now: Date = new Date(),
+): void {
+  const plan = typeof planOrId === "string" ? PLANS[planOrId] : planOrId;
+  const limit = plan.monthlyMediaIngestLimit;
+  if (limit !== null && usedMediaIngests >= limit) {
+    throw new PlanLimitError(plan, usedMediaIngests, {
+      metric: "media_ingests",
       limit,
       resetsAt: nextUtcMonthIso(now),
     });
