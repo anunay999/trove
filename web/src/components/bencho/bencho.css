@@ -75,37 +75,7 @@
   transition-delay: calc(60ms + var(--k) * 8ms);
 }
 
-/* ── Depth gauge (Chapter scrubber, vertical) ───────────── */
-.dg { position: relative; width: 64px; user-select: none; -webkit-user-select: none; }
-.dg-rule { position: absolute; inset: 0; cursor: ns-resize; touch-action: none; outline: none; border-radius: 8px; }
-.dg-rule:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.dg[data-held] .dg-rule { cursor: grabbing; }
-.dg-tick {
-  position: absolute; left: 0; height: 1.5px; margin-top: -0.75px; border-radius: 1px;
-  background: color-mix(in srgb, var(--foreground) 18%, transparent);
-  transition: background-color 160ms ease; pointer-events: none;
-}
-.dg-tick[data-on="1"] { background: color-mix(in srgb, var(--glacier) 70%, transparent); }
-.dg-tick[data-head="1"] { background: var(--foreground); transition: none; }
-.dg-marker {
-  position: absolute; left: -10px; right: 0; height: 2px; margin-top: -1px;
-  background: var(--signal); pointer-events: none;
-  transition: top 380ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.dg[data-held] .dg-marker { transition: none; }
-.dg-marker::after {
-  content: ""; position: absolute; right: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--signal);
-}
-.dg-tip {
-  position: absolute; left: 44px; top: 0; z-index: 2; height: 26px; padding: 0 10px;
-  display: flex; align-items: center; border-radius: 999px; white-space: nowrap;
-  background: var(--foreground); color: var(--background);
-  font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums;
-  opacity: 0; pointer-events: none; transform-origin: 0 50%;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .cpy-back, .cpy-pages, .cpy-tick { transition-duration: 160ms !important; transition-delay: 0s !important; }
   .fqa-a, .fqa-mark, .fqa-a p > span { transition: none; filter: none; translate: none; }
-  .dg-marker { transition: none; }
 }

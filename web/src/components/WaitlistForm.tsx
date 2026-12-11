@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { rippleHero } from "@/components/landing/ripple";
 
 type WaitlistFormProps = {
   onJoin: (email?: string) => void;
@@ -21,6 +22,7 @@ export function WaitlistForm({ onJoin, idPrefix }: WaitlistFormProps) {
       className="flex w-full flex-col gap-1.5 rounded-[10px] border border-[var(--input)] bg-[var(--card)] p-1.5 shadow-[0_10px_28px_-22px_var(--ice-deep)] transition-[border-color,box-shadow] focus-within:border-[var(--glacier)] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--glacier)_18%,transparent)] sm:flex-row sm:items-center"
       onSubmit={(event) => {
         event.preventDefault();
+        rippleHero(1.2);
         onJoin(email.trim() || undefined);
       }}
     >
@@ -31,7 +33,10 @@ export function WaitlistForm({ onJoin, idPrefix }: WaitlistFormProps) {
         id={id}
         type="email"
         value={email}
-        onChange={(event) => setEmail(event.target.value)}
+        onChange={(event) => {
+          setEmail(event.target.value);
+          rippleHero(0.35);
+        }}
         placeholder="you@company.com"
         autoComplete="email"
         className="h-11 min-w-0 flex-1 bg-transparent px-3 text-[15px] text-foreground outline-none placeholder:text-muted-foreground/80 focus-visible:outline-none"

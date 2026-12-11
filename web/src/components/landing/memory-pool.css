@@ -1,0 +1,345 @@
+.pool-wrap {
+  margin: 0;
+  --p-sig: var(--glacier, #10b981);
+  --p-old: var(--ash, #e3a15f);
+  --p-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pool-head {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.pool-sample {
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.pool {
+  position: relative;
+  height: clamp(440px, 58vh, 560px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: #07090b;
+  box-shadow:
+    0 40px 80px -40px rgb(0 0 0 / 0.9),
+    inset 0 1px 0 rgb(255 255 255 / 0.04);
+  transition: opacity 600ms;
+}
+.pool-water {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.pool-light {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 70% at 50% -10%, rgb(16 185 129 / 0.10), transparent 60%),
+    radial-gradient(80% 60% at 50% 120%, rgb(0 0 0 / 0.55), transparent 70%);
+}
+.pool-scene {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 600ms;
+}
+.pool[data-fading] .pool-scene > :not(.pool-bead:nth-child(-n + 3)) {
+  opacity: 0;
+  transition: opacity 600ms;
+}
+
+/* ── A memory resting under the surface ── */
+
+.pool-bead {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  transform: translate(-6px, -50%);
+  animation: pool-settle 900ms var(--p-ease) both;
+}
+.pool-bead[data-side="left"] {
+  flex-direction: row-reverse;
+  transform: translate(calc(-100% + 6px), -50%);
+}
+@keyframes pool-settle {
+  from { opacity: 0; filter: blur(6px); }
+}
+.pool-dot {
+  position: relative;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--p-sig);
+  box-shadow: 0 0 0 4px rgb(16 185 129 / 0.14), 0 0 22px rgb(16 185 129 / 0.55);
+  transition: background 500ms, box-shadow 500ms;
+}
+.pool-tag {
+  display: grid;
+  gap: 2px;
+  padding: 7px 11px;
+  border: 1px solid rgb(255 255 255 / 0.07);
+  border-radius: 10px;
+  background: rgb(8 12 14 / 0.62);
+  backdrop-filter: blur(6px);
+  transition: opacity 500ms, border-color 500ms;
+}
+.pool-bead[data-side="left"] .pool-tag { text-align: right; }
+.pool-title {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition: color 500ms;
+}
+.pool-from {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pool-bead[data-state="replaced"] .pool-dot {
+  background: var(--p-old);
+  box-shadow: 0 0 0 4px rgb(227 161 95 / 0.12);
+}
+.pool-bead[data-state="replaced"] .pool-tag { opacity: 0.72; }
+.pool-bead[data-state="replaced"] .pool-title {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+  text-decoration-color: var(--p-old);
+}
+.pool-bead[data-state="replaced"] .pool-from { color: var(--p-old); }
+
+.pool-bead[data-lit] .pool-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 1.5px solid var(--p-sig);
+  border-radius: 999px;
+  animation: pool-ping 1.6s var(--p-ease) infinite;
+}
+.pool-bead[data-lit] .pool-tag {
+  border-color: rgb(16 185 129 / 0.55);
+}
+@keyframes pool-ping {
+  to { transform: scale(3.2); opacity: 0; }
+}
+
+/* ── A new memory falling in ── */
+
+.pool-fall {
+  position: absolute;
+  display: grid;
+  gap: 3px;
+  padding: 9px 13px;
+  border: 1px solid rgb(16 185 129 / 0.45);
+  border-radius: 12px;
+  background: rgb(10 16 18 / 0.86);
+  box-shadow: 0 18px 40px -18px rgb(0 0 0 / 0.9);
+  animation: pool-fall 900ms cubic-bezier(0.55, 0, 0.85, 0.35) both;
+}
+.pool-fall-agent {
+  color: var(--p-sig);
+  font-size: 11.5px;
+}
+.pool-fall-title {
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+@keyframes pool-fall {
+  0% { transform: translate(-50%, -260px) scale(1); opacity: 0; }
+  25% { opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(0.55); opacity: 0.2; filter: blur(2px); }
+}
+
+/* ── Replaced-by thread ── */
+
+.pool-link {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.pool-link line {
+  stroke: var(--p-old);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 5;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.6;
+  animation: pool-draw 900ms var(--p-ease) both;
+}
+@keyframes pool-draw {
+  from { opacity: 0; }
+}
+
+/* ── The question and the answer ── */
+
+.pool-ask {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 16px 9px 10px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 999px;
+  background: rgb(14 18 22 / 0.9);
+  color: var(--foreground);
+  font-size: 14px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  animation: pool-rise 600ms var(--p-ease) both;
+}
+.pool-ask-who {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.07);
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+@keyframes pool-rise {
+  from { opacity: 0; transform: translate(-50%, 18px); }
+}
+.pool-answer {
+  position: absolute;
+  left: 50%;
+  bottom: 74px;
+  width: min(340px, calc(100% - 32px));
+  padding: 13px 15px;
+  border: 1px solid rgb(16 185 129 / 0.4);
+  border-radius: 14px;
+  background: rgb(9 14 16 / 0.92);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 24px 50px -24px rgb(0 0 0 / 0.95), 0 0 40px -18px rgb(16 185 129 / 0.5);
+  transform: translateX(-50%);
+  animation: pool-rise 700ms var(--p-ease) both;
+}
+.pool-answer-text {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 15px;
+  line-height: 1.4;
+}
+.pool-answer-text b {
+  color: var(--p-sig);
+  font-weight: 600;
+}
+.pool-answer-src {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 8px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.pool-answer-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--p-sig);
+}
+
+/* ── Steps under the pool ── */
+
+.pool-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.pool-step {
+  display: grid;
+  gap: 9px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 200ms;
+}
+.pool-step:hover,
+.pool-step[data-on] { color: var(--foreground); }
+.pool-step-bar {
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
+}
+.pool-step-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--p-sig);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+.pool-step[data-done] .pool-step-fill { transform: scaleX(1); opacity: 0.5; }
+.pool-step[data-on] .pool-step-fill {
+  animation: pool-fill linear both;
+}
+@keyframes pool-fill {
+  to { transform: scaleX(1); }
+}
+.pool-step-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.pool-step-n {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.pool-step[data-on] .pool-step-n {
+  border-color: var(--p-sig);
+  color: var(--p-sig);
+}
+.pool-line {
+  min-height: 3em;
+  margin: 12px 0 0;
+  color: var(--muted-foreground);
+  font-size: 15px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+@media (max-width: 640px) {
+  .pool { height: 520px; }
+  .pool-from { display: none; }
+  .pool-tag { width: max-content; max-width: 10.5rem; }
+  .pool-title { font-size: 12px; white-space: normal; }
+  .pool-answer { bottom: 70px; padding: 11px 13px; }
+  .pool-answer-text { font-size: 14px; }
+  .pool-fall-title { font-size: 13px; }
+  .pool-ask { font-size: 13px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pool-bead,
+  .pool-fall,
+  .pool-ask,
+  .pool-answer,
+  .pool-link line { animation: none; }
+  .pool-bead[data-lit] .pool-dot::after { animation: none; opacity: 0.4; transform: scale(1.8); }
+  .pool-step[data-on] .pool-step-fill { animation: none; transform: scaleX(1); }
+}
