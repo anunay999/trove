@@ -171,3 +171,105 @@
   .rings-halo,
   .rings-link[data-lit] { animation: none; }
 }
+
+/* ── the dial ── */
+
+.rings { cursor: grab; touch-action: none; user-select: none; }
+.rings[data-live] { cursor: grabbing; }
+.rings[data-live] .rings-node { transition: opacity 200ms; }
+.rings[data-live] .rings-link { transition: stroke 200ms, opacity 200ms; }
+.rings-node[data-front] .rings-dot { stroke: var(--r-sig); stroke-width: 2; }
+.rings-node[data-depth="1"][data-front] .rings-dot { r: 14px; }
+
+.rings-ctl {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 4;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: min(400px, calc(100% - 32px));
+  padding: 6px 12px 6px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--popover, #0e1116) 92%, transparent);
+  backdrop-filter: blur(8px);
+  cursor: default;
+}
+.rings-ctl-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color 140ms, border-color 140ms, transform 120ms;
+}
+.rings-ctl-btn:hover { color: var(--foreground); border-color: var(--border); }
+.rings-ctl-btn:active { transform: scale(0.94); }
+.rings-ctl-btn:focus-visible { outline: 2px solid var(--r-sig); outline-offset: 1px; }
+.rings-ctl-btn[data-main] { color: var(--foreground); }
+.rings-ctl-body { flex: 1; min-width: 0; margin-left: 8px; }
+.rings-ctl-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rings-ctl-n {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--r-sig);
+  font-variant-numeric: tabular-nums;
+}
+.rings-ctl-hint { color: var(--muted-foreground); }
+.rings-legs { display: flex; gap: 3px; margin-top: 6px; }
+.rings-leg {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.rings-leg::before,
+.rings-leg::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 4px;
+  height: 2px;
+  border-radius: 1px;
+}
+.rings-leg::before { background: color-mix(in srgb, var(--foreground) 16%, transparent); }
+.rings-leg::after {
+  background: var(--r-sig);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.rings-leg:hover::before { background: color-mix(in srgb, var(--foreground) 40%, transparent); }
+.rings-leg[data-done]::after,
+.rings-leg[data-on]::after { transform: scaleX(1); }
+.rings-leg[data-run]::after { animation: rings-leg var(--leg-ms) linear both; }
+@keyframes rings-leg { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.rings-leg:focus-visible { outline: 2px solid var(--r-sig); outline-offset: 1px; border-radius: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .rings-leg[data-run]::after { animation: none; }
+}
+
+/* Phones: the mode switch and the type legend own the bottom edge. */
+@media (max-width: 640px) {
+  .rings-ctl { bottom: 118px; }
+}
