@@ -89,7 +89,23 @@ export type BillingConfig = {
  * all set. Anything less is off, never half-on: a checkout with no webhook
  * would take money and never grant the plan.
  */
-export function billingConfigFromEnv(env: NodeJS.ProcessEnv = process.env): BillingConfig | null {
+type BillingEnv = Partial<Record<
+  "DODO_PAYMENTS_API_KEY" | "DODO_PAYMENTS_WEBHOOK_KEY" | "DODO_PAYMENTS_ENVIRONMENT" | "TROVE_PRO_PRODUCT_ID",
+  string | undefined
+>>;
+
+// Each variable is read by its full name so tests/env-surface.test.ts can see which
+// variables billing reads.
+function billingEnvFromProcess(): BillingEnv {
+  return {
+    DODO_PAYMENTS_API_KEY: process.env.DODO_PAYMENTS_API_KEY,
+    DODO_PAYMENTS_WEBHOOK_KEY: process.env.DODO_PAYMENTS_WEBHOOK_KEY,
+    DODO_PAYMENTS_ENVIRONMENT: process.env.DODO_PAYMENTS_ENVIRONMENT,
+    TROVE_PRO_PRODUCT_ID: process.env.TROVE_PRO_PRODUCT_ID,
+  };
+}
+
+export function billingConfigFromEnv(env: BillingEnv = billingEnvFromProcess()): BillingConfig | null {
   const apiKey = env.DODO_PAYMENTS_API_KEY?.trim();
   const webhookKey = env.DODO_PAYMENTS_WEBHOOK_KEY?.trim();
   const proProductId = env.TROVE_PRO_PRODUCT_ID?.trim();
