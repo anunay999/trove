@@ -1119,11 +1119,12 @@ export class PgGraphStore implements GraphStore {
     let nodeResult: pg.QueryResult;
     const unitRowsByVector: pg.QueryResult[] = [];
     try {
-      // Combine BEGIN + SET LOCALs into a single round-trip (saves 3 RTTs per semantic search).
+      await client.query("begin");
+      // Combine all SET LOCALs into one round-trip (saves 2-3 RTTs per semantic search).
       await client.query(
         supportsIterative
-          ? "begin read only; set local enable_hashjoin = off; set local enable_mergejoin = off; set local hnsw.iterative_scan = relaxed_order; set local hnsw.max_scan_tuples = 40000"
-          : "begin read only; set local enable_hashjoin = off; set local enable_mergejoin = off",
+          ? "set local enable_hashjoin = off; set local enable_mergejoin = off; set local hnsw.iterative_scan = relaxed_order; set local hnsw.max_scan_tuples = 40000"
+          : "set local enable_hashjoin = off; set local enable_mergejoin = off",
       );
       nodeResult = await client.query(semanticNodeSearchSql(vectors.length, layout), nodeParams);
       if (input.includeTextUnits) {

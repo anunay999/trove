@@ -95,7 +95,6 @@ export class UserStore {
   private ownsPool: boolean;
   private apiKeyCache = new Map<string, { value: (ResolvedApiKey & { keyId: string }) | null; expires: number }>();
   private apiKeyInFlight = new Map<string, Promise<(ResolvedApiKey & { keyId: string }) | null>>();
-  private spacesCache = new Map<string, { value: Spaces; expires: number }>();
   private spacesInFlight = new Map<string, Promise<Spaces>>();
 
   constructor(options: { connectionString: string; pool?: pg.Pool }) {
@@ -156,7 +155,6 @@ export class UserStore {
     if (result.rowCount === 0) return null;
     const mapped = mapUser(result.rows[0]);
     this.invalidateApiKeysForUser(mapped.id);
-    this.spacesCache.delete(mapped.id);
     return mapped;
   }
 
@@ -190,8 +188,8 @@ export class UserStore {
    * or no longer a member of it, means the personal tenant.
    */
   async spacesFor(userId: string): Promise<Spaces> {
-    const cached = this.spacesCache.get(userId);
-    if (cached && cached.expires > Date.now()) return cached.value;
+    // Coalesce concurrent requests via singleflight, without cross-request TTL
+    // caching so org switches / removals made on another replica take effect immediately.
     const inflight = this.spacesInFlight.get(userId);
     if (inflight) return inflight;
 
@@ -209,7 +207,7 @@ export class UserStore {
         [userId],
       );
       const row = result.rows[0];
-      const spaces: Spaces = row && row.private_id
+      return row && row.private_id
         ? {
             tenantId: String(row.tenant_id),
             clerkOrgId: row.clerk_org_id == null ? null : String(row.clerk_org_id),
@@ -222,8 +220,6 @@ export class UserStore {
             ownerId: userId,
             sharedOwnerIds: [],
           };
-      setBoundedCache(this.spacesCache, userId, spaces);
-      return spaces;
     })().finally(() => {
       this.spacesInFlight.delete(userId);
     });
@@ -260,7 +256,6 @@ export class UserStore {
       );
       await client.query("update app_user set active_tenant_id = $2 where id = $1", [userId, tenantId]);
       await client.query("commit");
-      this.spacesCache.delete(userId);
     } catch (error) {
       await client.query("rollback");
       throw error;
@@ -271,7 +266,6 @@ export class UserStore {
 
   async usePersonalSpace(userId: string): Promise<void> {
     await this.pool.query("update app_user set active_tenant_id = null where id = $1", [userId]);
-    this.spacesCache.delete(userId);
   }
 
   /** The user left (or was removed from) a Clerk organization. Their private space stays with the tenant. */
@@ -286,7 +280,6 @@ export class UserStore {
        from tenant t where t.id = u.active_tenant_id and t.clerk_org_id = $2 and u.id = $1`,
       [userId, clerkOrgId],
     );
-    this.spacesCache.delete(userId);
   }
 
   async approveUser(clerkUserId: string, approvedById: string): Promise<AppUser | null> {
@@ -316,7 +309,6 @@ export class UserStore {
     if (result.rowCount === 0) return null;
     const mapped = mapUser(result.rows[0]);
     this.invalidateApiKeysForUser(mapped.id);
-    this.spacesCache.delete(mapped.id);
     return mapped;
   }
 
@@ -450,7 +442,6 @@ export class UserStore {
     if (!clerkIdPrefix) return;
     await this.pool.query("delete from app_user where clerk_user_id like $1", [`${clerkIdPrefix}%`]);
     this.apiKeyCache.clear();
-    this.spacesCache.clear();
   }
 
   async close(): Promise<void> {
