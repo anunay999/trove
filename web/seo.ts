@@ -77,8 +77,8 @@ function fallback(): string {
     `<h2>What is Trove?</h2><p>${esc(DEFINITION)}</p>`,
     `<ul>${PILLARS.map((p) => li(`<strong>${esc(p.term)}.</strong> ${esc(p.body)}`)).join("")}</ul>`,
     `<h2>How does Trove work?</h2><ol>${STEPS.map((s) => li(`<strong>${esc(s.title)}</strong> (<code>${s.verb}</code>): ${esc(s.body)}`)).join("")}</ol>`,
-    `<h2>Why not just keep a notes file?</h2><table><thead><tr><th></th>${COMPARISON.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${COMPARISON.rows
-      .map((r) => `<tr><th>${esc(r.label)}</th><td>${esc(r.trove)}</td><td>${esc(r.other)}</td></tr>`)
+    `<h2>How Trove compares to Supermemory and Mem0</h2><table><thead><tr><th></th>${COMPARISON.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${COMPARISON.rows
+      .map((r) => `<tr><th>${esc(r.label)}</th><td>${esc(r.trove)}</td><td>${esc(r.supermemory)}</td><td>${esc(r.mem0)}</td></tr>`)
       .join("")}</tbody></table>`,
     `<h2>Questions, answered</h2>${FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}`,
     `<h2>Connect Claude Code</h2><pre><code>${esc(SITE.connect)}</code></pre>`,

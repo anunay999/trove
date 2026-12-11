@@ -34,13 +34,19 @@
  * started, so the client can show the real cadence rather than inventing one.
  */
 
-import { graphChatInputSchema, type GraphChatInput, type GraphNode } from "./contracts.js";
+import {
+  graphChatInputSchema,
+  type GraphChatHistoryMessage,
+  type GraphChatInput,
+  type GraphNode,
+} from "./contracts.js";
 import type { GraphOperationContext, GraphStore, RecallCitation, SearchArm } from "./graphCore.js";
 import {
   buildChatMessages,
   citedSlugs,
   type GraphChatModel,
 } from "./chatModel.js";
+import { contentTerms } from "./queryNormalize.js";
 import { observe, withTraceAttributes } from "./tracing.js";
 
 /** The minimum a client needs to find a node in the rendered graph. */
@@ -107,6 +113,118 @@ type Unstamped<T> = T extends unknown ? Omit<T, "elapsedMs"> : never;
 
 /** Ranked candidates put on the wire. The tail is scored but never packed. */
 const RANK_WIRE_LIMIT = 50;
+
+/**
+ * Words that carry grammatical follow-up intent rather than a standalone topic.
+ * A query whose content terms come exclusively from this set (e.g. "Explain
+ * more", "Tell me more about the second one", "What changed after that?")
+ * depends on the prior turns to know what the graph should look up.
+ */
+const FOLLOWUP_GENERIC_TERMS = new Set([
+  "about", "more", "else", "again", "instead", "also", "other", "another",
+  "same", "former", "latter", "above", "previous", "earlier", "next",
+  "first", "second", "third", "last", "one", "ones", "thing", "things",
+  "part", "parts", "point", "points", "item", "items", "option", "options",
+  "explain", "elaborate", "expand", "clarify", "detail", "details", "example",
+  "examples", "mean", "means", "meant", "happen", "happened", "change", "changed",
+  "changes", "follow", "followup", "compare", "difference", "differences",
+  "further", "deeper", "specifically", "exactly", "really", "actually",
+]);
+
+/** Explicit anaphoric / referential cues in a short follow-up question. */
+const FOLLOWUP_CUE_RE = /\b(it|its|that|this|these|those|them|they|their|he|she|his|her|him|same|former|latter|above|previous|earlier|first|second|third|other|more|else|again|instead|also|elaborate|expand|clarify|explain|details?|happened|changed)\b/i;
+
+/** Max prior topic terms appended to a follow-up recall query. */
+const MAX_FOLLOWUP_CONTEXT_TERMS = 8;
+/** Recall query ceiling, matching graphChatInputSchema's query cap. */
+const MAX_RECALL_QUERY_CHARS = 2000;
+
+function slugTermsFromMessage(content: string): string[] {
+  const out: string[] = [];
+  for (const match of content.matchAll(/\[\[([^\]\n]{1,200})\]\]/g)) {
+    const raw = (match[1] ?? "").replace(/[-_/]+/g, " ");
+    for (const term of contentTerms(raw)) out.push(term);
+  }
+  return out;
+}
+
+/**
+ * Build the query passed to `store.recall` for a chat turn.
+ *
+ * Single-turn questions and self-contained new topics pass through untouched
+ * so exact-title and strict-AND matching behave identically to single-turn
+ * chat. Short or anaphoric follow-ups ("Why?", "What changed after that?",
+ * "Tell me more about the second one") borrow topic terms from recent cited
+ * slugs and prior user questions so hybrid retrieval still lands on the
+ * subject of the conversation.
+ *
+ * The `start` SSE event always carries the user's raw question, never this
+ * augmented recall string.
+ */
+export function buildRecallQuery(
+  query: string,
+  history: readonly GraphChatHistoryMessage[],
+): string {
+  const trimmed = query.trim();
+  if (history.length === 0) return trimmed;
+
+  const ownTerms = contentTerms(trimmed);
+  const substantiveOwn = ownTerms.filter((term) => !FOLLOWUP_GENERIC_TERMS.has(term));
+  const needsContext =
+    substantiveOwn.length === 0 ||
+    (ownTerms.length <= 4 && FOLLOWUP_CUE_RE.test(trimmed));
+
+  if (!needsContext) return trimmed;
+
+  const seen = new Set(ownTerms);
+  const extra: string[] = [];
+  const pushTerms = (terms: Iterable<string>) => {
+    for (const term of terms) {
+      if (extra.length >= MAX_FOLLOWUP_CONTEXT_TERMS) return;
+      if (seen.has(term) || FOLLOWUP_GENERIC_TERMS.has(term)) continue;
+      seen.add(term);
+      extra.push(term);
+    }
+  };
+
+  // 1. Slugs cited in the most recent assistant message name the exact notes
+  //    the conversation was just grounded in.
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i];
+    if (entry?.role === "assistant") {
+      pushTerms(slugTermsFromMessage(entry.content));
+      break;
+    }
+  }
+
+  // 2. Walk prior user messages backwards so chained follow-ups ("Q1" -> "Why?"
+  //    -> "And what else?") still recover Q1's topic terms.
+  let userSources = 0;
+  for (let i = history.length - 1; i >= 0 && extra.length < MAX_FOLLOWUP_CONTEXT_TERMS && userSources < 2; i -= 1) {
+    const entry = history[i];
+    if (entry?.role !== "user") continue;
+    const terms = contentTerms(entry.content).filter((term) => !FOLLOWUP_GENERIC_TERMS.has(term));
+    if (terms.length === 0) continue;
+    userSources += 1;
+    pushTerms(terms);
+  }
+
+  // 3. Fallback when neither cited slugs nor user turns carried topic terms.
+  if (extra.length === 0) {
+    for (let i = history.length - 1; i >= 0 && extra.length < MAX_FOLLOWUP_CONTEXT_TERMS; i -= 1) {
+      const entry = history[i];
+      if (entry?.role !== "assistant") continue;
+      pushTerms(contentTerms(entry.content));
+      if (extra.length > 0) break;
+    }
+  }
+
+  if (extra.length === 0) return trimmed;
+  const combined = `${trimmed} ${extra.join(" ")}`;
+  return combined.length > MAX_RECALL_QUERY_CHARS
+    ? combined.slice(0, MAX_RECALL_QUERY_CHARS).trimEnd()
+    : combined;
+}
 
 function nodeRef(node: Pick<GraphNode, "id" | "slug" | "title" | "type">): ChatNodeRef {
   return { id: node.id, slug: node.slug, title: node.title, type: node.type };
@@ -189,11 +307,11 @@ export async function* runGraphChat(
     {
       ...(context?.ownerId ? { userId: context.ownerId } : {}),
       tags: ["graph-chat"],
-      metadata: { tokenBudget: input.tokenBudget, depth: input.depth },
+      metadata: { tokenBudget: input.tokenBudget, depth: input.depth, historyTurns: input.history.length },
     },
     () => observe("graph-chat", {
       asType: "span",
-      input: { query: input.query },
+      input: { query: input.query, historyTurns: input.history.length },
     }, async (turn) => {
       let answer = "";
       let packedCount = 0;
@@ -207,8 +325,9 @@ export async function* runGraphChat(
         // The pack's atoms are lean (bodies live in its context); the panel's
         // summaries come from the ranked candidates the trace already carries.
         const summaries = new Map<string, string | null>();
+        const recallQuery = buildRecallQuery(input.query, input.history);
         const recall = await store.recall({
-          query: input.query,
+          query: recallQuery,
           tokenBudget: input.tokenBudget,
           depth: input.depth,
           includeEvidence: true,
@@ -278,7 +397,7 @@ export async function* runGraphChat(
         } else {
           emit({ type: "answer_start", model: model.name });
           modelName = model.name;
-          const messages = buildChatMessages(input.query, recall);
+          const messages = buildChatMessages(input.query, recall, input.history);
           try {
             // A generation of its own, sibling to the retrieval that fed it, so
             // the trace separates "retrieval was slow" from "the model was slow"

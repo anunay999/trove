@@ -2,6 +2,18 @@ export type NodeType =
   | "entity" | "project" | "pattern" | "domain" | "person" | "infrastructure"
   | "claim" | "decision" | "task" | "question" | "community" | "view";
 
+export type VitalityState = "thriving" | "steady" | "fading" | "contested" | "superseded";
+
+export type VitalityCounts = Record<VitalityState, number>;
+
+export type VitalityAttentionKind =
+  | "contradiction"
+  | "duplicate"
+  | "weak_evidence"
+  | "revived_supersession"
+  | "missing_evidence"
+  | "fading_hub";
+
 export type GraphNode = {
   id: string;
   type: NodeType;
@@ -13,6 +25,7 @@ export type GraphNode = {
   updatedAt: string;
   accessCount: number;
   lastAccessedAt: string | null;
+  vitality?: VitalityState;
 };
 
 export type GraphEdge = {
@@ -98,6 +111,19 @@ export type Stats = {
   lint: {
     summary: { nodes: number; edges: number; findings: number; errors: number; warnings: number };
     findings: Array<{ severity: "info" | "warning" | "error"; code: string; message: string }>;
+  };
+  vitality?: {
+    counts: VitalityCounts;
+    averageScore: number;
+    attention: Array<{
+      nodeId: string;
+      slug: string;
+      title: string;
+      kind: VitalityAttentionKind;
+      state: VitalityState;
+      degree: number;
+      message: string;
+    }>;
   };
 };
 
@@ -198,6 +224,155 @@ export async function fetchSkillBody(name: string): Promise<string> {
 }
 export const fetchGraph = (scope: Scope = "mine"): Promise<GraphSnapshot> => getJson<GraphSnapshot>(scoped("/v1/graph", scope));
 
+// ---- Living memory: morning briefing, topic briefs, live event stream ----
+
+export type MorningBriefing = {
+  headline: string;
+  since: string;
+  windowHours: number;
+  generatedAt: string;
+  activity: {
+    newMemories: number;
+    updatedMemories: number;
+    newSources: number;
+    supersessions: number;
+    recalls: number;
+  };
+  vitality: VitalityCounts;
+  attention: Array<{
+    nodeId: string;
+    slug: string;
+    title: string;
+    kind: VitalityAttentionKind;
+    message: string;
+  }>;
+  topics: Array<{
+    nodeId: string;
+    slug: string;
+    title: string;
+    type: NodeType;
+    nodeCount: number;
+    vitality: VitalityState;
+    updatedAt: string;
+  }>;
+};
+
+export type TopicBrief = {
+  nodeId: string;
+  slug: string;
+  title: string;
+  type: NodeType;
+  vitality: VitalityState;
+  vitalityScore: number;
+  vitalityReason: string;
+  updatedAt: string;
+  compiledAt: string;
+  cached: boolean;
+  sourceFingerprint: string;
+  markdown: string;
+  activeBeliefs: Array<{
+    nodeId: string;
+    slug: string;
+    title: string;
+    type: NodeType;
+    predicate: string;
+    direction: "inbound" | "outbound";
+    summary: string | null;
+    vitality: VitalityState;
+    updatedAt: string;
+  }>;
+  supersededBeliefs: Array<{
+    nodeId: string;
+    slug: string;
+    title: string;
+    type: NodeType;
+    predicate: string;
+    direction: "inbound" | "outbound";
+    summary: string | null;
+    vitality: VitalityState;
+    updatedAt: string;
+    supersededBy?: { nodeId: string; slug: string; title: string };
+  }>;
+  citations: Array<{
+    sourceId: string;
+    title: string;
+    kind: string;
+    uri: string | null;
+    excerpt: string;
+  }>;
+  openQuestions: Array<{
+    nodeId: string;
+    slug: string;
+    title: string;
+    kind: string;
+    message: string;
+  }>;
+};
+
+export type LiveEvent = {
+  type: "remember" | "capture" | "ingest" | "update" | "link" | "forget" | "recall";
+  ownerId: string | null;
+  actorId: string | null;
+  nodeIds: string[];
+  title?: string;
+  count?: number;
+  at: string;
+};
+
+export const fetchBriefing = (scope: Exclude<Scope, "all"> = "mine"): Promise<MorningBriefing> =>
+  getJson<MorningBriefing>(scoped("/v1/briefing", scope));
+
+export const fetchTopicBrief = (slug: string, scope: Exclude<Scope, "all"> = "mine"): Promise<TopicBrief> =>
+  getJson<TopicBrief>(scoped(`/v1/briefs/${encodeURIComponent(slug)}`, scope));
+
+/**
+ * Subscribe to the live SSE event stream using fetch + authHeaders (EventSource
+ * cannot send Authorization or X-Trove-Impersonate headers). Resolves cleanly
+ * when the stream ends or `signal` aborts.
+ */
+export async function streamLiveEvents(
+  onEvent: (event: LiveEvent) => void,
+  signal: AbortSignal,
+  options: { scope?: Scope; onConnect?: () => void } = {},
+): Promise<void> {
+  const url = scoped("/v1/events/stream", options.scope ?? "mine");
+  const response = await fetch(url, {
+    method: "GET",
+    headers: { Accept: "text/event-stream", ...(await authHeaders()) },
+    signal,
+  });
+  if (!response.ok || !response.body) {
+    throw new HttpError(url, response.status);
+  }
+  options.onConnect?.();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split = buffer.indexOf("\n\n");
+      while (split >= 0) {
+        const frame = buffer.slice(0, split).trim();
+        buffer = buffer.slice(split + 2);
+        if (frame.startsWith("data:")) {
+          try {
+            const parsed = JSON.parse(frame.slice(5).trim()) as LiveEvent;
+            onEvent(parsed);
+          } catch {
+            // Ignore malformed keepalive or partial frames.
+          }
+        }
+        split = buffer.indexOf("\n\n");
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 export type SourceDocument = {
   id: string;
   kind: string;
@@ -278,6 +453,11 @@ export type GraphChatEvent =
     elapsedMs: number;
   };
 
+export type GraphChatHistoryMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
 /**
  * Ask the graph, and yield the retrieval as the server performs it.
  *
@@ -288,11 +468,13 @@ export type GraphChatEvent =
 export async function* streamGraphChat(
   query: string,
   signal: AbortSignal,
+  history: GraphChatHistoryMessage[] = [],
 ): AsyncGenerator<GraphChatEvent> {
+  const payload = history.length > 0 ? { query, history } : { query };
   const response = await fetch("/v1/graph-chat", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(await authHeaders()) },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify(payload),
     signal,
   });
   if (!response.ok || !response.body) {

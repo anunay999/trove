@@ -1,53 +1,6 @@
 /*
- * Blocks adapted from Bencho (bencho.dev), restated in Trove's tokens.
- * Copy field, FAQ accordion, and the Chapter scrubber stood on end as a depth gauge.
+ * FAQ accordion adapted from Bencho (bencho.dev), restated in Trove's tokens.
  */
-
-/* ── Copy field ─────────────────────────────────────────── */
-.cpy {
-  --cpy-ink: var(--foreground);
-  border-radius: 10px;
-  background: var(--card);
-  box-shadow: 0 0 0 1px var(--border), 0 12px 32px -20px color-mix(in srgb, var(--ice-deep) 40%, transparent);
-  padding: 6px 6px 14px;
-  color: var(--cpy-ink);
-}
-.cpy-head {
-  display: flex; align-items: center; gap: 10px;
-  margin: 0 -6px 10px; padding: 0 6px 6px 14px;
-  border-bottom: 1px solid var(--border);
-}
-.cpy-file { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
-.cpy-status { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--signal); }
-.cpy-btn {
-  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;
-  color: color-mix(in srgb, var(--cpy-ink) 55%, transparent); cursor: pointer;
-  transition: color 160ms, background-color 160ms;
-}
-.cpy-btn:hover, .cpy[data-done] .cpy-btn { color: var(--cpy-ink); background: var(--muted); }
-.cpy-lines {
-  margin: 0; padding: 0 14px; overflow-x: auto;
-  font-family: var(--font-mono); font-size: 12.5px; line-height: 20px; white-space: pre;
-  --cpy-k: var(--glacier); --cpy-s: var(--ash-strong, var(--signal-strong)); --cpy-a: var(--muted-foreground);
-  --cpy-p: color-mix(in srgb, var(--cpy-ink) 48%, transparent);
-  scrollbar-width: none;
-}
-.cpy-ln { display: flex; }
-.cpy-lines [data-tok="k"] { color: var(--cpy-k); font-weight: 500; }
-.cpy-lines [data-tok="s"] { color: var(--cpy-s); }
-.cpy-lines [data-tok="a"] { color: var(--cpy-a); }
-.cpy-lines [data-tok="p"] { color: var(--cpy-p); }
-.cpy-ch { white-space: pre; }
-.cpy[data-done] .cpy-ch { animation: cpy-sheen 420ms ease calc(var(--i) * 16ms); }
-.cpy-back { transition: translate 220ms cubic-bezier(0.22, 1, 0.36, 1) 160ms; }
-.cpy-pages { transition: opacity 160ms ease 160ms; }
-.cpy-tick { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 160ms ease; }
-.cpy[data-done] .cpy-back { translate: 6px 6px; transition: translate 220ms cubic-bezier(0.22, 1, 0.36, 1); }
-.cpy[data-done] .cpy-pages { opacity: 0; transition: opacity 160ms ease 220ms; }
-.cpy[data-done] .cpy-tick { stroke-dashoffset: 0; transition: stroke-dashoffset 220ms cubic-bezier(0.22, 1, 0.36, 1) 220ms; }
-@keyframes cpy-sheen { 0%, 100% { opacity: 1; } 45% { opacity: 0.3; } }
-
-/* ── FAQ accordion ──────────────────────────────────────── */
 .fqa { --fqa-line: var(--border); }
 .fqa-item { border-top: 1px solid var(--fqa-line); }
 .fqa-item:last-child { border-bottom: 1px solid var(--fqa-line); }
@@ -76,6 +29,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cpy-back, .cpy-pages, .cpy-tick { transition-duration: 160ms !important; transition-delay: 0s !important; }
   .fqa-a, .fqa-mark, .fqa-a p > span { transition: none; filter: none; translate: none; }
 }

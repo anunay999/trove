@@ -1,7 +1,7 @@
 /**
  * The landing's answer-shaped copy, kept in one place.
  *
- * The page renders it, and vite.config.ts reads the same objects to write the
+ * The page renders it, and web/seo.ts reads the same objects to write the
  * FAQPage structured data and the no-JavaScript fallback into index.html, so a
  * crawler or an answer engine that never runs the bundle reads exactly what a
  * visitor reads. Edit here, not in index.html.
@@ -10,35 +10,35 @@
 export const SITE = {
   url: "https://mytrove.in/",
   name: "Trove",
-  title: "Trove: long-term memory for AI agents | Open-source MCP memory server",
+  title: "Trove — Living memory for every agent you run | Open-source MCP memory graph",
   description:
-    "Trove is an open-source MCP memory server that gives Claude Code, Codex, Cursor and any MCP agent one shared long-term memory. Every fact cites its source, and old beliefs are superseded, never overwritten.",
-  tagline: "Your agents forget. Trove remembers, with receipts.",
+    "Trove is an open-source MCP memory server that gives Claude Code, Codex, Cursor and any MCP agent one shared, cited, bitemporal memory graph. Every fact cites its source, and superseded beliefs stay queryable.",
+  tagline: "Living memory for every agent you run.",
   github: "https://github.com/anunay999/trove",
   docs: "https://github.com/anunay999/trove/blob/main/docs/quickstart.md",
-  connect: 'claude mcp add trove --transport http https://mytrove.in/mcp --header "Authorization: Bearer <your trove_ key>"',
+  connect: "claude mcp add --transport http trove https://mytrove.in/mcp",
 } as const;
 
 /** The one-paragraph definition answer engines quote. Lead with the noun. */
 export const DEFINITION =
-  "Trove is an open-source MCP memory server. It gives every AI agent you use (Claude Code, Codex, Cursor, claude.ai or any other MCP client) one shared, long-term memory graph. Agents save what they learn with remember and ingest, and load it back with recall, grep and read. Every saved fact cites the source text that justifies it, or is plainly marked as agent inference, and when a fact changes the old belief is superseded instead of deleted, so you can always ask what was true on a given date.";
+  "Trove is an open-source MCP memory server. It gives every AI agent you run (Claude Code, Codex, Cursor, claude.ai, or any custom MCP client) one shared, cited, bitemporal memory graph. Agents write facts with remember and ingest, and recall token-budgeted briefs with recall, grep, and read. Every fact carries exact span provenance or is explicitly tagged as inference, superseded beliefs stay queryable via asOf, and background vitality checks surface contradictions and drift automatically.";
 
 export const PILLARS = [
   {
-    term: "Receipts on every fact",
-    body: "A memory points at the exact span of the transcript, doc or file it came from. No source? It is labelled agent inference, and the linter flags it for review.",
+    term: "Shared MCP memory",
+    body: "Claude Code writes a decision and Cursor or Codex recalls it immediately over Streamable HTTP MCP.",
   },
   {
-    term: "Superseded, never overwritten",
-    body: "When a belief changes, the old one is retired with a date, not erased. Ask what the graph believed last Tuesday and get last Tuesday's answer.",
+    term: "Source citations & receipts",
+    body: "Every fact carries exact span provenance from the transcript, doc, or file behind it, or is visibly tagged as agent inference.",
   },
   {
-    term: "One memory for every agent",
-    body: "Teach Claude Code a rule in the morning and Cursor already knows it after lunch. One graph, every MCP client, your key.",
+    term: "Bitemporal time travel",
+    body: "Beliefs are superseded with a timestamp, never overwritten. Query what your graph believed as of any date.",
   },
   {
-    term: "Recall that fits the budget",
-    body: "recall packs the most relevant memories into the token budget you set, ranked by relevance, recency and how often they have been used.",
+    term: "Living vitality & topic briefs",
+    body: "Notes track vitality automatically (thriving, steady, fading, contested), surface drift in morning briefings, and compile into cited topic briefs served in under 20ms.",
   },
 ] as const;
 
@@ -46,68 +46,89 @@ export const STEPS = [
   {
     verb: "ingest",
     title: "Keep the raw source",
-    body: "Meeting notes, a design doc, a pasted thread. Trove splits it into addressable spans you can cite.",
+    body: "Meeting notes, a design doc, a postmortem, or an Obsidian vault. Trove splits it into addressable spans you can cite.",
   },
   {
     verb: "remember",
     title: "Distill what is true",
-    body: "The agent writes short facts and decisions, each citing the span behind it, and links them to projects and people.",
+    body: "Agents write concise facts and decisions citing the source span behind them, linking hubs across projects and superseding outdated beliefs cleanly.",
   },
   {
     verb: "recall",
     title: "Load it next session",
-    body: "Any agent asks a plain question and gets a tight, sourced brief instead of re-deriving what you already know.",
+    body: "Any connected agent asks a plain question and receives a token-budgeted, cited brief ranked by hybrid search, 1-hop graph expansion, and ACT-R activation.",
   },
 ] as const;
 
-export const VERBS = [
-  { verb: "remember", body: "Save or revise one fact, decision or how-to." },
-  { verb: "recall", body: "A token-budgeted brief for an open question." },
-  { verb: "grep", body: "Exact or regex search for ids, ports, error text." },
-  { verb: "read", body: "The full note, now or as of any date." },
-  { verb: "connect", body: "Link two notes, or supersede an old link." },
-  { verb: "forget", body: "Retire a belief. History stays queryable." },
-  { verb: "ingest", body: "Store raw material as citable spans." },
-] as const;
-
 export const COMPARISON = {
-  columns: ["Trove", "A notes file per agent"],
+  columns: ["Trove", "Supermemory", "Mem0"],
   rows: [
-    { label: "Shared across Claude, Codex, Cursor", trove: "Yes, one graph over MCP", other: "One file per tool" },
-    { label: "Shows where a fact came from", trove: "Cited source span", other: "Rarely" },
-    { label: "Keeps history when a fact changes", trove: "Superseded with a date", other: "Overwritten" },
-    { label: "Loads only what is relevant", trove: "recall within a token budget", other: "Whole file, every session" },
-    { label: "Browsable by a human", trove: "Dashboard and graph explorer", other: "A long markdown file" },
+    {
+      label: "Source receipts & inference hygiene",
+      trove: "Exact span-level receipts; unsourced claims are tagged agent_inference and flagged by the linter",
+      supermemory: "Document/chunk links; no strict cited-vs-inference contract",
+      mem0: "LLM-extracted fact strings tied to session/run IDs; no span-level source receipts",
+    },
+    {
+      label: "Bitemporal time travel (asOf)",
+      trove: "Full validity intervals; superseded beliefs stay queryable as of any past date",
+      supermemory: "Internal profile merging & versioning; no native asOf point-in-time graph queries",
+      mem0: "Additive extraction with a local audit log; no bitemporal validity-interval queries",
+    },
+    {
+      label: "Human-inspectable memory graph",
+      trove: "Interactive Rings, 2D & 3D explorer plus cited Graph Chat with live retrieval traces",
+      supermemory: "Memory list & document canvas; no live retrieval-trace graph explorer",
+      mem0: "Native knowledge graph gated to managed cloud; no live retrieval-trace explorer",
+    },
+    {
+      label: "Living vitality & morning briefings",
+      trove: "ACT-R vitality (thriving, steady, fading, contested), $0-idle drift briefings & <20ms topic briefs",
+      supermemory: "Static user profiles + RAG chunks; no vitality decay or morning drift briefings",
+      mem0: "Recency ranking & manual expiry; no automated contradiction or vitality briefings",
+    },
+    {
+      label: "Token-budgeted hybrid recall",
+      trove: "Hybrid lexical + pgvector halfvec + 1-hop graph expansion + ACT-R packed to your token budget",
+      supermemory: "Vector + document RAG chunks without graph-hop token budget packing",
+      mem0: "Top-K extracted facts without token-budgeted 1-hop graph packing",
+    },
+    {
+      label: "Open-source & zero lock-in",
+      trove: "100% AGPL-3.0 on standard Postgres + pgvector, plus 1-click Obsidian Markdown export",
+      supermemory: "Closed-source production backend; full self-hosting tier-gated",
+      mem0: "Apache-2.0 core, with graph features split into managed cloud; no Obsidian export",
+    },
   ],
 } as const;
 
 export const FAQ = [
   {
     q: "What is Trove?",
-    a: "Trove is an open-source MCP memory server that gives AI agents a shared, long-term memory. Claude Code, Codex, Cursor and any other MCP client read and write the same knowledge graph, and every fact in it cites its source.",
+    a: "Trove is an open-source MCP memory server that gives every AI agent you run one shared, cited, bitemporal knowledge graph. Claude Code, Codex, Cursor, claude.ai, and custom MCP agents read and write the same memory, and every fact cites its source span.",
   },
   {
-    q: "How do I give Claude Code long-term memory?",
-    a: "Create an API key at mytrove.in, then run claude mcp add trove --transport http https://mytrove.in/mcp with your key as a Bearer header. Claude Code gets the remember, recall, grep and read tools and uses them across sessions.",
+    q: "How do I connect Claude Code, Codex, or Cursor?",
+    a: "Sign in free at mytrove.in, or run claude mcp add --transport http trove https://mytrove.in/mcp. Claude Code and claude.ai can authenticate directly over OAuth, while Codex, Cursor, and custom scripts can connect using an API key from your dashboard.",
   },
   {
-    q: "Does Trove work with Cursor, Codex and claude.ai?",
-    a: "Yes. Trove speaks the Model Context Protocol, so any MCP-capable client can connect. claude.ai and Claude Desktop connect through the Connectors panel with OAuth sign-in; Codex, Cursor and others use the same endpoint with an API key.",
+    q: "How is Trove different from CLAUDE.md or built-in tool memory?",
+    a: "CLAUDE.md files are static, overwritten in place, and loaded whole every session. Built-in tool memories trap context inside one vendor without citations or history. Trove is shared across every MCP client, packs only relevant memories into your token budget, links every fact to its source span, and preserves superseded beliefs with dates.",
   },
   {
-    q: "How is Trove different from a vector database or a CLAUDE.md file?",
-    a: "A notes file is per tool and gets overwritten; a vector store returns similar chunks with no notion of truth over time. Trove stores distilled facts that cite their source, links them in a graph, keeps superseded beliefs with dates, and packs recall into a token budget.",
+    q: "What happens when a decision or fact changes?",
+    a: "Trove supersedes the old belief with a timestamp instead of deleting it. Default recall returns what is true today, while read and graph queries with asOf let you inspect exactly what your agents believed on any earlier date.",
   },
   {
-    q: "What happens when a fact changes?",
-    a: "The new belief supersedes the old one. The old belief is retired with a date, not deleted, so recall answers from what is true now while read and neighborhood can still show what the graph believed at any earlier point.",
+    q: "What is included in Free vs Pro vs Self-host?",
+    a: "Self-hosting is free forever under AGPL-3.0 with unlimited notes, imports, recalls, and graph chat on your own Postgres. Hosted Free ($0, no card required) includes 250 notes, 5 MB imported text, 1,000 monthly recalls, and 30 AI graph-chat answers. Hosted Pro ($15/month or $144/year) expands limits to 5,000 notes, 250 MB imported text, 25,000 monthly recalls, 1,000 graph-chat answers, plus living topic briefs, morning briefings, and priority support.",
   },
   {
-    q: "Is Trove free and open source?",
-    a: "Trove is open source under the AGPL-3.0 licence. You can self-host it with Docker and Postgres, or use the hosted service at mytrove.in.",
+    q: "Can I export my memory or move to self-hosting later?",
+    a: "Yes. Your graph lives in standard Postgres with pgvector, and you can export your entire memory graph as clean Markdown notes for Obsidian or any local tool in one click. There is zero lock-in.",
   },
   {
-    q: "Can my team share one memory?",
-    a: "Yes. Teams get a shared space next to each person's private one. Agents choose where a memory belongs, private notes stay private, and a note can be shared or taken back later.",
+    q: "Can a team share one memory graph?",
+    a: "Yes. Teams get a shared workspace alongside each member's private memory space. Agents choose where a memory belongs, private notes stay private, and notes can be promoted to or retracted from team scope anytime.",
   },
 ] as const;
