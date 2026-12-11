@@ -68,6 +68,18 @@ function pathForTab(tab: Tab): string {
   return tab === "overview" ? "/" : `/${tab}`;
 }
 
+function overviewScopeFromSearch(search: string): Exclude<Scope, "all"> {
+  return new URLSearchParams(search).get("scope") === "team" ? "team" : "mine";
+}
+
+function searchWithoutOverviewParams(search: string): string {
+  const params = new URLSearchParams(search);
+  params.delete("scope");
+  params.delete("brief");
+  const next = params.toString();
+  return next ? `?${next}` : "";
+}
+
 const clerkEnabled = !!import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 // app.<domain> is the product; the bare domain is the front door and shows
 // nothing but the landing. Same bundle, same API (the server answers on both
@@ -94,7 +106,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(() => takeImpersonationBounce());
   const [me, setMe] = useState<Me | null>(null);
   // Whose memories each page shows. Overview has no "all": its rollups are per space.
-  const [overviewScope, setOverviewScope] = useState<Exclude<Scope, "all">>("mine");
+  const [overviewScope, setOverviewScope] = useState<Exclude<Scope, "all">>(() =>
+    overviewScopeFromSearch(window.location.search),
+  );
   const [graphScope, setGraphScope] = useState<Scope>("mine");
   // A key-only dashboard never gets `me` (that is the Clerk session's answer), so the mount probe's team flag stands in.
   const [probedTeam, setProbedTeam] = useState(false);
@@ -297,13 +311,20 @@ export default function App() {
   const selectTab = useCallback((next: Tab, hash = "") => {
     setTab(next);
     const nextPath = pathForTab(next);
-    if (window.location.pathname !== nextPath || window.location.hash !== hash) {
-      window.history.pushState(null, "", nextPath + window.location.search + hash);
+    const nextSearch = next === "overview"
+      ? (overviewScope === "team" ? "?scope=team" : "")
+      : searchWithoutOverviewParams(window.location.search);
+    if (
+      window.location.pathname !== nextPath
+      || window.location.search !== nextSearch
+      || window.location.hash !== hash
+    ) {
+      window.history.pushState(null, "", nextPath + nextSearch + hash);
     }
     if (hash) {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
-  }, []);
+  }, [overviewScope]);
 
   const accountMenuItems: AccountMenuItem[] = tabs.flatMap((candidate) => {
     const item = MENU_TABS[candidate];
@@ -317,10 +338,20 @@ export default function App() {
   const changeOverviewScope = useCallback((next: Exclude<Scope, "all">) => {
     setStats(null);
     setOverviewScope(next);
+    const params = new URLSearchParams(window.location.search);
+    if (next === "team") params.set("scope", "team");
+    else params.delete("scope");
+    params.delete("brief");
+    const qs = params.toString();
+    const target = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+    window.history.replaceState(null, "", target);
   }, []);
 
   useEffect(() => {
-    const onPopState = () => setTab(tabFromPath(window.location.pathname));
+    const onPopState = () => {
+      setTab(tabFromPath(window.location.pathname));
+      setOverviewScope(overviewScopeFromSearch(window.location.search));
+    };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
@@ -617,7 +648,18 @@ export default function App() {
         </div>
       ) : activeTab === "overview" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-          <Overview stats={stats} dark={dark} scope={statsScope} onScopeChange={hasTeam ? changeOverviewScope : undefined} />
+          <Overview
+            stats={stats}
+            dark={dark}
+            scope={statsScope}
+            onScopeChange={hasTeam ? changeOverviewScope : undefined}
+            onOpenGraph={() => {
+              if (statsScope === "team" && hasTeam) setGraphScope("team");
+              selectTab("graph");
+            }}
+            onOpenAgents={() => selectTab("agents")}
+            onOpenUsage={tabs.includes("usage") ? () => selectTab("usage") : undefined}
+          />
         </main>
       ) : activeTab === "graph" ? (
         <main className="min-h-0 flex-1">

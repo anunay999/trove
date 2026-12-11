@@ -70,6 +70,13 @@ import {
 } from "./events.js";
 import { evidenceSupportScore, FUZZY_QUOTE_CANDIDATE_FLOOR } from "./evidence.js";
 import { performRecall } from "./recall.js";
+import {
+  formatAgentName,
+  formatMemberName,
+  sortLeaderboard,
+  type LeaderboardEntry,
+  type LeaderboardOptions,
+} from "./leaderboard.js";
 import { renderAgentContext, renderMarkdownProjection } from "./render.js";
 import { splitTextUnits, buildTextChunks, chunkEmbeddingInput } from "./chunking.js";
 import { ServedUnitLog } from "./servedUnits.js";
@@ -2219,6 +2226,220 @@ export class PgGraphStore implements GraphStore {
         .map(([key, count]) => ({ key, count }))
         .sort((left, right) => right.count - left.count || left.key.localeCompare(right.key)),
     };
+  }
+
+  /**
+   * Single-query aggregated contributor/agent leaderboard over the last 30 days
+   * (falling back to all-time if the 30-day window has no non-smoke activity).
+   */
+  async leaderboard(
+    context?: GraphOperationContext,
+    options: LeaderboardOptions = {},
+  ): Promise<LeaderboardEntry[]> {
+    const scope = ownerScope(context);
+    const mode = options.mode ?? "agents";
+    const days = Math.max(1, options.days ?? 30);
+    const limit = Math.max(1, Math.min(20, options.limit ?? 8));
+    const sinceIso = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+    if (mode === "team") {
+      const runTeamQuery = async (since: string | null) =>
+        this.pool.query(
+          `with scoped_events as (
+             select ge.actor_id,
+                    ge.action,
+                    ge.created_at
+             from graph_event ge
+             left join actor a on a.id = ge.actor_id
+             where ($1 or ge.owner_id = $2)
+               and ge.actor_id is not null
+               and ge.action not in ('enqueue_job', 'run_job', 'fail_job')
+               and coalesce(a.handle, '') not like '%-smoke'
+               and coalesce(ge.interface_id, '') not like '%-smoke'
+               and coalesce(a.handle, '') not in ('job-worker', 'trove-dream')
+               and ($3::timestamptz is null or ge.created_at >= $3::timestamptz)
+           ),
+           event_agg as (
+             select actor_id,
+                    count(*) filter (where action in ('capture', 'update', 'share'))::int as memories_saved,
+                    count(*) filter (where action = 'ingest')::int as sources_added,
+                    count(*) filter (where action = 'recall')::int as event_recalls,
+                    count(distinct to_char(created_at at time zone 'UTC', 'YYYY-MM-DD'))::int as active_days,
+                    max(created_at) as last_active_at
+             from scoped_events
+             group by actor_id
+           ),
+           recall_agg as (
+             select nr.created_by as actor_id,
+                    coalesce(sum(n.access_count), 0)::int as node_recalls
+             from node n
+             join node_revision nr on nr.id = n.current_revision_id
+             where n.deleted_at is null
+               and ($1 or n.owner_id = $2)
+               and nr.created_by is not null
+             group by nr.created_by
+           )
+           select a.id as actor_id,
+                  a.handle as actor_handle,
+                  a.display_name as actor_display_name,
+                  u.display_name as user_display_name,
+                  u.email as user_email,
+                  coalesce(e.memories_saved, 0)::int as memories_saved,
+                  (coalesce(e.event_recalls, 0) + coalesce(r.node_recalls, 0))::int as recalls,
+                  coalesce(e.sources_added, 0)::int as sources_added,
+                  coalesce(e.active_days, 0)::int as active_days,
+                  e.last_active_at
+           from event_agg e
+           join actor a on a.id = e.actor_id
+           left join app_user u on u.clerk_user_id = a.handle
+           left join recall_agg r on r.actor_id = e.actor_id
+           order by (coalesce(e.memories_saved, 0) * 3 + (coalesce(e.event_recalls, 0) + coalesce(r.node_recalls, 0)) + coalesce(e.sources_added, 0) * 2) desc,
+                    e.last_active_at desc nulls last,
+                    a.handle asc
+           limit $4`,
+          [!scope.scoped, scope.ownerId, since, limit],
+        );
+
+      let result = await runTeamQuery(sinceIso);
+      if (result.rows.length === 0) {
+        result = await runTeamQuery(null);
+      }
+
+      const entries: LeaderboardEntry[] = result.rows.map((row) => {
+        const actorHandle = row.actor_handle as string | null;
+        const actorDisplay =
+          row.actor_display_name && String(row.actor_display_name) !== actorHandle
+            ? String(row.actor_display_name)
+            : null;
+        return {
+          id: String(row.actor_id),
+          name: formatMemberName({
+            displayName: (row.user_display_name as string | null) ?? actorDisplay,
+            email: row.user_email as string | null,
+            handle: actorHandle,
+          }),
+          kind: "member",
+          memoriesSaved: Number(row.memories_saved ?? 0),
+          recalls: Number(row.recalls ?? 0),
+          sourcesAdded: Number(row.sources_added ?? 0),
+          activeDays: Number(row.active_days ?? 0),
+          lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : null,
+        };
+      });
+      return sortLeaderboard(entries, limit);
+    }
+
+    const agentKeyExpr = `
+      case
+        when a.handle is not null
+             and trim(a.handle) <> ''
+             and a.handle not like 'user_%'
+             and a.handle !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+             and a.handle <> 'local-dev'
+          then trim(a.handle)
+        else coalesce(nullif(trim(ge.interface_id), ''), nullif(trim(a.handle), ''), 'mcp')
+      end
+    `;
+
+    const runAgentQuery = async (since: string | null) =>
+      this.pool.query(
+        `with scoped_events as (
+           select ${agentKeyExpr} as agent_key,
+                  ge.action,
+                  ge.created_at
+           from graph_event ge
+           left join actor a on a.id = ge.actor_id
+           where ($1 or ge.owner_id = $2)
+             and ge.action not in ('enqueue_job', 'run_job', 'fail_job')
+             and coalesce(a.handle, '') not like '%-smoke'
+             and coalesce(ge.interface_id, '') not like '%-smoke'
+             and coalesce(a.handle, '') not in ('job-worker', 'trove-dream')
+             and ($3::timestamptz is null or ge.created_at >= $3::timestamptz)
+         ),
+         event_agg as (
+           select agent_key,
+                  count(*) filter (where action in ('capture', 'update', 'share'))::int as memories_saved,
+                  count(*) filter (where action = 'ingest')::int as sources_added,
+                  count(*) filter (where action = 'recall')::int as event_recalls,
+                  count(distinct to_char(created_at at time zone 'UTC', 'YYYY-MM-DD'))::int as active_days,
+                  max(created_at) as last_active_at
+           from scoped_events
+           group by agent_key
+         ),
+         node_agent as (
+           select distinct on (ge.entity_id)
+                  ge.entity_id as node_id,
+                  ${agentKeyExpr} as agent_key
+           from graph_event ge
+           left join actor a on a.id = ge.actor_id
+           where ($1 or ge.owner_id = $2)
+             and ge.entity_table = 'node'
+             and ge.action = 'capture'
+             and coalesce(a.handle, '') not like '%-smoke'
+             and coalesce(ge.interface_id, '') not like '%-smoke'
+             and coalesce(a.handle, '') not in ('job-worker', 'trove-dream')
+           order by ge.entity_id, ge.created_at asc
+         ),
+         recall_agg as (
+           select na.agent_key,
+                  coalesce(sum(n.access_count), 0)::int as node_recalls
+           from node n
+           join node_agent na on na.node_id = n.id
+           where n.deleted_at is null
+             and ($1 or n.owner_id = $2)
+           group by na.agent_key
+         )
+         select e.agent_key,
+                coalesce(e.memories_saved, 0)::int as memories_saved,
+                (coalesce(e.event_recalls, 0) + coalesce(r.node_recalls, 0))::int as recalls,
+                coalesce(e.sources_added, 0)::int as sources_added,
+                coalesce(e.active_days, 0)::int as active_days,
+                e.last_active_at
+         from event_agg e
+         left join recall_agg r on r.agent_key = e.agent_key
+         order by (coalesce(e.memories_saved, 0) * 3 + (coalesce(e.event_recalls, 0) + coalesce(r.node_recalls, 0)) + coalesce(e.sources_added, 0) * 2) desc,
+                  e.last_active_at desc nulls last,
+                  e.agent_key asc
+         limit $4`,
+        [!scope.scoped, scope.ownerId, since, limit * 2],
+      );
+
+    let result = await runAgentQuery(sinceIso);
+    if (result.rows.length === 0) {
+      result = await runAgentQuery(null);
+    }
+
+    // Merge aliases that format to the same human-readable agent name (e.g. mcp-http & mcp).
+    const merged = new Map<string, LeaderboardEntry>();
+    for (const row of result.rows) {
+      const rawKey = String(row.agent_key ?? "mcp");
+      const name = formatAgentName(rawKey);
+      const id = name.toLowerCase().replace(/\s+/g, "-");
+      const lastActiveAt = row.last_active_at ? new Date(row.last_active_at).toISOString() : null;
+      const existing = merged.get(id);
+      if (!existing) {
+        merged.set(id, {
+          id,
+          name,
+          kind: "agent",
+          memoriesSaved: Number(row.memories_saved ?? 0),
+          recalls: Number(row.recalls ?? 0),
+          sourcesAdded: Number(row.sources_added ?? 0),
+          activeDays: Number(row.active_days ?? 0),
+          lastActiveAt,
+        });
+      } else {
+        existing.memoriesSaved += Number(row.memories_saved ?? 0);
+        existing.recalls += Number(row.recalls ?? 0);
+        existing.sourcesAdded += Number(row.sources_added ?? 0);
+        existing.activeDays = Math.max(existing.activeDays, Number(row.active_days ?? 0));
+        if (lastActiveAt && (!existing.lastActiveAt || lastActiveAt > existing.lastActiveAt)) {
+          existing.lastActiveAt = lastActiveAt;
+        }
+      }
+    }
+
+    return sortLeaderboard([...merged.values()], limit);
   }
 
   /**
