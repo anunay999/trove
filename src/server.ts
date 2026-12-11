@@ -97,6 +97,20 @@ import { buildObsidianVaultExport } from "./obsidianExport.js";
 import { PgGraphStore } from "./pgStore.js";
 import { troveTools, visibleTiers } from "./toolDefinitions.js";
 import { UserStore, type ApiKeySummary } from "./users.js";
+import {
+  BillingProviderError,
+  PLANS,
+  PlanLimitError,
+  WebhookSignatureError,
+  assertRoomFor,
+  billingConfigFromEnv,
+  createCheckout,
+  createPortalLink,
+  effectivePlan,
+  subscriptionUpdateFromEvent,
+  verifyWebhook,
+} from "./billing.js";
+import { BillingStore } from "./billingStore.js";
 import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
 
 const app = new Hono();
@@ -119,6 +133,30 @@ const sharedPool = store instanceof PgGraphStore ? store.getPool() : undefined;
 const userStore = process.env.DATABASE_URL
   ? new UserStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
   : null;
+// Paid plans (src/billing.ts): on only when a payment provider is configured
+// and accounts exist. Self-hosted, both are null and nothing is metered.
+const billing = userStore ? billingConfigFromEnv() : null;
+const billingStore = billing && process.env.DATABASE_URL
+  ? new BillingStore({ connectionString: process.env.DATABASE_URL })
+  : null;
+
+/**
+ * Throws PlanLimitError when this caller's plan has no room for another note.
+ * Only metered: a signed-in account writing to its own space. Service tokens,
+ * admins, "view as" sessions, team spaces and revisions of an existing note
+ * all pass, as does every write when billing is off.
+ */
+async function assertRoomToWrite(
+  auth: AuthContext | undefined,
+  write: { space?: string | undefined; revises: boolean },
+): Promise<void> {
+  if (!billingStore || !auth?.identity || auth.impersonating) return;
+  if (auth.identity.role === "admin" || write.revises || write.space === "team") return;
+  const plan = effectivePlan(await billingStore.account(auth.identity.userId));
+  if (PLANS[plan].noteLimit === null) return;
+  assertRoomFor(plan, await billingStore.liveNotes(auth.ownerId ?? auth.identity.userId));
+}
+
 const authResolvers: AuthResolvers = {};
 if (userStore) {
   const sharedResolveSpaces = createSpacesResolver(userStore);
@@ -170,11 +208,15 @@ const TROVE_MCP_SERVER_INFO = { name: "trove", version: "0.2.0" };
 const mcpSkills = await loadMcpSkillCatalog();
 
 const mcpHandler = createMcpHandler(
-  (ctx) => createTroveMcpServer(store, mcpAuthContextFrom(ctx.authInfo), {
-    era: ctx.era,
-    tasks: taskStore !== null,
-    skills: mcpSkills,
-  }),
+  (ctx) => {
+    const authContext = mcpAuthContextFrom(ctx.authInfo);
+    return createTroveMcpServer(store, authContext, {
+      era: ctx.era,
+      tasks: taskStore !== null,
+      skills: mcpSkills,
+      beforeWrite: (write) => assertRoomToWrite(authContext, write),
+    });
+  },
   { onerror: (error) => console.error("[mcp]", error) },
 );
 
@@ -391,6 +433,9 @@ app.all("/mcp", async (context) => {
 // which field was wrong. Auth errors keep their own status codes above.
 app.onError((error, context) => {
   if (error instanceof TeamSpaceError) return context.json({ error: error.code, message: error.message }, 400);
+  if (error instanceof PlanLimitError) {
+    return context.json({ error: error.code, message: error.message, plan: error.plan.id, used: error.used }, 402);
+  }
   if (error instanceof z.ZodError) {
     return context.json({
       error: "invalid_input",
@@ -672,6 +717,7 @@ app.post("/v1/ingest", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:ingest"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), ingestInputSchema);
+  await assertRoomToWrite(auth, { space: input.space, revises: false });
   return context.json(await ingest(store, input, operationContextFromAuth(auth)), 201);
 });
 
@@ -679,6 +725,7 @@ app.post("/v1/capture", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:capture"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), captureInputSchema);
+  await assertRoomToWrite(auth, { revises: false });
   return context.json({ node: await store.capture(input, operationContextFromAuth(auth)) }, 201);
 });
 
@@ -686,6 +733,7 @@ app.post("/v1/remember", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:capture"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), rememberInputSchema);
+  await assertRoomToWrite(auth, { space: input.space, revises: !!(input.nodeId || input.slug) });
   return context.json(await remember(store, input, operationContextFromAuth(auth)), 201);
 });
 
@@ -969,6 +1017,123 @@ app.delete("/v1/keys/:id", async (context) => {
   if (identity instanceof Response) return identity;
   const revoked = await userStore!.revokeApiKey(identity.userId, context.req.param("id"));
   return context.json({ revoked });
+});
+
+// ---- plans and billing (src/billing.ts, docs/billing.md) --------------------
+
+// The caller's plan and how much of it they use. Answers on self-hosted
+// instances too, with enabled: false, so the dashboard can hide the panel.
+app.get("/v1/billing", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireIdentity(auth);
+  if (identity instanceof Response) return identity;
+  const plans = Object.values(PLANS);
+  if (!billingStore) return context.json({ enabled: false, plans });
+  const account = await billingStore.account(identity.userId);
+  const plan = effectivePlan(account);
+  return context.json({
+    enabled: true,
+    plan,
+    status: account?.status ?? "none",
+    founding: account?.status === "founding",
+    usage: {
+      notes: await billingStore.liveNotes(auth.ownerId ?? identity.userId, { fresh: true }),
+      limit: PLANS[plan].noteLimit,
+    },
+    currentPeriodEnd: account?.currentPeriodEnd ?? null,
+    cancelAtPeriodEnd: account?.cancelAtPeriodEnd ?? false,
+    canManage: !!account?.providerCustomerId,
+    plans,
+  });
+});
+
+function billingProviderFailure(context: HonoContext, error: unknown): Response {
+  if (error instanceof BillingProviderError) {
+    console.error("[billing]", error.message);
+    return context.json({ error: "billing_unavailable", message: "The payment provider could not be reached. Try again in a minute." }, 502);
+  }
+  throw error;
+}
+
+// Start a Pro checkout. The provider's page collects the card and the tax.
+app.post("/v1/billing/checkout", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireIdentity(auth);
+  if (identity instanceof Response) return identity;
+  if (!billing || !billingStore) return context.json({ error: "billing_disabled" }, 404);
+  if (auth.impersonating) return context.json({ error: "impersonating", message: "Stop viewing as another account first." }, 400);
+  const account = await billingStore.account(identity.userId);
+  if (effectivePlan(account) === "pro") {
+    return context.json({ error: "already_pro", message: "This account already has Pro." }, 409);
+  }
+  const origin = requestOrigin(context.req.url, context.req.raw.headers);
+  try {
+    const url = await createCheckout(billing, {
+      userId: identity.userId,
+      email: identity.email,
+      name: null,
+      customerId: account?.providerCustomerId ?? null,
+      returnUrl: `${origin}/keys?billing=done`,
+    });
+    return context.json({ url });
+  } catch (error) {
+    return billingProviderFailure(context, error);
+  }
+});
+
+// A link to the provider's portal: change card, invoices, cancel.
+app.post("/v1/billing/portal", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireIdentity(auth);
+  if (identity instanceof Response) return identity;
+  if (!billing || !billingStore) return context.json({ error: "billing_disabled" }, 404);
+  const account = await billingStore.account(identity.userId);
+  if (!account?.providerCustomerId) {
+    return context.json({ error: "no_subscription", message: "This account has no subscription to manage." }, 404);
+  }
+  const origin = requestOrigin(context.req.url, context.req.raw.headers);
+  try {
+    return context.json({ url: await createPortalLink(billing, account.providerCustomerId, `${origin}/keys`) });
+  } catch (error) {
+    return billingProviderFailure(context, error);
+  }
+});
+
+// The provider's webhook. No bearer auth: the Standard Webhooks signature is
+// the credential, checked against the raw body before anything is parsed.
+app.post("/v1/billing/webhook", async (context) => {
+  if (!billing || !billingStore) return context.json({ error: "billing_disabled" }, 404);
+  const rawBody = await context.req.text();
+  const headers = context.req.raw.headers;
+  let payload: unknown;
+  try {
+    payload = verifyWebhook(billing.webhookKey, rawBody, {
+      id: headers.get("webhook-id"),
+      timestamp: headers.get("webhook-timestamp"),
+      signature: headers.get("webhook-signature"),
+    });
+  } catch (error) {
+    if (error instanceof WebhookSignatureError || error instanceof SyntaxError) {
+      return context.json({ error: "invalid_signature" }, 400);
+    }
+    throw error;
+  }
+  const webhookId = headers.get("webhook-id")!;
+  const eventType = String((payload as { type?: unknown }).type ?? "unknown");
+  if (!await billingStore.claimWebhook(webhookId, eventType)) return context.json({ received: true, duplicate: true });
+  try {
+    const update = subscriptionUpdateFromEvent(payload, billing.proProductId);
+    const userId = update ? await billingStore.applySubscription(update) : null;
+    if (update && !userId) console.warn(`[billing] ${eventType} for ${update.providerSubscriptionId} matched no user`);
+    return context.json({ received: true });
+  } catch (error) {
+    // Let the provider's retry handle it once whatever failed recovers.
+    await billingStore.releaseWebhook(webhookId);
+    throw error;
+  }
 });
 
 function requireAdmin(auth: AuthContext): Response | NonNullable<AuthContext["identity"]> {

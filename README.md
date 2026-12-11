@@ -97,6 +97,8 @@ Trove is an **evidence graph**: sourced facts trace back to cited text, while ev
 
 Use the hosted service at **[mytrove.in](https://mytrove.in)** — sign in, create an API key on the dashboard, and point your agent at `https://mytrove.in/mcp`. Or run it yourself in about five minutes.
 
+The hosted service is free up to 1,000 notes, and Pro (US$12 a month) keeps 50,000. Self-hosting is free and unlimited. See [docs/billing.md](docs/billing.md).
+
 → **[docs/quickstart.md](docs/quickstart.md)** — local setup, API keys and scopes, connecting agents (Claude Code, stdio, and the claude.ai OAuth connector), importing an Obsidian vault, and enabling semantic search.
 
 ```bash
@@ -117,6 +119,7 @@ Trove ships a production Dockerfile (API + dashboard in one image) and a `railwa
 
 - [docs/quickstart.md](docs/quickstart.md) — setup, keys, connecting agents, importing notes
 - [docs/oauth.md](docs/oauth.md) — the claude.ai OAuth connector (Clerk-backed)
+- [docs/billing.md](docs/billing.md) — paid plans on a hosted deployment
 - [docs/development.md](docs/development.md) — architecture, data model, test suites, and design rationale (start here if you're hacking on Trove)
 - [docs/mcp.md](docs/mcp.md) — full MCP tool and resource reference
 - [docs/agent-api.md](docs/agent-api.md) — HTTP API contract

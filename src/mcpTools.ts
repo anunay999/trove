@@ -48,6 +48,11 @@ export type TroveMcpServerOptions = {
   tasks?: boolean;
   /** Skills extension catalog (SEP-2640), loaded once by the entry point. */
   skills?: SkillsExtension | null;
+  /**
+   * Called before a write that can add a note; throws when the caller's plan
+   * has no room (src/billing.ts). Absent on self-hosted instances.
+   */
+  beforeWrite?: (write: { space?: string | undefined; revises: boolean }) => Promise<void>;
 };
 
 export function createTroveMcpServer(
@@ -103,7 +108,10 @@ export function createTroveMcpServer(
     async (input) => withScopes(
       authContext,
       ["graph:write:capture"],
-      async () => jsonToolResult(await remember(store, input, operationContext)),
+      async () => {
+        await options.beforeWrite?.({ space: input.space, revises: !!(input.nodeId || input.slug) });
+        return jsonToolResult(await remember(store, input, operationContext));
+      },
     ),
   );
 
@@ -200,7 +208,10 @@ export function createTroveMcpServer(
       async (input) => withScopes(
         authContext,
         ["graph:write:ingest"],
-        async () => jsonToolResult(await ingest(store, input, operationContext)),
+        async () => {
+          await options.beforeWrite?.({ space: input.space, revises: false });
+          return jsonToolResult(await ingest(store, input, operationContext));
+        },
       ),
     );
 

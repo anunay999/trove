@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createClerkClient, verifyToken } from "@clerk/backend";
 import type { AuthIdentity, AuthResolvers, ResolvedSpaces, TroveScope } from "./auth.js";
 import type { Spaces, UserStore } from "./users.js";
+import { billingConfigFromEnv } from "./billing.js";
 
 const ADMIN_SCOPES: TroveScope[] = ["graph:admin"];
 const MEMBER_SCOPES: TroveScope[] = ["graph:read", "graph:write", "graph:export"];
@@ -135,6 +136,8 @@ export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers
     .map((email) => email.trim())
     .filter(Boolean);
   const adminEmailSet = new Set(adminEmails.map((email) => email.toLowerCase()));
+  // Paid plans on means open sign-ups (src/users.ts ensureUser).
+  const openSignups = billingConfigFromEnv() !== null;
 
   // Clerk profile lookups are rate-limited and slow; the sub → identity
   // mapping is stable enough to cache briefly. Keyed with the active org, so
@@ -170,8 +173,9 @@ export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers
           user.email !== null &&
           adminEmailSet.has(user.email.trim().toLowerCase()) &&
           (user.role !== "admin" || user.status === "waitlisted");
+        const needsOpenPromote = openSignups && user !== null && user.status === "waitlisted";
 
-        if (!user || needsAdminPromote) {
+        if (!user || needsAdminPromote || needsOpenPromote) {
           let email: string | null = user?.email ?? null;
           let displayName: string | null = user?.displayName ?? null;
           if (!user) {
@@ -183,7 +187,7 @@ export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers
               // Profile fetch failing shouldn't kill auth; proceed with what the JWT proves.
             }
           }
-          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails });
+          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails, openSignups });
         }
 
         const identity: AuthIdentity = {
@@ -272,6 +276,8 @@ export function createOAuthResolver(
     .map((email) => email.trim())
     .filter(Boolean);
   const adminEmailSet = new Set(adminEmails.map((email) => email.toLowerCase()));
+  // Paid plans on means open sign-ups (src/users.ts ensureUser).
+  const openSignups = billingConfigFromEnv() !== null;
 
   const tokenCache = new Map<string, { value: string | null; expires: number }>();
   const tokenInFlight = new Map<string, Promise<string | null>>();
