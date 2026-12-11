@@ -42,12 +42,9 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
   return (
     <div>
       <header className="mx-auto max-w-2xl text-center">
-        <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--signal)]">
-          Pricing
-        </p>
         <h2
           id="pricing-heading"
-          className="mt-3 text-balance text-[clamp(1.85rem,3.6vw,2.75rem)] font-medium leading-[1.06] tracking-[-0.035em]"
+          className="text-balance text-[clamp(1.85rem,3.6vw,2.75rem)] font-medium leading-[1.06] tracking-[-0.035em]"
         >
           Self-host free forever, or let us run it.
         </h2>
@@ -56,18 +53,13 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
         </p>
       </header>
 
-      {/* Linear-inspired joined 3-column hairline grid with Pro subtly elevated */}
+      {/* Joined 3-column hairline grid with Pro subtly elevated */}
       <div className="mt-14 grid grid-cols-1 items-stretch md:grid-cols-3">
-        {/* Column 1: Self-host */}
+        {/* Self-host */}
         <div className="flex flex-col rounded-t-[14px] border border-[var(--border)] bg-[#0b0e14] p-7 md:rounded-l-[14px] md:rounded-tr-none md:border-r-0 lg:p-8">
-          <div className="flex items-center justify-between gap-2">
-            <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
-              Self-host
-            </p>
-            <span className="rounded border border-[var(--border)] bg-[#080a0f] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
-              AGPL-3.0
-            </span>
-          </div>
+          <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
+            Self-host
+          </p>
 
           <div className="mt-5 flex items-baseline gap-2">
             <span className="font-display text-[36px] font-medium leading-none tracking-[-0.03em] text-foreground">
@@ -104,16 +96,11 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
           </a>
         </div>
 
-        {/* Column 2: Free */}
+        {/* Free */}
         <div className="flex flex-col border-x border-b border-[var(--border)] bg-[#0d1016] p-7 md:border-y md:border-l md:border-r-0 lg:p-8">
-          <div className="flex items-center justify-between gap-2">
-            <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
-              Free
-            </p>
-            <span className="rounded border border-[var(--border)] bg-[#080a0f] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
-              No card
-            </span>
-          </div>
+          <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
+            Free
+          </p>
 
           <div className="mt-5 flex items-baseline gap-2">
             <span className="font-display text-[36px] font-medium leading-none tracking-[-0.03em] text-foreground tnum">
@@ -148,19 +135,13 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
           </button>
         </div>
 
-        {/* Column 3: Pro (subtly elevated) */}
+        {/* Pro (subtly elevated) */}
         <div className="specular-edge relative flex flex-col rounded-b-[14px] border border-[var(--signal)]/45 bg-[#10161e] p-7 shadow-[0_24px_70px_-34px_rgba(16,185,129,0.22)] md:-my-3 md:z-10 md:rounded-[14px] lg:p-8">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--signal-strong)]">
-                Pro
-              </p>
-              <span className="rounded border border-[var(--signal)]/35 bg-[var(--signal)]/12 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--signal-strong)]">
-                Recommended
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--signal-strong)]">
+              Pro
+            </p>
 
-            {/* Interactive Monthly / Annual toggle inside Pro */}
             <div
               role="group"
               aria-label="Pro billing interval"

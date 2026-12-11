@@ -96,12 +96,11 @@ function SharedMemoryPreview() {
         </div>
       </div>
 
-      {/* Sync bridge indicator */}
       <div className="flex items-center gap-3 px-2 font-mono text-[10.5px] uppercase tracking-[0.12em] text-muted-foreground">
         <span className="h-px flex-1 bg-[var(--border)]" />
         <span className="inline-flex items-center gap-1.5 text-[var(--signal)]">
           <Network className="size-3.5" aria-hidden />
-          committed to shared graph · https://mytrove.in/mcp
+          shared graph · mytrove.in/mcp
         </span>
         <span className="h-px flex-1 bg-[var(--border)]" />
       </div>
@@ -110,13 +109,13 @@ function SharedMemoryPreview() {
         {[
           {
             client: "Cursor",
-            time: "09:14:19 UTC · 31ms",
+            latency: "31ms",
             query: 'recall("webhook verification")',
             status: "Matched #n_8412 · cited",
           },
           {
             client: "Codex",
-            time: "11:42:08 UTC · 26ms",
+            latency: "26ms",
             query: 'recall("billing webhook rules")',
             status: "Matched #n_8412 · cited",
           },
@@ -124,7 +123,7 @@ function SharedMemoryPreview() {
           <div key={item.client} className="rounded-lg border border-[var(--border)] bg-[#090c11] p-3.5">
             <div className="flex items-center justify-between font-mono text-[11px]">
               <span className="font-medium text-foreground">{item.client}</span>
-              <span className="tnum text-[var(--signal)]">{item.time.split("·")[1]?.trim()}</span>
+              <span className="tnum text-[var(--signal)]">{item.latency}</span>
             </div>
             <p className="mt-2 font-mono text-[11.5px] text-muted-foreground">{item.query}</p>
             <div className="mt-3 inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
@@ -141,12 +140,11 @@ function SharedMemoryPreview() {
 function CitationsPreview() {
   return (
     <div className="flex flex-col gap-3.5">
-      {/* Grounded fact */}
       <div className="rounded-lg border border-[var(--signal)]/35 bg-[#08120e] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.11em] text-[var(--signal)]">
             <Check className="size-3.5" aria-hidden />
-            Cited fact · verified receipt
+            Cited fact
           </span>
           <span className="inline-flex items-center gap-1 rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-2 py-0.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
             <FileText className="size-3" aria-hidden />
@@ -176,7 +174,6 @@ function CitationsPreview() {
         </div>
       </div>
 
-      {/* Unsourced inference flagged */}
       <div className="rounded-lg border border-[var(--ash)]/35 bg-[#120f0a] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.11em] text-[var(--ash)]">
@@ -203,7 +200,6 @@ function TimeTravelPreview() {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Interactive asOf toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[#090c11] p-2.5">
         <div className="flex items-center gap-2 pl-1.5 font-mono text-[11.5px] text-muted-foreground">
           <Clock className="size-3.5 text-[var(--signal)]" aria-hidden />
@@ -246,7 +242,6 @@ function TimeTravelPreview() {
         </div>
       </div>
 
-      {/* Returned snapshot */}
       {era === "now" ? (
         <div className="rounded-lg border border-[var(--signal)]/35 bg-[#08120e] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px]">
@@ -282,10 +277,9 @@ function TimeTravelPreview() {
         </div>
       )}
 
-      <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
-        <span>Query: trove.read(&quot;vector-index-policy&quot;, {"{"} asOf {"}"})</span>
-        <span className="tnum text-foreground/80">0 rows overwritten</span>
-      </div>
+      <p className="font-mono text-[11px] text-muted-foreground">
+        trove.read(&quot;vector-index-policy&quot;, {"{"} asOf {"}"}) · 0 rows overwritten
+      </p>
     </div>
   );
 }
@@ -333,7 +327,6 @@ function VitalityBriefingPreview() {
         ))}
       </div>
 
-      {/* Morning Briefing card */}
       <div className="rounded-lg border border-[var(--border)] bg-[#080a0f] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-2.5 font-mono text-[11px]">
           <span className="inline-flex items-center gap-1.5 text-foreground">
@@ -405,12 +398,10 @@ function TopicBriefsPreview() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          <Zap className="size-3 text-[var(--signal)]" aria-hidden />
-          Event-invalidated on remember #842 (rebuilt once, read everywhere)
-        </span>
-      </div>
+      <p className="inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+        <Zap className="size-3 text-[var(--signal)]" aria-hidden />
+        Event-invalidated on remember #842 (rebuilt once, read everywhere)
+      </p>
     </div>
   );
 }
@@ -440,12 +431,11 @@ function LivePulsePreview() {
             }}
             className="rounded border border-[var(--signal)]/40 bg-[var(--signal)]/12 px-2 py-0.5 font-mono text-[10.5px] text-[var(--signal-strong)] transition-colors hover:bg-[var(--signal)]/20"
           >
-            Trigger pulse #{pulseCount}
+            Replay pulse
           </button>
         </div>
 
         <svg viewBox="0 0 460 156" className="mt-2 h-auto w-full select-none" role="img" aria-label="3D graph live pulse preview">
-          {/* Orthographic 3D isometric lattice */}
           <g stroke="#1d222b" strokeWidth="1" fill="none" opacity="0.75">
             <polygon points="230,18 390,64 230,118 70,64" />
             <polygon points="230,44 352,79 230,122 108,79" strokeDasharray="3 4" />
@@ -453,21 +443,18 @@ function LivePulsePreview() {
             <line x1="70" y1="64" x2="390" y2="64" strokeDasharray="2 5" />
           </g>
 
-          {/* Active traversal rays */}
           <g>
             <line x1="142" y1="68" x2="230" y2="74" stroke="#10b981" strokeWidth="1.6" className="svg-flow-edge" />
             <line x1="230" y1="74" x2="328" y2="54" stroke="#10b981" strokeWidth="1.6" className="svg-flow-edge" />
             <line x1="230" y1="74" x2="296" y2="108" stroke="#e3a15f" strokeOpacity="0.65" strokeWidth="1.2" strokeDasharray="3 3" />
           </g>
 
-          {/* Pulsing focal hub (re-keys on manual trigger) */}
           <g key={pulseCount}>
             <circle cx="230" cy="74" r="14" fill="none" stroke="#10b981" strokeOpacity="0.65" strokeWidth="1.2" className="svg-pulse-ring" />
             <circle cx="230" cy="74" r="7" fill="#071912" stroke="#10b981" strokeWidth="1.8" />
             <circle cx="230" cy="74" r="2.8" fill="#34d399" />
           </g>
 
-          {/* Connected nodes */}
           <circle cx="142" cy="68" r="5" fill="#0d1016" stroke="#34d399" strokeWidth="1.5" />
           <circle cx="328" cy="54" r="5" fill="#0d1016" stroke="#34d399" strokeWidth="1.5" />
           <circle cx="296" cy="108" r="4.5" fill="#0d1016" stroke="#e3a15f" strokeWidth="1.5" />
@@ -476,7 +463,6 @@ function LivePulsePreview() {
         </svg>
       </div>
 
-      {/* Live SSE event rows */}
       <div className="flex flex-col divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[#090c11] font-mono text-[11px]">
         {events.map((ev) => (
           <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
@@ -524,12 +510,9 @@ export function FeatureShowcase() {
     <section id="features" aria-labelledby="features-heading" className="border-t border-[var(--border)] bg-[#06070a]">
       <div className="mx-auto w-full max-w-7xl px-6 py-24 md:py-28 2xl:max-w-[88rem]">
         <header className="max-w-2xl">
-          <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--signal)]">
-            Capabilities
-          </p>
           <h2
             id="features-heading"
-            className="mt-3 text-balance text-[clamp(1.85rem,3.6vw,2.75rem)] font-medium leading-[1.06] tracking-[-0.035em]"
+            className="text-balance text-[clamp(1.85rem,3.6vw,2.75rem)] font-medium leading-[1.06] tracking-[-0.035em]"
           >
             Memory engineered to stay true as your codebase moves.
           </h2>
@@ -538,8 +521,7 @@ export function FeatureShowcase() {
           </p>
         </header>
 
-        {/* Profound / Greptile-inspired 2-column continuous hairline stage */}
-        <div className="mt-12 overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14] lg:grid lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
+        <div className="mt-12 overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14] lg:grid lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
           {/* Left column: selectable capability tabs */}
           <div
             role="tablist"
@@ -563,28 +545,22 @@ export function FeatureShowcase() {
                     isSelected ? "bg-[#0f141c]" : "bg-transparent hover:bg-[#0d1118]"
                   }`}
                 >
-                  {/* Emerald active left accent hairline */}
                   <span
                     aria-hidden
                     className={`absolute inset-y-0 left-0 w-[2px] transition-opacity ${
                       isSelected ? "bg-[var(--signal)] opacity-100" : "bg-[var(--signal)] opacity-0 group-hover:opacity-35"
                     }`}
                   />
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`font-mono text-[11px] tnum ${
-                          isSelected ? "text-[var(--signal)]" : "text-muted-foreground"
-                        }`}
-                      >
-                        {cap.index}
-                      </span>
-                      <span className="font-display text-[16px] font-medium tracking-[-0.015em] text-foreground">
-                        {cap.title}
-                      </span>
-                    </div>
-                    <span className="hidden font-mono text-[10.5px] text-muted-foreground sm:inline">
-                      {cap.tag}
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`font-mono text-[11px] tnum ${
+                        isSelected ? "text-[var(--signal)]" : "text-muted-foreground"
+                      }`}
+                    >
+                      {cap.index}
+                    </span>
+                    <span className="font-display text-[16px] font-medium tracking-[-0.015em] text-foreground">
+                      {cap.title}
                     </span>
                   </div>
                   <p className="pl-7 text-[13.5px] leading-relaxed text-muted-foreground">
@@ -595,51 +571,44 @@ export function FeatureShowcase() {
             })}
           </div>
 
-          {/* Right column: rich live UI preview panel */}
+          {/* Right column: live UI preview panel */}
           <div
             id={`cap-panel-${active.id}`}
             role="tabpanel"
             aria-labelledby={`cap-tab-${active.id}`}
-            className="flex flex-col justify-between bg-[#0d1016] p-5 sm:p-7"
+            className="flex flex-col bg-[#0d1016] p-5 sm:p-7"
           >
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-4">
-                <div>
-                  <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--signal)]">
-                    {active.index} · {active.tag}
-                  </p>
-                  <h3 className="mt-1 font-display text-[20px] font-medium tracking-[-0.02em] text-foreground">
-                    {active.title}
-                  </h3>
-                </div>
-                <span className="rounded border border-[var(--border)] bg-[#080a0f] px-2.5 py-1 font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
-                  Interactive preview
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-4">
+              <div>
+                <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--signal)]">
+                  {active.index} · {active.tag}
+                </p>
+                <h3 className="mt-1 font-display text-[20px] font-medium tracking-[-0.02em] text-foreground">
+                  {active.title}
+                </h3>
               </div>
-
-              <div className="mt-5">
-                <AnimatePresence mode="wait">
-                  <motion.div
-                    key={active.id}
-                    initial={reduceMotion ? false : { opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
-                    transition={{ duration: 0.2, ease: EASE }}
-                  >
-                    {active.id === "shared" && <SharedMemoryPreview />}
-                    {active.id === "citations" && <CitationsPreview />}
-                    {active.id === "timetravel" && <TimeTravelPreview />}
-                    {active.id === "vitality" && <VitalityBriefingPreview />}
-                    {active.id === "briefs" && <TopicBriefsPreview />}
-                    {active.id === "pulse" && <LivePulsePreview />}
-                  </motion.div>
-                </AnimatePresence>
-              </div>
+              <span className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
+                Interactive preview
+              </span>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-4 font-mono text-[11px] text-muted-foreground">
-              <span>Sample preview · live behavior matches hosted &amp; self-hosted Trove</span>
-              <span className="tnum text-foreground/80">{selectedIndex + 1} / {CAPABILITIES.length}</span>
+            <div className="mt-5">
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={active.id}
+                  initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
+                  transition={{ duration: 0.2, ease: EASE }}
+                >
+                  {active.id === "shared" && <SharedMemoryPreview />}
+                  {active.id === "citations" && <CitationsPreview />}
+                  {active.id === "timetravel" && <TimeTravelPreview />}
+                  {active.id === "vitality" && <VitalityBriefingPreview />}
+                  {active.id === "briefs" && <TopicBriefsPreview />}
+                  {active.id === "pulse" && <LivePulsePreview />}
+                </motion.div>
+              </AnimatePresence>
             </div>
           </div>
         </div>

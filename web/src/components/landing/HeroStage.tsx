@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Clock, FileText, GitBranch, Pause, Play, Sparkles } from "lucide-react";
+import { Clock, FileText, Pause, Play } from "lucide-react";
 import { playTick } from "@/components/bencho/sounds";
 import "./landing.css";
 
@@ -13,7 +13,7 @@ type GraphNode = {
   label: string;
   sub?: string;
   kind: NodeKind;
-  align?: "top" | "bottom" | "left" | "right";
+  align?: "top" | "bottom";
 };
 
 type GraphEdge = {
@@ -26,10 +26,8 @@ type GraphEdge = {
 type Scenario = {
   id: string;
   query: string;
-  shortLabel: string;
   caller: string;
   tool: string;
-  vitality: "thriving" | "steady" | "contested";
   activeTitle: string;
   activeBody: string;
   citation: string;
@@ -38,13 +36,7 @@ type Scenario = {
   supersededDate: string;
   supersededBody: string;
   supersededNote: string;
-  telemetry: {
-    mode: string;
-    latency: string;
-    tokens: number;
-    budget: number;
-    hops: string;
-  };
+  telemetry: string;
   nodes: GraphNode[];
   edges: GraphEdge[];
 };
@@ -55,10 +47,8 @@ const SCENARIOS: readonly Scenario[] = [
   {
     id: "billing",
     query: "What did we decide about billing?",
-    shortLabel: "Billing decision",
     caller: "cursor",
     tool: "trove.recall",
-    vitality: "thriving",
     activeTitle: "Pro is $15/mo or $144/yr; 14-day refund window",
     activeBody:
       "Hosted Free stays at 250 notes with no card required. Pro unlocks 5,000 notes and 25,000 monthly recalls. Founding members keep Pro free until Mar 31, 2027.",
@@ -68,13 +58,7 @@ const SCENARIOS: readonly Scenario[] = [
     supersededDate: "superseded Dec 11",
     supersededBody: "Pro priced at $20/mo with a 30-day refund window and no annual discount.",
     supersededNote: "Kept in history · queryable via asOf",
-    telemetry: {
-      mode: "hybrid + 1-hop",
-      latency: "42ms",
-      tokens: 380,
-      budget: 1200,
-      hops: "2 active · 1 superseded",
-    },
+    telemetry: "hybrid + 1-hop · 42ms · 380 tokens",
     nodes: [
       { id: "q", x: 96, y: 158, label: "query", sub: "billing", kind: "query", align: "bottom" },
       { id: "hub", x: 256, y: 118, label: "Pro $15/mo · $144/yr", sub: "decision · thriving", kind: "active", align: "top" },
@@ -98,10 +82,8 @@ const SCENARIOS: readonly Scenario[] = [
   {
     id: "auth",
     query: "Why did auth latency spike last week?",
-    shortLabel: "Auth incident",
     caller: "claude-code",
     tool: "trove.recall",
-    vitality: "steady",
     activeTitle: "JWKS cache missed on cold worker restarts",
     activeBody:
       "Missing in-process JWKS cache caused 410ms p99 spikes after container deploys. Patched in PR #184 with a 10m stale-while-revalidate cache.",
@@ -111,13 +93,7 @@ const SCENARIOS: readonly Scenario[] = [
     supersededDate: "superseded Dec 5",
     supersededBody: "Initial triage blamed Postgres connection pool saturation during peak traffic.",
     supersededNote: "Kept in history · queryable via asOf",
-    telemetry: {
-      mode: "hybrid + 1-hop",
-      latency: "37ms",
-      tokens: 412,
-      budget: 1200,
-      hops: "3 active · 1 superseded",
-    },
+    telemetry: "hybrid + 1-hop · 37ms · 412 tokens",
     nodes: [
       { id: "q", x: 96, y: 162, label: "query", sub: "auth latency", kind: "query", align: "bottom" },
       { id: "hub", x: 248, y: 112, label: "JWKS cache miss", sub: "incident · steady", kind: "active", align: "top" },
@@ -134,17 +110,15 @@ const SCENARIOS: readonly Scenario[] = [
       { from: "hub", to: "rel", kind: "active", label: "resolved_by" },
       { from: "hub", to: "old", kind: "superseded", label: "supersedes" },
       { from: "a1", to: "hub", kind: "ambient" },
-      { from: "a2", to: "hub", kind: "ambient" },
+      { from: "a2", to: "old", kind: "ambient" },
       { from: "rel", to: "a3", kind: "ambient" },
     ],
   },
   {
     id: "drift",
     query: "What drifted overnight?",
-    shortLabel: "Overnight drift",
     caller: "codex",
     tool: "trove.briefing",
-    vitality: "contested",
     activeTitle: "1 contradiction detected · 2 fading notes surfaced",
     activeBody:
       "Cursor saved 'deploy freeze starts Thu 18:00 UTC' in ops-sync, conflicting with the Nov 19 release rule. Briefing compiled automatically at 04:00 UTC.",
@@ -154,13 +128,7 @@ const SCENARIOS: readonly Scenario[] = [
     supersededDate: "flagged Dec 11",
     supersededBody: "Production deploys allowed any weekday before Friday noon UTC.",
     supersededNote: "Awaiting confirmation · 1-click supersede",
-    telemetry: {
-      mode: "briefing + lint",
-      latency: "18ms",
-      tokens: 295,
-      budget: 1200,
-      hops: "1 contested · $0 idle",
-    },
+    telemetry: "briefing + lint · 18ms · 295 tokens",
     nodes: [
       { id: "q", x: 96, y: 160, label: "briefing", sub: "04:00 UTC", kind: "query", align: "bottom" },
       { id: "hub", x: 256, y: 112, label: "Thu 18:00 freeze", sub: "new · ops-sync", kind: "active", align: "top" },
@@ -224,74 +192,53 @@ export function HeroStage() {
     }
   };
 
-  const budgetPct = Math.min(100, Math.round((scenario.telemetry.tokens / scenario.telemetry.budget) * 100));
-
   return (
     <div className="specular-edge overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14] shadow-[0_32px_90px_-42px_rgba(0,0,0,0.95)]">
-      {/* Top telemetry bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[#0d1016] px-4 py-3 sm:px-5">
-        <div className="flex items-center gap-2.5">
-          <span className="live-beacon size-2 rounded-full bg-[var(--signal)]" aria-hidden />
-          <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-foreground/90">
-            Live Memory Core
-          </span>
-          <span className="hidden text-[var(--border)] sm:inline" aria-hidden>
-            /
-          </span>
-          <span className="hidden font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground sm:inline">
-            Interactive preview · sample graph
-          </span>
+      {/* Query bar + subtle preview controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[#0b0e14] px-4 py-3 sm:px-5">
+        <div
+          role="tablist"
+          aria-label="Sample agent memory queries"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {SCENARIOS.map((item, index) => {
+            const selected = index === activeIndex;
+            return (
+              <button
+                key={item.id}
+                id={`hero-tab-${item.id}`}
+                role="tab"
+                type="button"
+                aria-selected={selected}
+                aria-controls={`hero-panel-${item.id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => selectScenario(index)}
+                onKeyDown={(e) => onTabKeyDown(e, index)}
+                className={`rounded-md border px-3 py-1.5 text-left text-[12.5px] transition-colors ${
+                  selected
+                    ? "border-[var(--signal)]/55 bg-[var(--signal)]/12 text-foreground"
+                    : "border-[var(--border)] bg-[#0d1016] text-muted-foreground hover:border-foreground/25 hover:text-foreground"
+                }`}
+              >
+                “{item.query}”
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-[11px] text-muted-foreground sm:hidden">Sample preview</span>
+        <div className="flex items-center gap-2.5">
+          <span className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
+            Interactive preview
+          </span>
           <button
             type="button"
             onClick={() => setAutoCycle((prev) => !prev)}
             aria-label={autoCycle && !reduceMotion ? "Pause auto-cycle" : "Play auto-cycle"}
-            className="inline-flex h-6 items-center gap-1.5 rounded border border-[var(--border)] bg-[#080a0f] px-2 font-mono text-[10.5px] uppercase tracking-[0.08em] text-muted-foreground transition-colors hover:border-[var(--signal)]/50 hover:text-foreground"
+            className="inline-flex size-6 items-center justify-center rounded border border-[var(--border)] bg-[#080a0f] text-muted-foreground transition-colors hover:border-[var(--signal)]/50 hover:text-foreground"
           >
             {autoCycle && !reduceMotion ? <Pause className="size-2.5" aria-hidden /> : <Play className="size-2.5" aria-hidden />}
-            {autoCycle && !reduceMotion ? "Auto" : "Paused"}
           </button>
         </div>
-      </div>
-
-      {/* Query selector pills */}
-      <div
-        role="tablist"
-        aria-label="Sample agent memory queries"
-        className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[#090c11] px-4 py-3 sm:px-5"
-      >
-        <span className="mr-1 font-mono text-[10.5px] uppercase tracking-[0.12em] text-muted-foreground">
-          Query
-        </span>
-        {SCENARIOS.map((item, index) => {
-          const selected = index === activeIndex;
-          return (
-            <button
-              key={item.id}
-              id={`hero-tab-${item.id}`}
-              role="tab"
-              type="button"
-              aria-selected={selected}
-              aria-controls={`hero-panel-${item.id}`}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => selectScenario(index)}
-              onKeyDown={(e) => onTabKeyDown(e, index)}
-              className={`group relative rounded-md border px-3 py-1.5 text-left text-[12.5px] transition-colors ${
-                selected
-                  ? "border-[var(--signal)]/55 bg-[var(--signal)]/12 text-foreground"
-                  : "border-[var(--border)] bg-[#0d1016] text-muted-foreground hover:border-foreground/25 hover:text-foreground"
-              }`}
-            >
-              <span className="font-mono text-[11px] text-[var(--signal)] opacity-80 mr-1.5">
-                0{index + 1}
-              </span>
-              <span>“{item.query}”</span>
-            </button>
-          );
-        })}
       </div>
 
       {/* Main split: Constellation SVG + Live MCP Recall Receipt */}
@@ -302,25 +249,19 @@ export function HeroStage() {
         className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.28fr)_minmax(0,1fr)]"
       >
         {/* Left: Geometric SVG Constellation Graph */}
-        <div className="constellation-field relative flex flex-col justify-between border-b border-[var(--border)] p-4 sm:p-5 lg:border-b-0 lg:border-r">
-          <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
+        <div className="constellation-field relative flex flex-col justify-center border-b border-[var(--border)] p-4 sm:p-5 lg:border-b-0 lg:border-r">
+          <div className="flex items-center justify-end gap-4 font-mono text-[10.5px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <GitBranch className="size-3.5 text-[var(--signal)]" aria-hidden />
-              <span>graph traversal · {scenario.telemetry.hops}</span>
+              <span className="size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
+              live
             </span>
-            <span className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
-                live
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-1.5 rounded-full bg-[var(--ash)]" aria-hidden />
-                superseded
-              </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-1.5 rounded-full bg-[var(--ash)]" aria-hidden />
+              superseded
             </span>
           </div>
 
-          <div className="relative my-2 w-full">
+          <div className="relative my-1 w-full">
             <svg
               viewBox="0 0 560 310"
               role="img"
@@ -338,14 +279,12 @@ export function HeroStage() {
                 </radialGradient>
               </defs>
 
-              {/* Subtle geometric constellation rings centered near the active hub */}
               <g opacity="0.25" stroke="#1d222b" fill="none" strokeWidth="1">
                 <circle cx="256" cy="140" r="68" strokeDasharray="2 5" />
                 <circle cx="256" cy="140" r="132" strokeDasharray="2 7" />
                 <circle cx="256" cy="140" r="196" strokeDasharray="1 9" />
               </g>
 
-              {/* Edges */}
               {scenario.edges.map((edge) => {
                 const a = nodeById(scenario.nodes, edge.from);
                 const b = nodeById(scenario.nodes, edge.to);
@@ -399,7 +338,6 @@ export function HeroStage() {
 
                 return (
                   <g key={`${scenario.id}-${edge.from}-${edge.to}`}>
-                    {/* Base subtle emerald line */}
                     <line
                       x1={a.x}
                       y1={a.y}
@@ -409,7 +347,6 @@ export function HeroStage() {
                       strokeOpacity="0.28"
                       strokeWidth="2"
                     />
-                    {/* Animated flowing traversal pulse */}
                     <line
                       x1={a.x}
                       y1={a.y}
@@ -437,7 +374,6 @@ export function HeroStage() {
                 );
               })}
 
-              {/* Nodes */}
               {scenario.nodes.map((node) => {
                 const labelY = node.align === "top" ? node.y - 22 : node.y + 24;
                 const subY = node.align === "top" ? node.y - 10 : node.y + 36;
@@ -580,7 +516,6 @@ export function HeroStage() {
                   );
                 }
 
-                // Active belief / hub node
                 return (
                   <g key={`${scenario.id}-${node.id}`}>
                     <circle cx={node.x} cy={node.y} r="36" fill="url(#trove-em-glow)" />
@@ -624,32 +559,19 @@ export function HeroStage() {
               })}
             </svg>
           </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]/80 pt-3 font-mono text-[11px] text-muted-foreground">
-            <span>ACT-R activation + pgvector HNSW</span>
-            <span className="tnum text-foreground/80">asOf: now (live)</span>
-          </div>
         </div>
 
         {/* Right: Live MCP Recall Receipt */}
         <div className="flex flex-col justify-between bg-[#0d1016] p-4 sm:p-5">
           <div>
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
-              <div className="flex items-center gap-2 font-mono text-[11.5px]">
-                <span className="rounded bg-[#141922] px-2 py-0.5 text-foreground/90">{scenario.caller}</span>
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-3 font-mono text-[11.5px]">
+              <div className="flex items-center gap-2">
+                <span className="live-beacon size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
+                <span className="text-foreground/90">{scenario.caller}</span>
                 <span className="text-muted-foreground">→</span>
                 <span className="text-[var(--signal)]">{scenario.tool}</span>
               </div>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10.5px] uppercase tracking-[0.08em] ${
-                  scenario.vitality === "contested"
-                    ? "border-[var(--ash)]/40 bg-[var(--ash)]/10 text-[var(--ash)]"
-                    : "border-[var(--signal)]/35 bg-[var(--signal)]/10 text-[var(--signal-strong)]"
-                }`}
-              >
-                <Sparkles className="size-2.5" aria-hidden />
-                {scenario.vitality}
-              </span>
+              <span className="tnum text-[11px] text-muted-foreground">{scenario.telemetry}</span>
             </div>
 
             <AnimatePresence mode="wait">
@@ -705,25 +627,6 @@ export function HeroStage() {
                 </div>
               </motion.div>
             </AnimatePresence>
-          </div>
-
-          {/* Traversal Telemetry Bar */}
-          <div className="mt-4 rounded-lg border border-[var(--border)] bg-[#080a0f] px-3.5 py-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tnum">
-              <span className="text-foreground/90">
-                {scenario.telemetry.mode} · <span className="text-[var(--signal)]">{scenario.telemetry.latency}</span> ·{" "}
-                {scenario.telemetry.tokens} tokens
-              </span>
-              <span className="text-muted-foreground">
-                budget {budgetPct}%
-              </span>
-            </div>
-            <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[#151a23]">
-              <div
-                className="h-full rounded-full bg-[var(--signal)] transition-[width] duration-300"
-                style={{ width: `${budgetPct}%` }}
-              />
-            </div>
           </div>
         </div>
       </div>

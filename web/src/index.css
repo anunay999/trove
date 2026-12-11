@@ -236,18 +236,10 @@ html {
   --secondary: #141922;
   --cta-bg: #10b981;
   --cta-fg: #06070a;
-  /* emerald carries structure; amber (the dashboard's own signal) marks superseded */
+  /* emerald carries live state; amber marks superseded history */
   --glacier: #10b981;
-  --glacier-soft: #10372b;
-  --strata: #6f8a80;
   --ice-deep: #000000;
   --ash: #e3a15f;
-  --ash-strong: #f0c08e;
-  --band: #0b0e14;
-  --band-fg: #f2f1ec;
-  --band-muted: #8e939b;
-  --band-accent: #34d399;
-  --band-line: rgb(242 241 236 / 0.08);
   color-scheme: dark;
 
   color: var(--foreground);

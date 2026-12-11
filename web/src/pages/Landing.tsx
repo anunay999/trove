@@ -83,31 +83,22 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
     <main className="landing-shell relative flex-1 overflow-x-clip">
       {/* ── Cinematic Interactive Hero ── */}
       <section aria-labelledby="hero-title" className="relative overflow-hidden">
-        {/* Atmospheric obsidian-emerald glow + architectural grid */}
         <div aria-hidden className="hero-atmosphere pointer-events-none absolute inset-0" />
         <div aria-hidden className="hero-grid pointer-events-none absolute inset-0" />
 
-        <div className="relative mx-auto w-full max-w-7xl px-6 pb-20 pt-14 md:pb-24 md:pt-20 2xl:max-w-[88rem]">
+        <div className="relative mx-auto w-full max-w-7xl px-6 pb-20 pt-16 md:pb-24 md:pt-24 2xl:max-w-[88rem]">
           <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
-            <motion.div
-              {...enter(0)}
-              className="inline-flex items-center gap-2 rounded-full border border-[var(--signal)]/30 bg-[#0a1310]/90 px-3.5 py-1 font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--signal-strong)]"
-            >
-              <span className="live-beacon size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
-              Open-source MCP memory graph · AGPL-3.0
-            </motion.div>
-
             <motion.h1
-              {...enter(1)}
+              {...enter(0)}
               id="hero-title"
-              className="mt-6 text-balance text-[clamp(2.45rem,5.4vw,4.5rem)] font-medium leading-[0.98] tracking-[-0.04em] text-foreground"
+              className="text-balance text-[clamp(2.45rem,5.4vw,4.5rem)] font-medium leading-[0.98] tracking-[-0.04em] text-foreground"
             >
               Living memory for{" "}
               <span className="text-[var(--signal)]">every agent you run.</span>
             </motion.h1>
 
             <motion.p
-              {...enter(2)}
+              {...enter(1)}
               className="mt-6 max-w-2xl text-pretty text-[17px] leading-relaxed text-muted-foreground sm:text-[18.5px]"
             >
               One shared, cited, bitemporal memory graph for Claude Code, Codex, Cursor, and any MCP client. Every fact carries a source receipt, superseded beliefs stay queryable, and memory surfaces drift overnight.
@@ -115,7 +106,7 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
 
             {/* Primary & Secondary CTAs */}
             <motion.div
-              {...enter(3)}
+              {...enter(2)}
               className="mt-8 flex flex-wrap items-center justify-center gap-3"
             >
               <button
@@ -138,7 +129,7 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
               <button
                 type="button"
                 onClick={onConnectKey}
-                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg px-3.5 text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
+                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg px-3 text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
               >
                 <KeyRound className="size-3.5" aria-hidden />
                 Connect with API key
@@ -146,22 +137,22 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
             </motion.div>
 
             {/* Compact 1-line copyable MCP command */}
-            <motion.div {...enter(4)} className="mt-7 w-full">
+            <motion.div {...enter(3)} className="mt-7 w-full">
               <McpCommandStrip />
             </motion.div>
 
             {/* Compatibility row */}
             <motion.div
-              {...enter(5)}
-              className="mt-5 flex flex-wrap items-center justify-center gap-3 text-[12.5px] text-muted-foreground"
+              {...enter(4)}
+              className="mt-5 flex items-center justify-center gap-3 text-[12.5px] text-muted-foreground"
             >
               <AgentLogos />
-              <span>Claude Code · Codex · Cursor · claude.ai · any MCP client</span>
+              <span>Works with any MCP client</span>
             </motion.div>
           </div>
 
           {/* Interactive Live Memory Core */}
-          <motion.div {...enter(5)} className="mt-12 md:mt-14">
+          <motion.div {...enter(4)} className="mt-12 md:mt-14">
             <HeroStage />
           </motion.div>
         </div>
@@ -184,12 +175,9 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
       <section id="faq" aria-labelledby="faq-heading" className="border-t border-[var(--border)] bg-[#090c11]">
         <div className="mx-auto grid w-full max-w-7xl gap-12 px-6 py-24 md:py-28 lg:grid-cols-[minmax(0,0.72fr)_minmax(0,1.28fr)] 2xl:max-w-[88rem]">
           <header className="max-w-md">
-            <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--signal)]">
-              FAQ
-            </p>
             <h2
               id="faq-heading"
-              className="mt-3 text-balance text-[clamp(1.75rem,3.4vw,2.5rem)] font-medium leading-[1.08] tracking-[-0.03em]"
+              className="text-balance text-[clamp(1.75rem,3.4vw,2.5rem)] font-medium leading-[1.08] tracking-[-0.03em]"
             >
               Questions, answered.
             </h2>
@@ -204,12 +192,9 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
       {/* ── Final CTA Band ── */}
       <section aria-labelledby="close-heading" className="close-atmosphere border-t border-[var(--border)]">
         <div className="mx-auto flex w-full max-w-3xl flex-col items-center px-6 py-24 text-center md:py-32">
-          <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--signal)]">
-            Get Started
-          </p>
           <h2
             id="close-heading"
-            className="mt-4 text-balance text-[clamp(2.1rem,4.8vw,3.6rem)] font-medium leading-[1.02] tracking-[-0.04em]"
+            className="text-balance text-[clamp(2.1rem,4.8vw,3.6rem)] font-medium leading-[1.02] tracking-[-0.04em]"
           >
             Give your agents one memory that lasts.
           </h2>
@@ -232,14 +217,6 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
             >
               Log in
             </button>
-            <button
-              type="button"
-              onClick={onConnectKey}
-              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg px-3.5 text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <KeyRound className="size-3.5" aria-hidden />
-              Connect with API key
-            </button>
           </div>
         </div>
       </section>
@@ -249,7 +226,17 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
         <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-6 py-8 text-[13px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between 2xl:max-w-[88rem]">
           <div className="flex items-center gap-2.5">
             <img src="/favicon.svg?v=3" alt="" className="size-4 opacity-90" />
-            <span>Trove · open source under AGPL-3.0</span>
+            <span>
+              Trove · open source under{" "}
+              <a
+                href={`${SITE.github}/blob/main/LICENSE`}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="underline decoration-[var(--border)] underline-offset-4 transition-colors hover:text-foreground hover:decoration-current"
+              >
+                AGPL-3.0
+              </a>
+            </span>
           </div>
           <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <a
@@ -273,14 +260,6 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
               className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
             >
               Quickstart <ArrowUpRight aria-hidden className="size-3" />
-            </a>
-            <a
-              href={`${SITE.github}/blob/main/LICENSE`}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="transition-colors hover:text-foreground"
-            >
-              AGPL-3.0
             </a>
           </nav>
         </div>

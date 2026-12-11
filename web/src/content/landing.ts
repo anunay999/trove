@@ -60,16 +60,6 @@ export const STEPS = [
   },
 ] as const;
 
-export const VERBS = [
-  { verb: "remember", body: "Save or supersede one fact, decision, or runbook." },
-  { verb: "recall", body: "Hybrid + 1-hop + ACT-R token-budgeted brief." },
-  { verb: "grep", body: "Exact or regex lookup for IDs, ports, and errors." },
-  { verb: "read", body: "Read a full note now or at any historical asOf date." },
-  { verb: "connect", body: "Link two notes or supersede an outdated relation." },
-  { verb: "forget", body: "Retire a belief while keeping history queryable." },
-  { verb: "ingest", body: "Store raw transcripts and docs as citable spans." },
-] as const;
-
 export const COMPARISON = {
   columns: ["Trove", "Flat Markdown (CLAUDE.md)", "Per-tool Memory Silos"],
   rows: [
