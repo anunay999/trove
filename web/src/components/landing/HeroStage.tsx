@@ -2,6 +2,7 @@ import { type KeyboardEvent, useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Clock, FileText, Pause, Play } from "lucide-react";
 import { playTick } from "@/components/bencho/sounds";
+import { EdgeGlowFrame } from "@/components/landing/EdgeGlowFrame";
 import "./landing.css";
 
 type FocusPart = "active" | "source" | "superseded" | null;
@@ -235,7 +236,8 @@ export function HeroStage() {
   };
 
   return (
-    <div className="specular-edge overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14] shadow-[0_32px_90px_-42px_rgba(0,0,0,0.95)]">
+    <EdgeGlowFrame radius={14} edge={32} glow={60}>
+      <div className="specular-edge overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14] shadow-[0_32px_90px_-42px_rgba(0,0,0,0.95)]">
       {/* Query bar + preview control */}
       <div className="flex flex-col gap-3 border-b border-[var(--border)] bg-[#0b0e14] px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div
@@ -563,6 +565,7 @@ export function HeroStage() {
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </EdgeGlowFrame>
   );
 }

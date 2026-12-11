@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Activity,
@@ -7,8 +7,8 @@ import {
   Check,
   Clock,
   FileText,
-  Network,
   Radio,
+  RotateCcw,
   Sparkles,
   Zap,
 } from "lucide-react";
@@ -65,66 +65,262 @@ const CAPABILITIES: readonly Capability[] = [
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
+type TraceLine = {
+  mark?: "+" | "-" | "ok";
+  dim?: string;
+  text: string;
+};
+
+type TraceStep = {
+  tool: string;
+  agent: string;
+  arg: string;
+  at: number;
+  dur: number;
+  displayMs: number;
+  badgeDone: string;
+  lines: readonly TraceLine[];
+};
+
+const TRACE_STEPS: readonly TraceStep[] = [
+  {
+    tool: "trove.recall",
+    agent: "cursor",
+    arg: '"stripe webhook dedupe"',
+    at: 180,
+    dur: 1250,
+    displayMs: 38,
+    badgeDone: "3 matches",
+    lines: [
+      { mark: "ok", dim: "#n_412", text: "Verify Stripe-Signature & dedupe on event.id" },
+      { mark: "ok", dim: "1-hop", text: "webhook_events (24h unique key on event_id)" },
+      { mark: "-", dim: "retired", text: "Process inline without dedup (superseded Mar 14)" },
+    ],
+  },
+  {
+    tool: "trove.read",
+    agent: "claude-code",
+    arg: "payments-architecture.md#s11",
+    at: 1620,
+    dur: 1080,
+    displayMs: 14,
+    badgeDone: "span verified",
+    lines: [
+      { dim: "L42", text: "Insert event.id into webhook_events (24h TTL)." },
+      { dim: "L43", text: "On conflict, return 200 OK before touching billing." },
+      { mark: "ok", dim: "sha256", text: "Exact quote verified against source document" },
+    ],
+  },
+  {
+    tool: "trove.remember",
+    agent: "codex",
+    arg: "stripe-retry-idempotency",
+    at: 2900,
+    dur: 1380,
+    displayMs: 29,
+    badgeDone: "+1 cited",
+    lines: [
+      { mark: "+", dim: "#n_418", text: "Return 200 on duplicate event.id; log idempotent_skip" },
+      { mark: "-", dim: "#n_389", text: "supersedes prior inline retry note (kept via asOf)" },
+      { mark: "ok", dim: "sync", text: "Live across Claude Code, Cursor & Codex" },
+    ],
+  },
+];
+
+const TRACE_END = 4450;
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+const outQuad = (p: number) => 1 - (1 - p) * (1 - p);
+
 function SharedMemoryPreview() {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [t, setT] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [pick, setPick] = useState<number | null | undefined>(undefined);
+  const [gen, setGen] = useState(0);
+  const tRef = useRef(0);
+  const startedRef = useRef(false);
+
+  const startTrace = (withSound: boolean) => {
+    startedRef.current = true;
+    if (withSound) playTick(0.6);
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    if (reduced) {
+      tRef.current = TRACE_END;
+      setT(TRACE_END);
+      setPick(0);
+      setPlaying(false);
+      setGen((g) => g + 1);
+      return;
+    }
+    tRef.current = 0;
+    setT(0);
+    setPick(undefined);
+    setGen((g) => g + 1);
+    setPlaying(true);
+  };
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === "undefined") {
+      if (!startedRef.current) startTrace(false);
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting && !startedRef.current) {
+          startTrace(false);
+          io.disconnect();
+        }
+      },
+      { threshold: 0.25 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    let last = performance.now();
+    const step = (now: number) => {
+      if (document.hidden) {
+        last = now;
+        raf = requestAnimationFrame(step);
+        return;
+      }
+      const dt = Math.min(64, now - last);
+      last = now;
+      const next = Math.min(TRACE_END, tRef.current + dt);
+      tRef.current = next;
+      setT(next);
+      if (next >= TRACE_END) {
+        setPlaying(false);
+        return;
+      }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
+  const done = t >= TRACE_END;
+  const runningIdx = TRACE_STEPS.findIndex((s) => t >= s.at && t < s.at + s.dur);
+  const openIdx =
+    pick !== undefined ? pick : runningIdx >= 0 ? runningIdx : done ? TRACE_STEPS.length - 1 : null;
+
+  const totalShownMs = TRACE_STEPS.reduce((acc, s) => {
+    if (t < s.at) return acc;
+    const p = clamp01((t - s.at) / s.dur);
+    return acc + Math.round(s.displayMs * p);
+  }, 0);
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="rounded-lg border border-[var(--signal)]/35 bg-[#08120e] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-          <span className="inline-flex items-center gap-2 text-[var(--signal)]">
-            <span className="size-2 shrink-0 rounded-full bg-[var(--signal)]" aria-hidden />
-            Claude Code · trove.remember()
-          </span>
-          <span className="text-muted-foreground tnum">09:14 UTC · 28ms</span>
+    <div ref={rootRef} className="tlr">
+      <div className="tlr-head">
+        <div className="min-w-0 flex-1">
+          <span className="tlr-title">Live MCP trace · mytrove.in/mcp</span>
         </div>
-        <p className="mt-2.5 text-[13.5px] leading-relaxed text-foreground">
-          “All Stripe webhooks verify <code className="break-all rounded bg-[#111920] px-1.5 py-0.5 font-mono text-[12px] text-[var(--signal-strong)]">Stripe-Signature</code> and deduplicate on <code className="rounded bg-[#111920] px-1.5 py-0.5 font-mono text-[12px] text-[var(--signal-strong)]">event.id</code> before updating billing state.”
-        </p>
-        <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
-          <span className="rounded border border-[var(--border)] bg-[#0b0e14] px-2 py-0.5 text-foreground/80">
-            node #n_412
-          </span>
-          <span className="rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-2 py-0.5 text-[var(--signal-strong)]">
-            cites: payments-architecture.md · span 11
-          </span>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-3 px-1 font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
-        <span className="hidden h-px flex-1 bg-[var(--border)] sm:block" />
-        <span className="inline-flex items-center gap-1.5 text-[var(--signal)]">
-          <Network className="size-3.5 shrink-0" aria-hidden />
-          shared graph · mytrove.in/mcp
+        <span key={done ? `done-${gen}` : "live"} className="tlr-clock" data-done={done || undefined}>
+          {totalShownMs}ms
         </span>
-        <span className="hidden h-px flex-1 bg-[var(--border)] sm:block" />
+        <button
+          type="button"
+          className="tlr-replay"
+          onClick={() => startTrace(true)}
+          aria-label="Replay MCP agent trace"
+        >
+          <RotateCcw className="size-3" aria-hidden />
+          <span>Replay</span>
+        </button>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        {[
-          {
-            client: "Cursor",
-            latency: "31ms",
-            query: 'recall("stripe webhook dedupe")',
-            status: "Matched #n_412 · cited",
-          },
-          {
-            client: "Codex",
-            latency: "26ms",
-            query: 'recall("billing webhook rules")',
-            status: "Matched #n_412 · cited",
-          },
-        ].map((item) => (
-          <div key={item.client} className="min-w-0 rounded-lg border border-[var(--border)] bg-[#090c11] p-3.5">
-            <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
-              <span className="font-medium text-foreground">{item.client}</span>
-              <span className="shrink-0 tnum text-[var(--signal)]">{item.latency}</span>
+      <div className="tlr-log">
+        {TRACE_STEPS.map((s, i) => {
+          if (t < s.at) return null;
+          const p = clamp01((t - s.at) / s.dur);
+          const phase = p >= 1 ? "done" : "run";
+          const shownLines =
+            phase === "done" ? s.lines.length : Math.ceil(outQuad(p) * s.lines.length);
+          const isOpen = openIdx === i;
+          const liveMs = Math.max(1, Math.round(s.displayMs * p));
+
+          return (
+            <div key={`${gen}-${s.tool}`} className="tlr-item" data-open={isOpen || undefined}>
+              <button
+                type="button"
+                className="tlr-row"
+                data-phase={phase}
+                aria-expanded={isOpen}
+                onClick={() => {
+                  setPick(isOpen ? null : i);
+                  playTick(0.45);
+                }}
+              >
+                <svg className="tlr-glyph" width="18" height="18" viewBox="0 0 18 18" aria-hidden>
+                  <circle className="tlr-track" cx="9" cy="9" r="7.2" />
+                  <g className="tlr-spin">
+                    <circle className="tlr-arc" cx="9" cy="9" r="7.2" pathLength={1} />
+                  </g>
+                  <circle className="tlr-disc" cx="9" cy="9" r="9" />
+                  <path className="tlr-tick" d="M5.4 9.3l2.4 2.3 4.8-5" pathLength={1} />
+                </svg>
+
+                <span className="tlr-name">{s.tool}</span>
+                <span className="tlr-agent">{s.agent}</span>
+                <span className="tlr-arg">{s.arg}</span>
+                <span className="tlr-badge">
+                  {phase === "done" ? (
+                    <span className="tlr-pass">{s.badgeDone}</span>
+                  ) : (
+                    <span>running</span>
+                  )}
+                </span>
+                <span
+                  key={phase}
+                  className="tlr-dur"
+                  data-done={phase === "done" || undefined}
+                >
+                  {liveMs}ms
+                </span>
+                <svg className="tlr-chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+                  <path d="M3 2l3.5 3L3 8" />
+                </svg>
+              </button>
+
+              <div className="tlr-fold">
+                <div className="tlr-fold-in">
+                  <div className="tlr-out">
+                    {s.lines.map((line, k) => (
+                      <div
+                        key={k}
+                        className="tlr-line"
+                        data-mark={line.mark}
+                        data-in={k < shownLines || undefined}
+                      >
+                        {line.mark === "ok" ? (
+                          <svg className="tlr-ok" width="12" height="12" viewBox="0 0 12 12" aria-hidden>
+                            <path d="M2.6 6.3l2.2 2.1 4.6-4.8" />
+                          </svg>
+                        ) : line.mark ? (
+                          <span className="tlr-mark">{line.mark === "-" ? "−" : "+"}</span>
+                        ) : null}
+                        {line.dim ? <span className="tlr-dim">{line.dim}</span> : null}
+                        <span className="tlr-code">{line.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
-            <p className="mt-2 truncate font-mono text-[11.5px] text-muted-foreground">{item.query}</p>
-            <div className="mt-3 inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
-              <Check className="size-3 shrink-0 text-[var(--signal)]" aria-hidden />
-              <span>{item.status}</span>
-            </div>
+          );
+        })}
+
+        {done ? (
+          <div key={`end-${gen}`} className="tlr-end">
+            Synced · 3 MCP calls · 100% cited · click any row to inspect receipt
           </div>
-        ))}
+        ) : null}
       </div>
     </div>
   );

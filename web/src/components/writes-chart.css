@@ -1,0 +1,328 @@
+/*
+ * Activity chart & segmented vitality bar adapted from Bencho (RevenueDash,
+ * StackedBars, BillingCard), restated in Trove's dashboard tokens.
+ */
+
+.wch {
+  --wch-em: var(--cta-bg, #10b981);
+  --wch-src: color-mix(in srgb, var(--muted-foreground) 72%, var(--card));
+  --wch-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --wch-pop: cubic-bezier(0.24, 1.34, 0.38, 1);
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Segmented pill controls (Range & View) */
+.wch-seg {
+  position: relative;
+  display: inline-grid;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+
+.wch-seg-2 {
+  grid-template-columns: repeat(2, minmax(54px, 1fr));
+}
+
+.wch-seg-3 {
+  grid-template-columns: repeat(3, minmax(42px, 1fr));
+}
+
+.wch-seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  border-radius: 6px;
+  background: var(--secondary);
+  border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  transition: transform 280ms var(--wch-pop);
+  pointer-events: none;
+}
+
+.wch-seg button {
+  position: relative;
+  z-index: 1;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 160ms ease;
+}
+
+.wch-seg button:hover:not([data-on]) {
+  color: var(--foreground);
+}
+
+.wch-seg button[data-on] {
+  color: var(--foreground);
+}
+
+.wch-seg button:focus-visible {
+  outline: 2px solid var(--wch-em);
+  outline-offset: 1px;
+}
+
+/* Trend scrub plot */
+.wch-trend {
+  position: relative;
+  width: 100%;
+  height: 176px;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.wch-trend svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.wch-grid {
+  stroke: color-mix(in srgb, var(--border) 80%, transparent);
+  stroke-width: 1;
+}
+
+.wch-base {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.wch-line-src {
+  fill: none;
+  stroke: var(--wch-src);
+  stroke-width: 1.4;
+  stroke-dasharray: 3 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wch-line-mem {
+  fill: none;
+  stroke: var(--wch-em);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wch-guide {
+  position: absolute;
+  top: 6px;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: color-mix(in srgb, var(--wch-em) 42%, transparent);
+  pointer-events: none;
+}
+
+.wch-dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: var(--wch-em);
+  box-shadow:
+    0 0 0 2.5px var(--background),
+    0 0 12px color-mix(in srgb, var(--wch-em) 65%, transparent);
+  pointer-events: none;
+  animation: wch-pop 200ms var(--wch-pop) both;
+}
+
+/* Daily stacked bars plot */
+.wch-bars {
+  position: relative;
+  width: 100%;
+  height: 176px;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.wch-bars-base {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--border);
+}
+
+.wch-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.wch-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: var(--wch-r, 2.5px);
+  background-color: var(--wch-c);
+  transition:
+    height 460ms var(--wch-ease) calc(var(--i, 0) * 10ms),
+    bottom 460ms var(--wch-ease) calc(var(--i, 0) * 10ms),
+    background-color 150ms ease;
+}
+
+.wch-bars[data-scrub] .wch-col:not([data-on]) .wch-bar {
+  background-color: color-mix(in srgb, var(--wch-c) 32%, var(--card));
+}
+
+.wch-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, var(--wch-em) 75%, var(--foreground));
+  border-radius: var(--wch-rr, 5.5px);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.wch-bars[data-scrub] .wch-ring {
+  opacity: 1;
+}
+
+.wch-tip {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.72);
+  font-size: 11.5px;
+  line-height: 15px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.wch-bars[data-scrub] .wch-tip {
+  opacity: 1;
+}
+
+.wch-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted-foreground);
+  margin-bottom: 1px;
+  white-space: nowrap;
+}
+
+.wch-tip-head b {
+  font-weight: 600;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.wch-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.wch-tip-row i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.wch-tip-row span {
+  flex: 1;
+  color: var(--muted-foreground);
+}
+
+.wch-tip-row b {
+  font-weight: 500;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Segmented vitality bar (BillingCard mechanics) */
+.vit-bar {
+  display: flex;
+  gap: 3px;
+  height: 8px;
+  width: 100%;
+}
+
+.vit-seg {
+  height: 100%;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  min-width: 6px;
+  transition:
+    opacity 180ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    flex-grow 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vit-wrap[data-lit] .vit-seg {
+  opacity: 0.26;
+}
+
+.vit-wrap[data-lit] .vit-seg[data-hot] {
+  opacity: 1;
+  transform: scaleY(1.45);
+}
+
+.vit-pill {
+  transition:
+    opacity 180ms ease,
+    border-color 160ms ease,
+    background-color 160ms ease,
+    color 160ms ease;
+}
+
+.vit-wrap[data-lit] .vit-pill:not([data-hot]) {
+  opacity: 0.45;
+}
+
+@keyframes wch-pop {
+  from {
+    scale: 0.3;
+  }
+  to {
+    scale: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wch-seg-thumb,
+  .wch-bar,
+  .wch-ring,
+  .wch-tip,
+  .vit-seg,
+  .vit-pill {
+    transition: none !important;
+  }
+  .wch-dot {
+    animation: none !important;
+  }
+}
