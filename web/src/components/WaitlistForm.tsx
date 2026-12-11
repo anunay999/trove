@@ -18,7 +18,7 @@ export function WaitlistForm({ onJoin, idPrefix }: WaitlistFormProps) {
 
   return (
     <form
-      className="flex w-full flex-col gap-1.5 rounded-xl border border-border bg-[var(--card)]/70 p-1.5 backdrop-blur transition-colors focus-within:border-[var(--signal)] sm:flex-row sm:items-center"
+      className="flex w-full flex-col gap-1.5 rounded-[10px] border border-[var(--input)] bg-[var(--card)] p-1.5 shadow-[0_10px_28px_-22px_var(--ice-deep)] transition-[border-color,box-shadow] focus-within:border-[var(--glacier)] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--glacier)_18%,transparent)] sm:flex-row sm:items-center"
       onSubmit={(event) => {
         event.preventDefault();
         onJoin(email.trim() || undefined);
@@ -34,13 +34,14 @@ export function WaitlistForm({ onJoin, idPrefix }: WaitlistFormProps) {
         onChange={(event) => setEmail(event.target.value)}
         placeholder="you@company.com"
         autoComplete="email"
-        className="h-10 min-w-0 flex-1 bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-muted-foreground"
+        className="h-11 min-w-0 flex-1 bg-transparent px-3 text-[15px] text-foreground outline-none placeholder:text-muted-foreground/80 focus-visible:outline-none"
       />
       <button
         type="submit"
-        className="h-10 shrink-0 whitespace-nowrap rounded-lg bg-[var(--cta-bg)] px-4 text-sm font-semibold text-[var(--cta-fg)] transition-opacity hover:opacity-90 active:opacity-80"
+        className="group inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[7px] bg-[var(--cta-bg)] px-5 text-[14px] font-medium text-[var(--cta-fg)] transition-[opacity,transform] hover:opacity-90 active:scale-[0.98]"
       >
-        Join waitlist
+        Get early access
+        <span aria-hidden className="size-1.5 rounded-full bg-[var(--cta-fg)] opacity-70 transition-transform group-hover:scale-150" />
       </button>
     </form>
   );

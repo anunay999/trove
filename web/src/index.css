@@ -23,6 +23,7 @@
 
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/geologica/full.css";
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -49,9 +50,10 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: var(--font-sans);
+    --font-heading: var(--font-display);
+    --font-display: "Geologica Variable", "Geist Variable", system-ui, sans-serif;
     --font-sans: "Geist Variable", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
-    --font-serif: "Iowan Old Style", "Baskerville", Georgia, serif;
+    --font-serif: var(--font-display);
     --font-mono: "Geist Mono Variable", "SF Mono", "JetBrains Mono", ui-monospace, monospace;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -131,6 +133,10 @@
     --signal-strong: #9a5d27;
     --cta-bg: #10b981;
     --cta-fg: #08090c;
+    /* structure, deep ink and the soft tint the redesigned components read */
+    --glacier: #111111;
+    --glacier-soft: #eaeaea;
+    --ice-deep: #111111;
 }
 
 .dark {
@@ -167,6 +173,9 @@
     --sidebar-ring: #52514e;
     --signal: #dda064;
     --signal-strong: #e5b27e;
+    --glacier: #f5f5f2;
+    --glacier-soft: #2c2c2a;
+    --ice-deep: #000000;
 }
 
 @layer base {
@@ -189,6 +198,23 @@
   background: color-mix(in srgb, var(--signal) 26%, transparent);
 }
 
+/* Display voice: Geologica, sharpened a little. Headings everywhere use it. */
+h1, h2, h3, .font-display, .font-serif {
+  font-family: var(--font-display);
+  font-variation-settings: "SHRP" 40;
+  font-feature-settings: "ss01";
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+html {
+  caret-color: var(--glacier);
+  scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
+}
+
 /*
  * Dark is the brand, so the landing carries the dark token set in its own scope
  * rather than depending on `html.dark`. A visitor whose OS is set to light still
@@ -207,6 +233,22 @@
   --ring: #4c5057;
   --signal: #10b981;
   --signal-strong: #a7f3d0;
+  --secondary: #151920;
+  --cta-bg: #10b981;
+  --cta-fg: #08090c;
+  /* emerald carries structure; amber (the dashboard's own signal) marks superseded */
+  --glacier: #10b981;
+  --glacier-soft: #10372b;
+  --strata: #6f8a80;
+  --ice-deep: #000000;
+  --ash: #e3a15f;
+  --ash-strong: #f0c08e;
+  --band: #0e1116;
+  --band-fg: #ecebe5;
+  --band-muted: #8e939b;
+  --band-accent: #34d399;
+  --band-line: rgb(236 235 229 / 0.1);
+  color-scheme: dark;
 
   color: var(--foreground);
 }
@@ -214,29 +256,6 @@
 .landing-shell {
   isolation: isolate;
   background: var(--background);
-}
-
-.landing-shell > * {
-  position: relative;
-  z-index: 1;
-}
-
-/* The hero's hairline figure: plates match the page, the lifted card's edge is the signal colour. */
-.memory-tray {
-  --hairline-plate: var(--background);
-  --hairline-hi: var(--signal);
-}
-/* Tab titles replace Riffle's punched card numbers (MemoryTray writes them). */
-.memory-tray circle.dot {
-  display: none;
-}
-.memory-tray .tab-title {
-  fill: var(--muted-foreground);
-  font-family: var(--font-sans);
-  font-size: 6.4px;
-  font-weight: 500;
-  text-anchor: middle;
-  dominant-baseline: central;
 }
 
 /* Tabular numerals anywhere the landing shows counts or timestamps. */
@@ -260,7 +279,7 @@
   color: var(--foreground);
 }
 .doc-prose h1, .doc-prose h2, .doc-prose h3, .doc-prose h4 {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
   font-weight: 500;
   line-height: 1.25;
   margin: 1.25em 0 0.4em;
@@ -290,8 +309,9 @@
 }
 .doc-prose pre code { background: transparent; padding: 0; }
 .doc-prose blockquote {
-  border-left: 1px solid var(--border);
-  padding-left: 0.9em;
+  padding: 0.4em 0.9em;
+  background: var(--muted);
+  border-radius: 4px;
   color: var(--muted-foreground);
   margin: 0.7em 0;
 }
@@ -300,3 +320,9 @@
 .doc-prose th, .doc-prose td { border: 1px solid var(--border); padding: 0.3em 0.6em; text-align: left; }
 .doc-prose hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
 .doc-prose strong { font-weight: 600; }
+
+/* A faint dot grid under the graph canvases, so empty space reads as a field. */
+.graph-stage {
+  background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--foreground) 7%, transparent) 1px, transparent 0);
+  background-size: 22px 22px;
+}

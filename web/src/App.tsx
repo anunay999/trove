@@ -13,6 +13,7 @@ import { Agents } from "@/pages/Agents";
 import { Admin } from "@/pages/Admin";
 import { WaitlistGate } from "@/pages/WaitlistGate";
 import { Bot, KeyRound, ShieldCheck } from "lucide-react";
+import { motion } from "motion/react";
 import { AuthControls, type AccountMenuItem } from "@/components/AuthControls";
 import { TeamSwitcher } from "@/components/TeamSwitcher";
 import { LoginDrawer } from "@/components/LoginDrawer";
@@ -72,15 +73,10 @@ function goToApp(hash = "") {
   window.location.assign(`${appOrigin}/${hash}`);
 }
 
-function initialDark(): boolean {
-  const saved = window.localStorage.getItem("trove_theme");
-  if (saved) return saved === "dark";
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
-}
-
 export default function App() {
   const [tab, setTab] = useState<Tab>(() => tabFromPath(window.location.pathname));
-  const [dark, setDark] = useState(initialDark);
+  // The app is dark only; components still take `dark` so their palettes stay explicit.
+  const dark = true;
   const [stats, setStats] = useState<Stats | null>(null);
   const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
   // A "view as" that the API refused bounces back to yourself on reload; this
@@ -130,9 +126,9 @@ export default function App() {
   const [tokenDashboard, setTokenDashboard] = useState(false);
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
-    window.localStorage.setItem("trove_theme", dark ? "dark" : "light");
-  }, [dark]);
+    document.documentElement.classList.add("dark");
+    window.localStorage.removeItem("trove_theme");
+  }, []);
 
   /**
    * Only the newest load may write state.
@@ -337,7 +333,7 @@ export default function App() {
         activeTab === "graph" && dashboardReady ? "flex h-dvh flex-col overflow-hidden" : "flex min-h-screen flex-col"
       }`}
     >
-      <header className="sticky top-0 z-20 shrink-0 border-b bg-background/90 backdrop-blur">
+      <header className="sticky top-0 z-20 shrink-0 border-b bg-background/95 backdrop-blur-sm">
         {/* Three regions, and the outer two carry the centring. The tabs used to
             take `flex-1` and start at their own left edge, which pinned them
             against the wordmark and left the whole right half empty. Giving the
@@ -367,38 +363,52 @@ export default function App() {
           }`}
         >
           <div className="flex min-w-0 shrink-0 items-center gap-3 sm:flex-1">
-            <span className="flex shrink-0 items-center gap-2 font-serif text-xl tracking-tight">
-              <img src="/favicon.svg?v=2" alt="" className="size-5" />
+            <a href="/" className="flex shrink-0 items-center gap-2 font-display text-[19px] font-medium tracking-[-0.03em]">
+              <img src="/favicon.svg?v=3" alt="" className="size-5" />
               Trove
-            </span>
+            </a>
+            {showLanding ? (
+              <nav aria-label="Sections" className="ml-6 hidden items-center gap-6 text-[13px] text-muted-foreground md:flex">
+                <a href="#what" className="transition-colors hover:text-foreground">What it is</a>
+                <a href="#how" className="transition-colors hover:text-foreground">How it works</a>
+                <a href="#compare" className="transition-colors hover:text-foreground">Compare</a>
+                <a href="#faq" className="transition-colors hover:text-foreground">FAQ</a>
+              </nav>
+            ) : null}
             {accountMenu && dashboardReady && !impersonating ? (
               <TeamSwitcher dark={dark} teamOrgId={me?.teamOrgId ?? null} />
             ) : null}
           </div>
-          {dashboardReady && (
+          {dashboardReady && !showLanding && (
             <nav className="order-last -mx-6 flex w-[calc(100%+3rem)] items-center gap-1 overflow-x-auto px-6 py-1 [scrollbar-width:none] sm:order-none sm:mx-0 sm:w-auto sm:min-w-0 sm:shrink sm:justify-center sm:px-0 [&::-webkit-scrollbar]:hidden">
               {navTabs.map((candidate) => (
                 <button
                   key={candidate}
                   type="button"
                   onClick={() => selectTab(candidate)}
-                  className={`shrink-0 rounded-md px-3 py-1.5 text-sm capitalize transition-colors ${
-                    activeTab === candidate
-                      ? "bg-secondary text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
+                  aria-current={activeTab === candidate ? "page" : undefined}
+                  className={`relative shrink-0 px-3 py-2 text-[13px] capitalize transition-colors ${
+                    activeTab === candidate ? "text-foreground" : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
                   {candidate === "keys" ? "API keys" : candidate}
+                  {activeTab === candidate ? (
+                    <motion.span
+                      layoutId="tab-strata"
+                      transition={{ type: "spring", stiffness: 520, damping: 40 }}
+                      className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[var(--glacier)]"
+                    />
+                  ) : null}
                 </button>
               ))}
             </nav>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3 sm:flex-1 sm:justify-end">
-            {dashboardReady && (
+            {dashboardReady && !showLanding && (
               <button
                 type="button"
                 onClick={() => void load()}
-                className="font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground transition-colors hover:text-foreground"
+                className="h-7 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-[var(--muted)] hover:text-foreground"
               >
                 Refresh
               </button>
@@ -407,7 +417,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={disconnectKey}
-                className="font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground transition-colors hover:text-foreground"
+                className="h-7 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-[var(--muted)] hover:text-foreground"
               >
                 Disconnect
               </button>
@@ -423,20 +433,6 @@ export default function App() {
                 <path d={GITHUB_PATH} />
               </svg>
             </a>
-            {/* The landing ignores the theme, so the toggle would do nothing there. */}
-            {!showLanding && (
-              <button
-                type="button"
-                onClick={() => setDark((current) => !current)}
-                aria-label="Toggle theme"
-                className="flex size-7 items-center justify-center rounded-md border text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden>
-                  <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                  <path d="M8 1.5 A6.5 6.5 0 0 1 8 14.5 Z" fill="currentColor" />
-                </svg>
-              </button>
-            )}
             {isAdmin && identity && dashboardReady && (
               <UserSwitcher self={identity} impersonating={impersonating} />
             )}
@@ -445,7 +441,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={openLogin}
-                className="h-8 rounded-md bg-[var(--cta-bg)] px-3.5 text-[13px] font-medium text-[var(--cta-fg)] transition-transform active:scale-[0.98]"
+                className="h-8 rounded-[7px] border border-[var(--input)] bg-[var(--card)] px-3.5 text-[13px] font-medium text-foreground transition-[border-color,transform] hover:border-[var(--glacier)] active:scale-[0.98]"
               >
                 Log in
               </button>
@@ -483,15 +479,15 @@ export default function App() {
       ) : isWaitlisted ? (
         <WaitlistGate email={identity?.email ?? null} dark={dark} />
       ) : showSignIn ? (
-        <div className="mx-auto mt-24 w-full max-w-sm rounded-lg border bg-card p-8 text-center">
-          <h2 className="font-serif text-xl">Your graph is behind a login</h2>
+        <div className="mx-auto mt-24 w-full max-w-sm rounded-xl border bg-card p-8 text-center shadow-[0_30px_60px_-40px_var(--ice-deep)]">
+          <h2 className="text-2xl font-medium tracking-[-0.025em]">Your memory is behind a login</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
             Log in to open it.
           </p>
           <button
             type="button"
             onClick={openLogin}
-            className="mt-5 h-9 w-full rounded-md bg-[var(--cta-bg)] text-sm font-medium text-[var(--cta-fg)] transition-transform active:scale-[0.98]"
+            className="mt-6 h-10 w-full rounded-[7px] bg-[var(--cta-bg)] text-sm font-medium text-[var(--cta-fg)] transition-transform active:scale-[0.98]"
           >
             Log in
           </button>
@@ -507,8 +503,8 @@ export default function App() {
           </p>
         </div>
       ) : showConnect ? (
-        <div className="mx-auto mt-24 w-full max-w-sm rounded-lg border bg-card p-8">
-          <h2 className="font-serif text-xl">Connect to Trove</h2>
+        <div className="mx-auto mt-24 w-full max-w-sm rounded-xl border bg-card p-8 shadow-[0_30px_60px_-40px_var(--ice-deep)]">
+          <h2 className="text-2xl font-medium tracking-[-0.025em]">Connect to Trove</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
             Enter your API key to open the dashboard.
           </p>
@@ -532,11 +528,11 @@ export default function App() {
               type="password"
               placeholder="API key"
               autoFocus
-              className="h-9 rounded-md border bg-background px-3 font-mono text-sm outline-none placeholder:text-muted-foreground focus:border-ring"
+              className="h-10 rounded-[7px] border border-[var(--input)] bg-background px-3 font-mono text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--glacier)_18%,transparent)]"
             />
             <button
               type="submit"
-              className="h-9 rounded-md bg-primary text-sm font-medium text-primary-foreground transition-transform active:scale-[0.98]"
+              className="h-10 rounded-[7px] bg-primary text-sm font-medium text-primary-foreground transition-transform active:scale-[0.98]"
             >
               Connect
             </button>

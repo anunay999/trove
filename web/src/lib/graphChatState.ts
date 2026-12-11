@@ -242,14 +242,14 @@ export type ProgressStage = { key: string; label: string };
  */
 export function progressPhrase(stages: ProgressStage[], model: string | null): string {
   const last = stages.at(-1);
-  if (!last) return "Retrieving";
-  if (last.key.startsWith("seeds:")) return "Searching";
+  if (!last) return "Searching your memory";
+  if (last.key.startsWith("seeds:")) return "Searching your memory";
   switch (last.key) {
-    case "fused": return "Fusing what search found";
-    case "expand": return "Traversing the graph";
-    case "rank": return "Ranking what it reached";
-    case "pack": return "Packing the answer's context";
-    case "answer": return model ? `Answering with ${model}` : "Answering";
+    case "fused": return "Combining the matches";
+    case "expand": return "Following links";
+    case "rank": return "Ranking by relevance";
+    case "pack": return "Picking the best notes";
+    case "answer": return model ? `Writing the answer with ${model}` : "Writing the answer";
     default: return last.label;
   }
 

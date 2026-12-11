@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "web/src/components/chat.css"
+        ],
+        "createdAt": "2026-12-11T06:42:14.565Z",
+        "reason": "Loading shimmer on the retrieval trace (Bencho Thinking), animated only while working"
+      }
+    ]
+  }
+}
