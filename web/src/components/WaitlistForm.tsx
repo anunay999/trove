@@ -38,10 +38,10 @@ export function WaitlistForm({ onJoin, idPrefix }: WaitlistFormProps) {
       />
       <button
         type="submit"
-        className="group inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[7px] bg-[var(--cta-bg)] px-5 text-[14px] font-medium text-[var(--cta-fg)] transition-[background-color,transform] hover:bg-[var(--ice-deep)] active:scale-[0.98]"
+        className="group inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[7px] bg-[var(--cta-bg)] px-5 text-[14px] font-medium text-[var(--cta-fg)] transition-[opacity,transform] hover:opacity-90 active:scale-[0.98]"
       >
         Get early access
-        <span aria-hidden className="size-1.5 rounded-full bg-[var(--signal)] transition-transform group-hover:scale-150" />
+        <span aria-hidden className="size-1.5 rounded-full bg-[var(--cta-fg)] opacity-70 transition-transform group-hover:scale-150" />
       </button>
     </form>
   );

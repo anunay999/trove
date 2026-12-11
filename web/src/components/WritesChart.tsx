@@ -11,7 +11,7 @@ import type { Stats } from "@/lib/api";
 const chartConfig = {
   memories: {
     label: "Memories",
-    theme: { light: "#2d6f96", dark: "#5fa8d3" },
+    theme: { light: "#2a78d6", dark: "#3987e5" },
   },
   documents: {
     label: "Documents",

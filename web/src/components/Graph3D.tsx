@@ -92,7 +92,7 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
     try { renderer = new WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" }); }
     catch { current.current.onFailure(); return; }
     const scene = new Scene();
-    const background = new Color(current.current.dark ? "#071521" : "#eef3f6");
+    const background = new Color(current.current.dark ? "#09110f" : "#f7f7f5");
     scene.background = background;
     scene.fog = new FogExp2(background, 0.0018);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -162,14 +162,14 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
     const activeGeometry = new LineSegmentsGeometry();
     activeGeometry.setPositions(activePositions);
     activeGeometry.instanceCount = 0;
-    const activeMaterial = new LineMaterial({ color: "#2d6f96", linewidth: 2.2, transparent: false, depthWrite: false, fog: false });
+    const activeMaterial = new LineMaterial({ color: "#257e62", linewidth: 2.2, transparent: false, depthWrite: false, fog: false });
     const activeLines = new LineSegments2(activeGeometry, activeMaterial);
     activeLines.frustumCulled = false;
     scene.add(activeLines);
 
 
     // A single quiet plane is a depth/orientation reference, not decorative stars.
-    const grid = new GridHelper(1000, 40, "#1a3446", "#10243a");
+    const grid = new GridHelper(1000, 40, "#25443d", "#152823");
     grid.position.y = -150;
     grid.material.transparent = true;
     grid.material.opacity = current.current.dark ? 0.075 : 0.045;
@@ -182,7 +182,7 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
     signalGeometry.setDrawRange(0, 0);
     const signalMaterial = new ShaderMaterial({
       transparent: true, depthWrite: false,
-      uniforms: { pixelRatio: { value: renderer.getPixelRatio() }, ink: { value: new Color("#123e5a") } },
+      uniforms: { pixelRatio: { value: renderer.getPixelRatio() }, ink: { value: new Color("#145d47") } },
       vertexShader: `uniform float pixelRatio; void main(){ gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); gl_PointSize=7.0*pixelRatio; }`,
       fragmentShader: `uniform vec3 ink; void main(){ float r=length(gl_PointCoord-0.5)*2.0; if(r>1.0)discard; gl_FragColor=vec4(mix(vec3(1.0),ink,smoothstep(0.2,0.55,r)),1.0-smoothstep(0.8,1.0,r)); }`,
     });
@@ -238,7 +238,7 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
     };
     const update = () => {
       styleDirty = true;
-      background.set(current.current.dark ? "#071521" : "#eef3f6");
+      background.set(current.current.dark ? "#09110f" : "#f7f7f5");
       scene.fog?.color.copy(background);
       grid.material.opacity = current.current.dark ? 0.075 : 0.045;
       const highlights = current.current.highlights;
@@ -293,15 +293,15 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
     const drawStyles = () => {
       const state = current.current;
       activeEdges.length = 0;
-      activeMaterial.color.set(state.dark ? "#5fa8d3" : "#2d6f96");
-      signalMaterial.uniforms.ink.value.set(state.dark ? "#a9d8f0" : "#123e5a");
+      activeMaterial.color.set(state.dark ? "#68d2a9" : "#257e62");
+      signalMaterial.uniforms.ink.value.set(state.dark ? "#9bf1cd" : "#145d47");
       nodes.forEach((node, i) => {
         const lit = state.highlights?.get(node.id);
         const dimmed = (state.focusType !== null && state.focusType !== node.type) ||
           (state.selectedId !== null && node.id !== state.selectedId && !state.neighborIds.has(node.id)) ||
           (state.highlights !== null && !lit);
-        ink.set(typeColor(node.type, state.dark)).lerp(new Color(state.dark ? "#8ea4b2" : "#7a8f9c"), 0.2);
-        if (lit?.state === "cited") ink.lerp(new Color(state.dark ? "#ff6a3d" : "#e2552b"), 0.22);
+        ink.set(typeColor(node.type, state.dark)).lerp(new Color(state.dark ? "#8baaa1" : "#82908a"), 0.2);
+        if (lit?.state === "cited") ink.lerp(new Color(state.dark ? "#e4b264" : "#c99430"), 0.22);
         if (dimmed) ink.lerp(background, 0.6);
         colors.set([ink.r, ink.g, ink.b], i * 3);
         radii[i] = 5.8 + Math.min(1.6, Math.sqrt(node.degree) * 0.4) + (lit ? 0.7 : 0) + (node.id === state.selectedId || node.id === travelNodeId ? 1.5 : node.id === hoveredId ? 0.7 : 0);
@@ -310,7 +310,7 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
       edges.forEach((edge, i) => {
         const lit = state.highlights?.has(edge.fromNodeId) && state.highlights.has(edge.toNodeId);
         if (lit) activeEdges.push(i);
-        ink.set(lit ? (state.dark ? "#5fa8d3" : "#2d6f96") : (state.dark ? "#3c6178" : "#93a8b6"));
+        ink.set(lit ? (state.dark ? "#6dccaa" : "#318b70") : (state.dark ? "#567e70" : "#899e95"));
         if (state.highlights !== null && !lit) ink.lerp(background, 0.75);
         edgeColors.set([ink.r, ink.g, ink.b, ink.r, ink.g, ink.b], i * 6);
       });

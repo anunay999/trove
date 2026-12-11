@@ -116,7 +116,7 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
               <li
                 key={step.verb}
                 className="grid gap-x-10 gap-y-2 border-t border-[color-mix(in_srgb,var(--glacier)_22%,transparent)] px-6 py-7 first:border-t-0 sm:px-8 md:grid-cols-[9rem_minmax(0,18rem)_minmax(0,1fr)] md:items-baseline"
-                style={{ background: `color-mix(in srgb, var(--glacier) ${6 + i * 9}%, var(--background))` }}
+                style={{ background: `color-mix(in srgb, var(--strata, var(--glacier)) ${6 + i * 9}%, var(--background))` }}
               >
                 <span className="font-mono text-[12px] tabular-nums text-muted-foreground">layer {i + 1}</span>
                 <h3 className="text-xl font-medium tracking-[-0.02em]">

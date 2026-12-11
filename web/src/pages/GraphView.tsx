@@ -129,7 +129,7 @@ function railSizing(): { defaultSize: number; minSizePx: number; maxSizePx: numb
 const SCOPE_SEARCH: Record<Scope, string> = { mine: "Search your memories", team: "Search team memories", all: "Search memories" };
 
 /** Team memories in the All view get this ring; the fill keeps the type colour. */
-const teamInk = (dark: boolean) => (dark ? "#5fa8d3" : "#2d6f96");
+const teamInk = (dark: boolean) => (dark ? "#34d399" : "#0f8a63");
 
 export function GraphView({
   snapshot,
@@ -436,7 +436,7 @@ export function GraphView({
     }
   };
 
-  const ink = dark ? "#e3ecf1" : "#0a1c29";
+  const ink = dark ? "#f5f5f2" : "#111111";
   const linkInk = dark ? "rgba(255,255,255,0.16)" : "rgba(17,17,17,0.13)";
   // While the chat drives the graph, edges between two lit nodes stay drawn and
   // the rest recede: the traversal's own path is the thing worth seeing.

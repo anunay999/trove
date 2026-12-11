@@ -14,17 +14,17 @@
   position: relative; flex: 1; min-width: 0; overflow: hidden;
   border-radius: 22px;
   background:
-    linear-gradient(180deg, color-mix(in srgb, #ffffff 70%, transparent), transparent 40%),
-    #f6fafc;
+    linear-gradient(180deg, color-mix(in srgb, var(--foreground) 5%, transparent), transparent 40%),
+    var(--card);
   box-shadow:
     0 0 0 1px var(--border),
     0 30px 60px -36px color-mix(in srgb, var(--ice-deep) 55%, transparent),
-    inset 0 1px 0 #ffffff;
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 /* the sleeve's curvature: a highlight down the left, shade down the right */
 .core::after {
   content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
-  background: linear-gradient(90deg, rgb(255 255 255 / 0.55) 0, rgb(255 255 255 / 0) 14%, rgb(255 255 255 / 0) 82%, rgb(10 28 41 / 0.07) 100%);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--foreground) 6%, transparent) 0, transparent 14%, transparent 82%, rgb(0 0 0 / 0.25) 100%);
 }
 .core-strata {
   position: absolute; inset: 0; margin: 0; padding: 0; list-style: none;
@@ -33,22 +33,22 @@
 .stratum {
   position: relative; flex-basis: 0; min-height: 0; overflow: hidden;
   opacity: 0; transition: flex-grow 700ms cubic-bezier(0.22, 1, 0.36, 1), opacity 420ms ease;
-  border-top: 1px solid color-mix(in srgb, var(--glacier) 22%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--strata, var(--glacier)) 22%, transparent);
 }
 .stratum[data-shown] { opacity: 1; }
-.stratum:nth-child(odd) { background: color-mix(in srgb, var(--glacier) 9%, transparent); }
-.stratum:nth-child(even) { background: color-mix(in srgb, var(--glacier) 16%, transparent); }
-.stratum:last-child { background: color-mix(in srgb, var(--glacier) 26%, transparent); }
+.stratum:nth-child(odd) { background: color-mix(in srgb, var(--strata, var(--glacier)) 9%, transparent); }
+.stratum:nth-child(even) { background: color-mix(in srgb, var(--strata, var(--glacier)) 16%, transparent); }
+.stratum:last-child { background: color-mix(in srgb, var(--strata, var(--glacier)) 26%, transparent); }
 /* inference: a fine stipple, no source to stand on */
 .stratum[data-inferred] {
-  background-color: color-mix(in srgb, var(--glacier) 7%, transparent);
-  background-image: radial-gradient(color-mix(in srgb, var(--ice-deep) 28%, transparent) 0.8px, transparent 1px);
+  background-color: color-mix(in srgb, var(--strata, var(--glacier)) 7%, transparent);
+  background-image: radial-gradient(color-mix(in srgb, var(--foreground) 22%, transparent) 0.8px, transparent 1px);
   background-size: 7px 7px;
 }
 /* superseded: an ash band, hatched, still readable */
 .stratum[data-retired] {
-  background-color: color-mix(in srgb, var(--signal) 8%, transparent);
-  background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--signal) 22%, transparent) 0 1px, transparent 1px 8px);
+  background-color: color-mix(in srgb, var(--ash, var(--signal)) 8%, transparent);
+  background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ash, var(--signal)) 22%, transparent) 0 1px, transparent 1px 8px);
 }
 .stratum-in {
   position: absolute; inset: 0; padding: 12px 20px 0 22px;
@@ -63,15 +63,15 @@
   font-size: 15px; font-weight: 500; letter-spacing: -0.01em; color: var(--foreground);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.stratum[data-retired] .stratum-title { text-decoration: line-through; text-decoration-color: var(--signal); text-decoration-thickness: 1.5px; color: color-mix(in srgb, var(--foreground) 62%, transparent); }
+.stratum[data-retired] .stratum-title { text-decoration: line-through; text-decoration-color: var(--ash, var(--signal)); text-decoration-thickness: 1.5px; color: color-mix(in srgb, var(--foreground) 62%, transparent); }
 .stratum-meta {
   display: flex; align-items: center; gap: 6px; min-width: 0;
   font-size: 12px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden;
 }
-.stratum-agent { margin-left: auto; padding-left: 8px; color: var(--ice-deep); font-weight: 500; }
+.stratum-agent { margin-left: auto; padding-left: 8px; color: var(--signal-strong); font-weight: 500; }
 .stratum-flag {
   position: absolute; right: 16px; bottom: 8px;
-  font-family: var(--font-mono); font-size: 10.5px; color: var(--signal-strong); text-transform: uppercase; letter-spacing: 0.06em;
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--ash-strong, var(--signal-strong)); text-transform: uppercase; letter-spacing: 0.06em;
 }
 .core-hint { margin: 12px 0 0; font-size: 12.5px; color: var(--muted-foreground); }
 

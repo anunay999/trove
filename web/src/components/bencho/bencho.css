@@ -18,7 +18,7 @@
   border-bottom: 1px solid var(--border);
 }
 .cpy-file { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
-.cpy-status { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--glacier); }
+.cpy-status { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--signal); }
 .cpy-btn {
   display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;
   color: color-mix(in srgb, var(--cpy-ink) 55%, transparent); cursor: pointer;
@@ -28,7 +28,7 @@
 .cpy-lines {
   margin: 0; padding: 0 14px; overflow-x: auto;
   font-family: var(--font-mono); font-size: 12.5px; line-height: 20px; white-space: pre;
-  --cpy-k: var(--glacier); --cpy-s: var(--signal-strong); --cpy-a: var(--ice-deep);
+  --cpy-k: var(--glacier); --cpy-s: var(--ash-strong, var(--signal-strong)); --cpy-a: var(--muted-foreground);
   --cpy-p: color-mix(in srgb, var(--cpy-ink) 48%, transparent);
   scrollbar-width: none;
 }

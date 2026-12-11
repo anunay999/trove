@@ -2,14 +2,11 @@ import type { NodeType } from "./api";
 
 // Validated categorical palette (dataviz reference instance).
 // Slot order is the CVD-safety mechanism: fixed, never cycled.
-// Glacial minerals: ice blues, sea-glass, iris and one sediment ochre. Slots
-// alternate lightness so neighbours stay apart without hue alone (the CVD
-// guard); ash orange is kept out, it means "now" and "superseded".
 export const SERIES_LIGHT = [
-  "#2d6f96", "#123e5a", "#3f9bb3", "#5e8a7d", "#7468a8", "#8aa4b5", "#b08a4e", "#4e5f6b",
+  "#2a78d6", "#1baf7a", "#eda100", "#008300", "#4a3aa7", "#e34948", "#e87ba4", "#eb6834",
 ] as const;
 export const SERIES_DARK = [
-  "#5fa8d3", "#a9d8f0", "#3e8fa6", "#7fb3a3", "#a196d6", "#6f8ea2", "#d1a86a", "#c3d0d8",
+  "#3987e5", "#199e70", "#c98500", "#008300", "#9085e9", "#e66767", "#d55181", "#d95926",
 ] as const;
 
 // Sequential blue ramp, light -> dark (heatmap magnitude).
@@ -31,8 +28,8 @@ export const NODE_TYPE_ORDER: NodeType[] = [
   "task", "question", "community", "view",
 ];
 
-export const OTHER_LIGHT = "#7a8f9c";
-export const OTHER_DARK = "#8ea4b2";
+export const OTHER_LIGHT = "#898781";
+export const OTHER_DARK = "#a3a29b";
 
 export function typeColor(type: NodeType, dark: boolean): string {
   const slot = NODE_TYPE_ORDER.indexOf(type);
