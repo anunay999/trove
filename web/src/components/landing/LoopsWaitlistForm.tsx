@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, Loader2 } from "lucide-react";
 import { playGlint } from "@/components/bencho/sounds";
+import { posthog } from "@/lib/posthog";
 
 const LOOPS_ENDPOINT = "https://app.loops.so/api/newsletter-form/cmxiq6jm300qm0k2udvu05co1";
 const RATE_LIMIT_KEY = "loops-form-timestamp";
@@ -71,6 +72,7 @@ export function LoopsWaitlistForm({ idPrefix, buttonLabel = "Join waitlist" }: L
 
       if (res.ok) {
         playGlint(0.8);
+        posthog.capture("waitlist_joined", { form_location: idPrefix });
         setEmail("");
         setStatus("success");
         return;

@@ -1,7 +1,8 @@
-import { useEffect, type ReactNode } from "react";
-import { SignedIn, SignedOut, UserButton, useAuth } from "@clerk/clerk-react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { SignedIn, SignedOut, UserButton, useAuth, useUser } from "@clerk/clerk-react";
 import { dark as clerkDark } from "@clerk/themes";
 import { setSessionTokenProvider } from "@/lib/api";
+import { posthog } from "@/lib/posthog";
 
 export type AccountMenuItem = { label: string; icon: ReactNode; onSelect: () => void };
 
@@ -18,6 +19,29 @@ export function AuthControls({ onOpenLogin, onSessionChange, dark, menu = [] }: 
   menu?: AccountMenuItem[];
 }) {
   const { isSignedIn, isLoaded, getToken, orgId } = useAuth();
+  const { user } = useUser();
+  const identifiedId = useRef<string | null>(null);
+
+  // Identify with Clerk's stable user id (PII goes on the person, not events);
+  // reset only on the transition out of an identified session.
+  const userId = user?.id;
+  const userEmail = user?.primaryEmailAddress?.emailAddress;
+  const userName = user?.fullName;
+  useEffect(() => {
+    if (!posthog.__loaded) return;
+    if (isSignedIn && userId) {
+      if (identifiedId.current === userId) return;
+      if (identifiedId.current) posthog.reset();
+      posthog.identify(userId, {
+        ...(userEmail ? { email: userEmail } : {}),
+        ...(userName ? { name: userName } : {}),
+      });
+      identifiedId.current = userId;
+    } else if (isLoaded && !isSignedIn && identifiedId.current) {
+      posthog.reset();
+      identifiedId.current = null;
+    }
+  }, [isSignedIn, isLoaded, userId, userEmail, userName]);
 
   useEffect(() => {
     if (isSignedIn) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CleanupPanel } from "@/components/CleanupPanel";
 import { Skeleton } from "@/components/ui/skeleton";
+import { posthog } from "@/lib/posthog";
 import {
   BILLING_UPDATED_EVENT,
   fetchBilling,
@@ -336,7 +337,14 @@ export function PlanCard() {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void go(() => startCheckout(billing.founding ? "monthly" : interval))}
+              onClick={() => {
+                const checkoutInterval = billing.founding ? "monthly" : interval;
+                posthog.capture("upgrade_checkout_started", {
+                  billing_interval: checkoutInterval,
+                  founding: billing.founding,
+                });
+                void go(() => startCheckout(checkoutInterval));
+              }}
               className="h-9 rounded-md bg-[var(--cta-bg)] px-4 text-sm font-medium text-[var(--cta-fg)] transition-opacity hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
             >
               {busy ? "Opening…" : "Upgrade to Pro"}
@@ -353,7 +361,10 @@ export function PlanCard() {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void go(openBillingPortal)}
+              onClick={() => {
+                posthog.capture("billing_portal_opened", { plan: billing.plan });
+                void go(openBillingPortal);
+              }}
               className="h-9 rounded-md border px-4 text-sm transition-colors hover:bg-secondary disabled:opacity-50"
             >
               Manage billing
