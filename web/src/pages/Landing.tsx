@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { ArrowRight, ArrowUpRight, Check, Copy, KeyRound, Terminal } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Terminal } from "lucide-react";
 import { AgentLogos } from "@/components/AgentLogos";
 import { Faq } from "@/components/bencho/Faq";
 import { playGlint } from "@/components/bencho/sounds";
 import { HeroStage } from "@/components/landing/HeroStage";
 import { FeatureShowcase } from "@/components/landing/FeatureShowcase";
-import { ArchitectureSection } from "@/components/landing/ArchitectureSection";
+import { ComparisonSection } from "@/components/landing/ComparisonSection";
+import { LoopsWaitlistForm } from "@/components/landing/LoopsWaitlistForm";
 import { Pricing } from "@/components/landing/Pricing";
 import { FAQ, SITE } from "@/content/landing";
 import "@/components/landing/landing.css";
@@ -104,36 +105,31 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
               One shared, cited, bitemporal memory graph for Claude Code, Codex, Cursor, and any MCP client. Every fact carries a source receipt, superseded beliefs stay queryable, and memory surfaces drift overnight.
             </motion.p>
 
-            {/* Primary & Secondary CTAs */}
+            {/* Waitlist signup + Log in */}
             <motion.div
               {...enter(2)}
-              className="mt-8 flex flex-wrap items-center justify-center gap-3"
+              className="mt-8 flex w-full max-w-lg flex-col items-center gap-3"
             >
-              <button
-                type="button"
-                onClick={() => onJoin()}
-                className="group inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[var(--cta-bg)] px-6 text-[14.5px] font-semibold text-[var(--cta-fg)] shadow-[0_0_32px_-8px_rgba(16,185,129,0.55)] transition-[opacity,transform] hover:opacity-92 active:scale-[0.98]"
-              >
-                Start free
-                <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden />
-              </button>
-
-              <button
-                type="button"
-                onClick={onLogin}
-                className="inline-flex h-11 items-center justify-center rounded-lg border border-[var(--border)] bg-[#0d1016] px-5 text-[14px] font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-[#141922]"
-              >
-                Log in
-              </button>
-
-              <button
-                type="button"
-                onClick={onConnectKey}
-                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg px-3 text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <KeyRound className="size-3.5" aria-hidden />
-                Connect with API key
-              </button>
+              <LoopsWaitlistForm idPrefix="hero" />
+              <p className="text-[13px] text-muted-foreground">
+                Already have access?{" "}
+                <button
+                  type="button"
+                  onClick={onLogin}
+                  className="font-medium text-foreground underline decoration-[var(--border)] underline-offset-4 transition-colors hover:decoration-current"
+                >
+                  Log in
+                </button>
+                {" · "}
+                <a
+                  href={SITE.github}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="text-foreground underline decoration-[var(--border)] underline-offset-4 transition-colors hover:decoration-current"
+                >
+                  Self-host from GitHub
+                </a>
+              </p>
             </motion.div>
 
             {/* Compact 1-line copyable MCP command */}
@@ -161,8 +157,8 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
       {/* ── Interactive Capability Showcase (#features) ── */}
       <FeatureShowcase />
 
-      {/* ── Architecture & Comparison (#architecture) ── */}
-      <ArchitectureSection />
+      {/* ── Trove vs Supermemory vs Mem0 (#compare) ── */}
+      <ComparisonSection />
 
       {/* ── Surgical Joined-Column Pricing (#pricing) ── */}
       <section id="pricing" aria-labelledby="pricing-heading" className="border-t border-[var(--border)] bg-[#06070a]">
@@ -201,22 +197,8 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
           <p className="mt-5 max-w-xl text-pretty text-[16.5px] leading-relaxed text-muted-foreground">
             Stop re-explaining decisions every session. Connect Claude Code, Codex, and Cursor to one cited, bitemporal memory graph in under two minutes.
           </p>
-          <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => onJoin()}
-              className="group inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[var(--cta-bg)] px-6 text-[14.5px] font-semibold text-[var(--cta-fg)] shadow-[0_0_32px_-8px_rgba(16,185,129,0.5)] transition-[opacity,transform] hover:opacity-92 active:scale-[0.98]"
-            >
-              Start free
-              <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden />
-            </button>
-            <button
-              type="button"
-              onClick={onLogin}
-              className="inline-flex h-11 items-center justify-center rounded-lg border border-[var(--border)] bg-[#0d1016] px-5 text-[14px] font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-[#141922]"
-            >
-              Log in
-            </button>
+          <div className="mt-9 w-full max-w-lg">
+            <LoopsWaitlistForm idPrefix="footer" />
           </div>
         </div>
       </section>
@@ -261,6 +243,9 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
             >
               Quickstart <ArrowUpRight aria-hidden className="size-3" />
             </a>
+            <button type="button" onClick={onConnectKey} className="transition-colors hover:text-foreground">
+              Connect with API key
+            </button>
           </nav>
         </div>
       </footer>

@@ -53,15 +53,15 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
         </p>
       </header>
 
-      {/* Joined 3-column hairline grid with Pro subtly elevated */}
-      <div className="mt-14 grid grid-cols-1 items-stretch md:grid-cols-3">
+      {/* Joined 3-column hairline grid at lg+ so buttons and toggles never cramp */}
+      <div className="mt-14 grid grid-cols-1 items-stretch lg:grid-cols-3">
         {/* Self-host */}
-        <div className="flex flex-col rounded-t-[14px] border border-[var(--border)] bg-[#0b0e14] p-7 md:rounded-l-[14px] md:rounded-tr-none md:border-r-0 lg:p-8">
+        <div className="flex min-w-0 flex-col rounded-t-[14px] border border-[var(--border)] bg-[#0b0e14] p-7 lg:rounded-l-[14px] lg:rounded-tr-none lg:border-r-0 lg:p-8">
           <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
             Self-host
           </p>
 
-          <div className="mt-5 flex items-baseline gap-2">
+          <div className="mt-5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="font-display text-[36px] font-medium leading-none tracking-[-0.03em] text-foreground">
               Free
             </span>
@@ -89,20 +89,20 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
             href="https://github.com/anunay999/trove"
             target="_blank"
             rel="noreferrer noopener"
-            className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[#0f131a] px-4 text-[14px] font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-[#151b24]"
+            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[#0f131a] px-4 py-2.5 text-center text-[14px] font-medium leading-snug text-foreground transition-colors hover:border-foreground/30 hover:bg-[#151b24]"
           >
             Get the code
-            <ArrowUpRight className="size-4 text-muted-foreground" aria-hidden />
+            <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           </a>
         </div>
 
         {/* Free */}
-        <div className="flex flex-col border-x border-b border-[var(--border)] bg-[#0d1016] p-7 md:border-y md:border-l md:border-r-0 lg:p-8">
+        <div className="flex min-w-0 flex-col border-x border-b border-[var(--border)] bg-[#0d1016] p-7 lg:border-y lg:border-l lg:border-r-0 lg:p-8">
           <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
             Free
           </p>
 
-          <div className="mt-5 flex items-baseline gap-2">
+          <div className="mt-5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="font-display text-[36px] font-medium leading-none tracking-[-0.03em] text-foreground tnum">
               $0
             </span>
@@ -129,15 +129,15 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
           <button
             type="button"
             onClick={onJoin}
-            className="inline-flex h-11 items-center justify-center rounded-lg border border-[var(--border)] bg-[#141922] px-4 text-[14px] font-medium text-foreground transition-colors hover:border-[var(--signal)]/50 hover:bg-[#19212c]"
+            className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[var(--border)] bg-[#141922] px-4 py-2.5 text-center text-[14px] font-medium leading-snug text-foreground transition-colors hover:border-[var(--signal)]/50 hover:bg-[#19212c]"
           >
             Start free
           </button>
         </div>
 
         {/* Pro (subtly elevated) */}
-        <div className="specular-edge relative flex flex-col rounded-b-[14px] border border-[var(--signal)]/45 bg-[#10161e] p-7 shadow-[0_24px_70px_-34px_rgba(16,185,129,0.22)] md:-my-3 md:z-10 md:rounded-[14px] lg:p-8">
-          <div className="flex items-center justify-between gap-2">
+        <div className="specular-edge relative flex min-w-0 flex-col rounded-b-[14px] border border-[var(--signal)]/45 bg-[#10161e] p-7 shadow-[0_24px_70px_-34px_rgba(16,185,129,0.22)] lg:-my-3 lg:z-10 lg:rounded-[14px] lg:p-8">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--signal-strong)]">
               Pro
             </p>
@@ -145,7 +145,7 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
             <div
               role="group"
               aria-label="Pro billing interval"
-              className="inline-flex items-center rounded-md border border-[var(--border)] bg-[#070a0f] p-0.5"
+              className="inline-flex shrink-0 items-center rounded-md border border-[var(--border)] bg-[#070a0f] p-0.5"
             >
               <button
                 type="button"
@@ -174,7 +174,7 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
             </div>
           </div>
 
-          <div className="mt-5 flex items-baseline gap-2">
+          <div className="mt-5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="font-display text-[40px] font-medium leading-none tracking-[-0.035em] text-foreground tnum">
               {annual ? "$12" : "$15"}
             </span>
@@ -205,7 +205,7 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
           <button
             type="button"
             onClick={onJoin}
-            className="inline-flex h-11 items-center justify-center rounded-lg bg-[var(--cta-bg)] px-4 text-[14px] font-semibold text-[var(--cta-fg)] transition-[opacity,transform] hover:opacity-92 active:scale-[0.99]"
+            className="inline-flex min-h-11 items-center justify-center rounded-lg bg-[var(--cta-bg)] px-4 py-2.5 text-center text-[14px] font-semibold leading-snug text-[var(--cta-fg)] transition-[opacity,transform] hover:opacity-92 active:scale-[0.99]"
           >
             Start free, upgrade anytime
           </button>

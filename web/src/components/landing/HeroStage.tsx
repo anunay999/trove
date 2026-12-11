@@ -4,162 +4,203 @@ import { Clock, FileText, Pause, Play } from "lucide-react";
 import { playTick } from "@/components/bencho/sounds";
 import "./landing.css";
 
-type NodeKind = "query" | "active" | "source" | "superseded" | "ambient";
-
-type GraphNode = {
-  id: string;
-  x: number;
-  y: number;
-  label: string;
-  sub?: string;
-  kind: NodeKind;
-  align?: "top" | "bottom";
-};
-
-type GraphEdge = {
-  from: string;
-  to: string;
-  kind: "active" | "superseded" | "ambient";
-  label?: string;
-};
+type FocusPart = "active" | "source" | "superseded" | null;
 
 type Scenario = {
   id: string;
   query: string;
   caller: string;
   tool: string;
+  latency: string;
+  telemetry: string;
   activeTitle: string;
   activeBody: string;
   citation: string;
   writtenBy: string;
-  supersededLabel: string;
   supersededDate: string;
   supersededBody: string;
-  supersededNote: string;
-  telemetry: string;
-  nodes: GraphNode[];
-  edges: GraphEdge[];
+  graph: {
+    queryLabel: string;
+    hubLabel: string;
+    hubSub: string;
+    sourceLabel: string;
+    sourceSub: string;
+    relatedLabel: string;
+    relatedSub: string;
+    supersededLabel: string;
+    supersededSub: string;
+    relatedEdge: string;
+    supersededEdge: string;
+  };
 };
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
 const SCENARIOS: readonly Scenario[] = [
   {
-    id: "billing",
-    query: "What did we decide about billing?",
+    id: "webhooks",
+    query: "How do we handle Stripe retries?",
     caller: "cursor",
     tool: "trove.recall",
-    activeTitle: "Pro is $15/mo or $144/yr; 14-day refund window",
+    latency: "38ms",
+    telemetry: "hybrid + 1-hop · 38ms · 340 tokens",
+    activeTitle: "Verify signature first, deduplicate on event.id in Postgres",
     activeBody:
-      "Hosted Free stays at 250 notes with no card required. Pro unlocks 5,000 notes and 25,000 monthly recalls. Founding members keep Pro free until Mar 31, 2027.",
-    citation: "pricing-notes.md · span 14",
-    writtenBy: "Claude Code · Dec 11",
-    supersededLabel: "Superseded belief",
-    supersededDate: "superseded Dec 11",
-    supersededBody: "Pro priced at $20/mo with a 30-day refund window and no annual discount.",
-    supersededNote: "Kept in history · queryable via asOf",
-    telemetry: "hybrid + 1-hop · 42ms · 380 tokens",
-    nodes: [
-      { id: "q", x: 96, y: 158, label: "query", sub: "billing", kind: "query", align: "bottom" },
-      { id: "hub", x: 256, y: 118, label: "Pro $15/mo · $144/yr", sub: "decision · thriving", kind: "active", align: "top" },
-      { id: "src", x: 438, y: 92, label: "pricing-notes.md", sub: "span 14 · cited", kind: "source", align: "top" },
-      { id: "rel", x: 422, y: 192, label: "founding-grant", sub: "1-hop · linked", kind: "active", align: "bottom" },
-      { id: "old", x: 252, y: 242, label: "Pro $20/mo · 30d", sub: "superseded Dec 11", kind: "superseded", align: "bottom" },
-      { id: "a1", x: 132, y: 62, label: "dodo-webhook", kind: "ambient", align: "top" },
-      { id: "a2", x: 92, y: 256, label: "tax-rules", kind: "ambient", align: "bottom" },
-      { id: "a3", x: 498, y: 146, label: "billing.ts", kind: "ambient", align: "bottom" },
-    ],
-    edges: [
-      { from: "q", to: "hub", kind: "active" },
-      { from: "hub", to: "src", kind: "active", label: "cites" },
-      { from: "hub", to: "rel", kind: "active", label: "1-hop" },
-      { from: "hub", to: "old", kind: "superseded", label: "supersedes" },
-      { from: "a1", to: "hub", kind: "ambient" },
-      { from: "a2", to: "old", kind: "ambient" },
-      { from: "src", to: "a3", kind: "ambient" },
-    ],
+      "Every Stripe webhook checks Stripe-Signature, inserts event.id into webhook_events with a 24h unique key, and returns 200 on duplicates before touching billing state.",
+    citation: "payments-architecture.md · span 11",
+    writtenBy: "Claude Code · Mar 14",
+    supersededDate: "superseded Mar 14",
+    supersededBody: "Process webhook events inline and rely on Stripe's automatic retry backoff.",
+    graph: {
+      queryLabel: "Stripe retries",
+      hubLabel: "Dedupe on event.id",
+      hubSub: "decision · live",
+      sourceLabel: "payments-arch.md",
+      sourceSub: "span 11 · cited",
+      relatedLabel: "webhook_events",
+      relatedSub: "1-hop · schema",
+      supersededLabel: "Inline no-dedup",
+      supersededSub: "retired Mar 14",
+      relatedEdge: "1-hop",
+      supersededEdge: "supersedes",
+    },
   },
   {
-    id: "auth",
-    query: "Why did auth latency spike last week?",
+    id: "latency",
+    query: "Why did API latency spike last week?",
     caller: "claude-code",
     tool: "trove.recall",
-    activeTitle: "JWKS cache missed on cold worker restarts",
+    latency: "41ms",
+    telemetry: "hybrid + 1-hop · 41ms · 390 tokens",
+    activeTitle: "Missing index on audit_events.org_id caused seq scans",
     activeBody:
-      "Missing in-process JWKS cache caused 410ms p99 spikes after container deploys. Patched in PR #184 with a 10m stale-while-revalidate cache.",
-    citation: "postmortem-dec-04.md · span 9",
-    writtenBy: "Codex · Dec 5",
-    supersededLabel: "Superseded hypothesis",
-    supersededDate: "superseded Dec 5",
-    supersededBody: "Initial triage blamed Postgres connection pool saturation during peak traffic.",
-    supersededNote: "Kept in history · queryable via asOf",
-    telemetry: "hybrid + 1-hop · 37ms · 412 tokens",
-    nodes: [
-      { id: "q", x: 96, y: 162, label: "query", sub: "auth latency", kind: "query", align: "bottom" },
-      { id: "hub", x: 248, y: 112, label: "JWKS cache miss", sub: "incident · steady", kind: "active", align: "top" },
-      { id: "src", x: 432, y: 88, label: "postmortem-dec-04", sub: "span 9 · cited", kind: "source", align: "top" },
-      { id: "rel", x: 436, y: 196, label: "PR #184 SWR fix", sub: "1-hop · verified", kind: "active", align: "bottom" },
-      { id: "old", x: 248, y: 244, label: "PG pool saturation", sub: "superseded Dec 5", kind: "superseded", align: "bottom" },
-      { id: "a1", x: 144, y: 58, label: "clerk-oauth", kind: "ambient", align: "top" },
-      { id: "a2", x: 102, y: 264, label: "p99-alerts", kind: "ambient", align: "bottom" },
-      { id: "a3", x: 504, y: 142, label: "auth.ts", kind: "ambient", align: "bottom" },
-    ],
-    edges: [
-      { from: "q", to: "hub", kind: "active" },
-      { from: "hub", to: "src", kind: "active", label: "cites" },
-      { from: "hub", to: "rel", kind: "active", label: "resolved_by" },
-      { from: "hub", to: "old", kind: "superseded", label: "supersedes" },
-      { from: "a1", to: "hub", kind: "ambient" },
-      { from: "a2", to: "old", kind: "ambient" },
-      { from: "rel", to: "a3", kind: "ambient" },
-    ],
+      "Once audit_events crossed 10M rows, p99 jumped to 1.4s on org dashboards. Fixed in PR #412 with a concurrent B-tree index on (org_id, created_at desc).",
+    citation: "postmortem-042.md · span 6",
+    writtenBy: "Cursor · Mar 18",
+    supersededDate: "superseded Mar 18",
+    supersededBody: "Initial triage blamed Redis connection pool saturation during US-East traffic.",
+    graph: {
+      queryLabel: "API latency",
+      hubLabel: "Missing org_id index",
+      hubSub: "incident · verified",
+      sourceLabel: "postmortem-042.md",
+      sourceSub: "span 6 · cited",
+      relatedLabel: "PR #412 index",
+      relatedSub: "1-hop · shipped",
+      supersededLabel: "Redis pool exhaustion",
+      supersededSub: "retired Mar 18",
+      relatedEdge: "fixed_by",
+      supersededEdge: "supersedes",
+    },
   },
   {
-    id: "drift",
-    query: "What drifted overnight?",
+    id: "deploys",
+    query: "Can we ship migrations on Fridays?",
     caller: "codex",
-    tool: "trove.briefing",
-    activeTitle: "1 contradiction detected · 2 fading notes surfaced",
+    tool: "trove.recall",
+    latency: "29ms",
+    telemetry: "hybrid + 1-hop · 29ms · 285 tokens",
+    activeTitle: "Schema migrations freeze Thursday 18:00 UTC",
     activeBody:
-      "Cursor saved 'deploy freeze starts Thu 18:00 UTC' in ops-sync, conflicting with the Nov 19 release rule. Briefing compiled automatically at 04:00 UTC.",
-    citation: "ops-sync-dec-11.md · span 6",
-    writtenBy: "Vitality worker · 04:00 UTC",
-    supersededLabel: "Contested prior rule",
-    supersededDate: "flagged Dec 11",
-    supersededBody: "Production deploys allowed any weekday before Friday noon UTC.",
-    supersededNote: "Awaiting confirmation · 1-click supersede",
-    telemetry: "briefing + lint · 18ms · 295 tokens",
-    nodes: [
-      { id: "q", x: 96, y: 160, label: "briefing", sub: "04:00 UTC", kind: "query", align: "bottom" },
-      { id: "hub", x: 256, y: 112, label: "Thu 18:00 freeze", sub: "new · ops-sync", kind: "active", align: "top" },
-      { id: "src", x: 438, y: 92, label: "ops-sync-dec-11", sub: "span 6 · cited", kind: "source", align: "top" },
-      { id: "rel", x: 428, y: 196, label: "brief://releases", sub: "rebuilt · 14ms", kind: "active", align: "bottom" },
-      { id: "old", x: 256, y: 242, label: "Fri noon cutoff", sub: "contested · Nov 19", kind: "superseded", align: "bottom" },
-      { id: "a1", x: 146, y: 60, label: "vitality-lint", kind: "ambient", align: "top" },
-      { id: "a2", x: 96, y: 262, label: "fading (2)", kind: "ambient", align: "bottom" },
-      { id: "a3", x: 500, y: 144, label: "runbook.md", kind: "ambient", align: "bottom" },
-    ],
-    edges: [
-      { from: "q", to: "hub", kind: "active" },
-      { from: "hub", to: "src", kind: "active", label: "cites" },
-      { from: "hub", to: "rel", kind: "active", label: "updates" },
-      { from: "hub", to: "old", kind: "superseded", label: "conflicts_with" },
-      { from: "a1", to: "hub", kind: "ambient" },
-      { from: "a2", to: "old", kind: "ambient" },
-      { from: "rel", to: "a3", kind: "ambient" },
-    ],
+      "Destructive or locking migrations pause after Thursday 18:00 UTC unless on-call signs off. Additive, backwards-compatible app deploys remain open all week.",
+    citation: "eng-sync-mar-21.md · span 4",
+    writtenBy: "Codex · Mar 21",
+    supersededDate: "superseded Mar 21",
+    supersededBody: "Any PR with green CI can deploy on weekdays before Friday 17:00 UTC.",
+    graph: {
+      queryLabel: "Friday deploys",
+      hubLabel: "Thu 18:00 freeze",
+      hubSub: "policy · live",
+      sourceLabel: "eng-sync-mar-21.md",
+      sourceSub: "span 4 · cited",
+      relatedLabel: "on-call runbook",
+      relatedSub: "1-hop · linked",
+      supersededLabel: "Fri 17:00 cutoff",
+      supersededSub: "retired Mar 21",
+      relatedEdge: "1-hop",
+      supersededEdge: "supersedes",
+    },
   },
 ];
 
-function nodeById(nodes: GraphNode[], id: string): GraphNode {
-  return nodes.find((n) => n.id === id) ?? nodes[0];
+/** Pill-backed SVG node label so typography never collides with edges or dots. */
+function NodePill({
+  x,
+  y,
+  title,
+  sub,
+  tone,
+  strike = false,
+  highlighted = false,
+}: {
+  x: number;
+  y: number;
+  title: string;
+  sub?: string;
+  tone: "emerald" | "amber" | "neutral";
+  strike?: boolean;
+  highlighted?: boolean;
+}) {
+  const width = Math.max(116, Math.max(title.length * 6.5, (sub?.length ?? 0) * 5.8) + 22);
+  const height = sub ? 34 : 22;
+  const stroke =
+    tone === "emerald"
+      ? highlighted
+        ? "#34d399"
+        : "rgb(16 185 129 / 0.42)"
+      : tone === "amber"
+        ? highlighted
+          ? "#f0c08e"
+          : "rgb(227 161 95 / 0.42)"
+        : "rgb(242 241 236 / 0.16)";
+  const subFill = tone === "emerald" ? "#34d399" : tone === "amber" ? "#e3a15f" : "#8e939b";
+
+  return (
+    <g transform={`translate(${x}, ${y})`}>
+      <rect
+        x={-width / 2}
+        y={-height / 2}
+        width={width}
+        height={height}
+        rx="6"
+        fill="#090c11"
+        fillOpacity="0.94"
+        stroke={stroke}
+        strokeWidth={highlighted ? 1.4 : 1}
+      />
+      <text
+        textAnchor="middle"
+        y={sub ? -3 : 3.5}
+        fill={strike ? "#8e939b" : "#f2f1ec"}
+        fontSize="10.5"
+        fontFamily="var(--font-mono)"
+        fontWeight="500"
+        textDecoration={strike ? "line-through" : undefined}
+      >
+        {title}
+      </text>
+      {sub ? (
+        <text
+          textAnchor="middle"
+          y="11"
+          fill={subFill}
+          fontSize="9"
+          fontFamily="var(--font-mono)"
+        >
+          {sub}
+        </text>
+      ) : null}
+    </g>
+  );
 }
 
 export function HeroStage() {
   const reduceMotion = useReducedMotion();
   const [activeIndex, setActiveIndex] = useState(0);
   const [autoCycle, setAutoCycle] = useState(true);
+  const [focusPart, setFocusPart] = useState<FocusPart>(null);
   const scenario = SCENARIOS[activeIndex];
+  const g = scenario.graph;
 
   useEffect(() => {
     if (reduceMotion || !autoCycle) return;
@@ -173,6 +214,7 @@ export function HeroStage() {
     if (index === activeIndex) return;
     setActiveIndex(index);
     setAutoCycle(false);
+    setFocusPart(null);
     playTick(0.65);
   };
 
@@ -194,12 +236,12 @@ export function HeroStage() {
 
   return (
     <div className="specular-edge overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14] shadow-[0_32px_90px_-42px_rgba(0,0,0,0.95)]">
-      {/* Query bar + subtle preview controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[#0b0e14] px-4 py-3 sm:px-5">
+      {/* Query bar + preview control */}
+      <div className="flex flex-col gap-3 border-b border-[var(--border)] bg-[#0b0e14] px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div
           role="tablist"
           aria-label="Sample agent memory queries"
-          className="flex flex-wrap items-center gap-2"
+          className="flex min-w-0 flex-wrap items-center gap-2"
         >
           {SCENARIOS.map((item, index) => {
             const selected = index === activeIndex;
@@ -214,7 +256,7 @@ export function HeroStage() {
                 tabIndex={selected ? 0 : -1}
                 onClick={() => selectScenario(index)}
                 onKeyDown={(e) => onTabKeyDown(e, index)}
-                className={`rounded-md border px-3 py-1.5 text-left text-[12.5px] transition-colors ${
+                className={`max-w-full rounded-md border px-3 py-1.5 text-left text-[12.5px] leading-snug transition-colors ${
                   selected
                     ? "border-[var(--signal)]/55 bg-[var(--signal)]/12 text-foreground"
                     : "border-[var(--border)] bg-[#0d1016] text-muted-foreground hover:border-foreground/25 hover:text-foreground"
@@ -226,7 +268,7 @@ export function HeroStage() {
           })}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex shrink-0 items-center justify-between gap-2.5 sm:justify-end">
           <span className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
             Interactive preview
           </span>
@@ -234,39 +276,42 @@ export function HeroStage() {
             type="button"
             onClick={() => setAutoCycle((prev) => !prev)}
             aria-label={autoCycle && !reduceMotion ? "Pause auto-cycle" : "Play auto-cycle"}
-            className="inline-flex size-6 items-center justify-center rounded border border-[var(--border)] bg-[#080a0f] text-muted-foreground transition-colors hover:border-[var(--signal)]/50 hover:text-foreground"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded border border-[var(--border)] bg-[#080a0f] text-muted-foreground transition-colors hover:border-[var(--signal)]/50 hover:text-foreground"
           >
             {autoCycle && !reduceMotion ? <Pause className="size-2.5" aria-hidden /> : <Play className="size-2.5" aria-hidden />}
           </button>
         </div>
       </div>
 
-      {/* Main split: Constellation SVG + Live MCP Recall Receipt */}
+      {/* Main split: Rings-inspired Constellation SVG + Live MCP Recall Receipt */}
       <div
         id={`hero-panel-${scenario.id}`}
         role="tabpanel"
         aria-labelledby={`hero-tab-${scenario.id}`}
-        className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.28fr)_minmax(0,1fr)]"
+        className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]"
       >
-        {/* Left: Geometric SVG Constellation Graph */}
-        <div className="constellation-field relative flex flex-col justify-center border-b border-[var(--border)] p-4 sm:p-5 lg:border-b-0 lg:border-r">
-          <div className="flex items-center justify-end gap-4 font-mono text-[10.5px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
-              live
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-1.5 rounded-full bg-[var(--ash)]" aria-hidden />
-              superseded
-            </span>
+        {/* Left: Rings-inspired SVG Constellation Graph (strictly bounded, zero clipping) */}
+        <div className="constellation-field relative flex flex-col justify-between overflow-hidden border-b border-[var(--border)] p-4 sm:p-5 lg:border-b-0 lg:border-r">
+          <div className="flex items-center justify-between gap-3 font-mono text-[10.5px] text-muted-foreground">
+            <span>Click or hover a node to inspect</span>
+            <div className="flex shrink-0 items-center gap-3.5">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
+                live
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-1.5 rounded-full bg-[var(--ash)]" aria-hidden />
+                superseded
+              </span>
+            </div>
           </div>
 
-          <div className="relative my-1 w-full">
+          <div className="my-2 w-full overflow-hidden">
             <svg
-              viewBox="0 0 560 310"
+              viewBox="0 0 600 320"
               role="img"
               aria-label={`Memory graph traversal for query: ${scenario.query}`}
-              className="h-auto w-full select-none overflow-visible"
+              className="block h-auto w-full select-none"
             >
               <defs>
                 <radialGradient id="trove-em-glow" cx="50%" cy="50%" r="50%">
@@ -279,299 +324,165 @@ export function HeroStage() {
                 </radialGradient>
               </defs>
 
-              <g opacity="0.25" stroke="#1d222b" fill="none" strokeWidth="1">
-                <circle cx="256" cy="140" r="68" strokeDasharray="2 5" />
-                <circle cx="256" cy="140" r="132" strokeDasharray="2 7" />
-                <circle cx="256" cy="140" r="196" strokeDasharray="1 9" />
+              {/* Concentric Rings orbits centered on the focal memory node (292, 134) */}
+              <g stroke="#1d222b" fill="none" strokeWidth="1">
+                <circle cx="292" cy="134" r="64" opacity="0.55" strokeDasharray="2 5" />
+                <circle cx="292" cy="134" r="126" opacity="0.4" strokeDasharray="2 7" />
+                <circle cx="292" cy="134" r="188" opacity="0.24" strokeDasharray="1 9" />
               </g>
 
-              {scenario.edges.map((edge) => {
-                const a = nodeById(scenario.nodes, edge.from);
-                const b = nodeById(scenario.nodes, edge.to);
-                const mx = (a.x + b.x) / 2;
-                const my = (a.y + b.y) / 2;
+              {/* Subtle ambient graph backdrop nodes */}
+              <g opacity="0.42">
+                <line x1="168" y1="54" x2="292" y2="134" stroke="#1d222b" strokeWidth="1" />
+                <line x1="142" y1="246" x2="292" y2="252" stroke="#1d222b" strokeWidth="1" />
+                <line x1="482" y1="76" x2="544" y2="134" stroke="#1d222b" strokeWidth="1" />
+                <circle cx="168" cy="54" r="3" fill="#18202c" stroke="#36404f" strokeWidth="1.2" />
+                <circle cx="142" cy="246" r="3" fill="#18202c" stroke="#36404f" strokeWidth="1.2" />
+                <circle cx="544" cy="134" r="3" fill="#18202c" stroke="#36404f" strokeWidth="1.2" />
+              </g>
 
-                if (edge.kind === "ambient") {
-                  return (
-                    <line
-                      key={`${scenario.id}-${edge.from}-${edge.to}`}
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      stroke="#1d222b"
-                      strokeWidth="1"
-                    />
-                  );
-                }
+              {/* Smooth curved traversal paths */}
+              {/* Query (92, 134) -> Focal Hub (292, 134) */}
+              <path d="M 92 134 C 156 134, 212 134, 292 134" fill="none" stroke="#10b981" strokeOpacity="0.26" strokeWidth="2.2" />
+              <path d="M 92 134 C 156 134, 212 134, 292 134" fill="none" stroke="#34d399" strokeWidth="1.75" className="svg-flow-edge" />
 
-                if (edge.kind === "superseded") {
-                  return (
-                    <g key={`${scenario.id}-${edge.from}-${edge.to}`}>
-                      <line
-                        x1={a.x}
-                        y1={a.y}
-                        x2={b.x}
-                        y2={b.y}
-                        stroke="#e3a15f"
-                        strokeOpacity="0.5"
-                        strokeWidth="1.25"
-                        strokeDasharray="4 4"
-                      />
-                      {edge.label ? (
-                        <g transform={`translate(${mx + 38}, ${my + 4})`}>
-                          <rect x="-36" y="-9" width="72" height="17" rx="3" fill="#0b0e14" stroke="#e3a15f" strokeOpacity="0.35" />
-                          <text
-                            textAnchor="middle"
-                            y="3"
-                            fill="#e3a15f"
-                            fontSize="9.5"
-                            fontFamily="var(--font-mono)"
-                          >
-                            {edge.label}
-                          </text>
-                        </g>
-                      ) : null}
-                    </g>
-                  );
-                }
+              {/* Focal Hub (292, 134) -> Cited Source (482, 76) */}
+              <path d="M 292 134 C 362 114, 412 88, 482 76" fill="none" stroke="#10b981" strokeOpacity="0.26" strokeWidth="2.2" />
+              <path d="M 292 134 C 362 114, 412 88, 482 76" fill="none" stroke="#34d399" strokeWidth="1.75" className="svg-flow-edge" />
+              <g transform="translate(388, 92)">
+                <rect x="-22" y="-8.5" width="44" height="16" rx="3" fill="#06070a" stroke="#10b981" strokeOpacity="0.38" />
+                <text textAnchor="middle" y="2.5" fill="#a7f3d0" fontSize="9" fontFamily="var(--font-mono)">
+                  cites
+                </text>
+              </g>
 
-                return (
-                  <g key={`${scenario.id}-${edge.from}-${edge.to}`}>
-                    <line
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      stroke="#10b981"
-                      strokeOpacity="0.28"
-                      strokeWidth="2"
-                    />
-                    <line
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      stroke="#34d399"
-                      strokeWidth="1.75"
-                      className="svg-flow-edge"
-                    />
-                    {edge.label ? (
-                      <g transform={`translate(${mx}, ${my - 10})`}>
-                        <rect x="-26" y="-9" width="52" height="16" rx="3" fill="#06070a" stroke="#10b981" strokeOpacity="0.35" />
-                        <text
-                          textAnchor="middle"
-                          y="2.5"
-                          fill="#a7f3d0"
-                          fontSize="9"
-                          fontFamily="var(--font-mono)"
-                        >
-                          {edge.label}
-                        </text>
-                      </g>
-                    ) : null}
-                  </g>
-                );
-              })}
+              {/* Focal Hub (292, 134) -> 1-hop Related (482, 206) */}
+              <path d="M 292 134 C 362 154, 412 190, 482 206" fill="none" stroke="#10b981" strokeOpacity="0.22" strokeWidth="2" />
+              <path d="M 292 134 C 362 154, 412 190, 482 206" fill="none" stroke="#34d399" strokeWidth="1.5" className="svg-flow-edge" />
+              <g transform="translate(388, 177)">
+                <rect x="-26" y="-8.5" width="52" height="16" rx="3" fill="#06070a" stroke="#10b981" strokeOpacity="0.34" />
+                <text textAnchor="middle" y="2.5" fill="#a7f3d0" fontSize="9" fontFamily="var(--font-mono)">
+                  {g.relatedEdge}
+                </text>
+              </g>
 
-              {scenario.nodes.map((node) => {
-                const labelY = node.align === "top" ? node.y - 22 : node.y + 24;
-                const subY = node.align === "top" ? node.y - 10 : node.y + 36;
+              {/* Focal Hub (292, 134) -> Superseded Node (292, 252) */}
+              <line
+                x1="292"
+                y1="146"
+                x2="292"
+                y2="241"
+                stroke="#e3a15f"
+                strokeOpacity="0.55"
+                strokeWidth="1.4"
+                strokeDasharray="4 4"
+              />
+              <g transform="translate(292, 196)">
+                <rect x="-36" y="-8.5" width="72" height="16" rx="3" fill="#0b0e14" stroke="#e3a15f" strokeOpacity="0.38" />
+                <text textAnchor="middle" y="2.5" fill="#e3a15f" fontSize="9" fontFamily="var(--font-mono)">
+                  {g.supersededEdge}
+                </text>
+              </g>
 
-                if (node.kind === "ambient") {
-                  return (
-                    <g key={`${scenario.id}-${node.id}`} opacity="0.58">
-                      <circle cx={node.x} cy={node.y} r="3.5" fill="#151b24" stroke="#36404f" strokeWidth="1.2" />
-                      <text
-                        x={node.x}
-                        y={node.align === "top" ? node.y - 9 : node.y + 16}
-                        textAnchor="middle"
-                        fill="#6f7682"
-                        fontSize="9.5"
-                        fontFamily="var(--font-mono)"
-                      >
-                        {node.label}
-                      </text>
-                    </g>
-                  );
-                }
+              {/* Node 1: Query anchor (92, 134) */}
+              <g>
+                <polygon
+                  points="92,123 103,134 92,145 81,134"
+                  fill="#0d1016"
+                  stroke="#f2f1ec"
+                  strokeOpacity="0.85"
+                  strokeWidth="1.5"
+                />
+                <circle cx="92" cy="134" r="3" fill="#10b981" />
+                <NodePill x={92} y={172} title={g.queryLabel} sub="query" tone="neutral" />
+              </g>
 
-                if (node.kind === "superseded") {
-                  return (
-                    <g key={`${scenario.id}-${node.id}`}>
-                      <circle cx={node.x} cy={node.y} r="28" fill="url(#trove-am-glow)" />
-                      <circle
-                        cx={node.x}
-                        cy={node.y}
-                        r="9"
-                        fill="#0b0e14"
-                        stroke="#e3a15f"
-                        strokeWidth="1.5"
-                        strokeDasharray="3 2"
-                      />
-                      <circle cx={node.x} cy={node.y} r="3" fill="#e3a15f" />
-                      <text
-                        x={node.x}
-                        y={labelY}
-                        textAnchor="middle"
-                        fill="#8e939b"
-                        fontSize="11"
-                        fontFamily="var(--font-mono)"
-                        textDecoration="line-through"
-                      >
-                        {node.label}
-                      </text>
-                      {node.sub ? (
-                        <text
-                          x={node.x}
-                          y={subY}
-                          textAnchor="middle"
-                          fill="#e3a15f"
-                          fontSize="9.5"
-                          fontFamily="var(--font-mono)"
-                        >
-                          {node.sub}
-                        </text>
-                      ) : null}
-                    </g>
-                  );
-                }
+              {/* Node 2: Focal Active Decision (292, 134) */}
+              <g
+                className="cursor-pointer"
+                onMouseEnter={() => setFocusPart("active")}
+                onMouseLeave={() => setFocusPart(null)}
+                onClick={() => setFocusPart((p) => (p === "active" ? null : "active"))}
+              >
+                <circle cx="292" cy="134" r="38" fill="url(#trove-em-glow)" />
+                <circle
+                  cx="292"
+                  cy="134"
+                  r="12"
+                  fill="none"
+                  stroke="#10b981"
+                  strokeOpacity="0.65"
+                  strokeWidth="1.2"
+                  className="svg-pulse-ring"
+                />
+                <circle cx="292" cy="134" r="10.5" fill="#071912" stroke="#10b981" strokeWidth="1.8" />
+                <circle cx="292" cy="134" r="4" fill="#34d399" />
+                <NodePill x={292} y={82} title={g.hubLabel} sub={g.hubSub} tone="emerald" highlighted={focusPart === "active"} />
+              </g>
 
-                if (node.kind === "source") {
-                  return (
-                    <g key={`${scenario.id}-${node.id}`}>
-                      <circle cx={node.x} cy={node.y} r="28" fill="url(#trove-em-glow)" />
-                      <rect
-                        x={node.x - 8}
-                        y={node.y - 8}
-                        width="16"
-                        height="16"
-                        rx="3"
-                        fill="#0b1512"
-                        stroke="#10b981"
-                        strokeWidth="1.5"
-                      />
-                      <rect x={node.x - 3} y={node.y - 3} width="6" height="6" rx="1" fill="#34d399" />
-                      <text
-                        x={node.x}
-                        y={labelY}
-                        textAnchor="middle"
-                        fill="#f2f1ec"
-                        fontSize="11"
-                        fontFamily="var(--font-mono)"
-                        fontWeight="500"
-                      >
-                        {node.label}
-                      </text>
-                      {node.sub ? (
-                        <text
-                          x={node.x}
-                          y={subY}
-                          textAnchor="middle"
-                          fill="#34d399"
-                          fontSize="9.5"
-                          fontFamily="var(--font-mono)"
-                        >
-                          {node.sub}
-                        </text>
-                      ) : null}
-                    </g>
-                  );
-                }
+              {/* Node 3: Cited Source Receipt (482, 76) */}
+              <g
+                className="cursor-pointer"
+                onMouseEnter={() => setFocusPart("source")}
+                onMouseLeave={() => setFocusPart(null)}
+                onClick={() => setFocusPart((p) => (p === "source" ? null : "source"))}
+              >
+                <circle cx="482" cy="76" r="28" fill="url(#trove-em-glow)" />
+                <rect x="474" y="68" width="16" height="16" rx="3" fill="#0b1512" stroke="#10b981" strokeWidth="1.5" />
+                <rect x="479" y="73" width="6" height="6" rx="1" fill="#34d399" />
+                <NodePill x={482} y={36} title={g.sourceLabel} sub={g.sourceSub} tone="emerald" highlighted={focusPart === "source"} />
+              </g>
 
-                if (node.kind === "query") {
-                  return (
-                    <g key={`${scenario.id}-${node.id}`}>
-                      <polygon
-                        points={`${node.x},${node.y - 11} ${node.x + 11},${node.y} ${node.x},${node.y + 11} ${node.x - 11},${node.y}`}
-                        fill="#0d1016"
-                        stroke="#f2f1ec"
-                        strokeOpacity="0.85"
-                        strokeWidth="1.5"
-                      />
-                      <circle cx={node.x} cy={node.y} r="3" fill="#10b981" />
-                      <text
-                        x={node.x}
-                        y={labelY}
-                        textAnchor="middle"
-                        fill="#f2f1ec"
-                        fontSize="11"
-                        fontFamily="var(--font-mono)"
-                      >
-                        {node.label}
-                      </text>
-                      {node.sub ? (
-                        <text
-                          x={node.x}
-                          y={subY}
-                          textAnchor="middle"
-                          fill="#8e939b"
-                          fontSize="9.5"
-                          fontFamily="var(--font-mono)"
-                        >
-                          {node.sub}
-                        </text>
-                      ) : null}
-                    </g>
-                  );
-                }
+              {/* Node 4: 1-hop Related Memory (482, 206) */}
+              <g>
+                <circle cx="482" cy="206" r="7.5" fill="#071912" stroke="#10b981" strokeOpacity="0.85" strokeWidth="1.5" />
+                <circle cx="482" cy="206" r="2.8" fill="#34d399" />
+                <NodePill x={482} y={244} title={g.relatedLabel} sub={g.relatedSub} tone="neutral" />
+              </g>
 
-                return (
-                  <g key={`${scenario.id}-${node.id}`}>
-                    <circle cx={node.x} cy={node.y} r="36" fill="url(#trove-em-glow)" />
-                    <circle
-                      cx={node.x}
-                      cy={node.y}
-                      r="11"
-                      fill="none"
-                      stroke="#10b981"
-                      strokeOpacity="0.65"
-                      strokeWidth="1.2"
-                      className="svg-pulse-ring"
-                    />
-                    <circle cx={node.x} cy={node.y} r="10" fill="#071912" stroke="#10b981" strokeWidth="1.8" />
-                    <circle cx={node.x} cy={node.y} r="4" fill="#34d399" />
-                    <text
-                      x={node.x}
-                      y={labelY}
-                      textAnchor="middle"
-                      fill="#f2f1ec"
-                      fontSize="11.5"
-                      fontFamily="var(--font-mono)"
-                      fontWeight="500"
-                    >
-                      {node.label}
-                    </text>
-                    {node.sub ? (
-                      <text
-                        x={node.x}
-                        y={subY}
-                        textAnchor="middle"
-                        fill="#34d399"
-                        fontSize="9.5"
-                        fontFamily="var(--font-mono)"
-                      >
-                        {node.sub}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
+              {/* Node 5: Superseded Prior Belief (292, 252) */}
+              <g
+                className="cursor-pointer"
+                onMouseEnter={() => setFocusPart("superseded")}
+                onMouseLeave={() => setFocusPart(null)}
+                onClick={() => setFocusPart((p) => (p === "superseded" ? null : "superseded"))}
+              >
+                <circle cx="292" cy="252" r="26" fill="url(#trove-am-glow)" />
+                <circle
+                  cx="292"
+                  cy="252"
+                  r="8.5"
+                  fill="#0b0e14"
+                  stroke="#e3a15f"
+                  strokeWidth="1.5"
+                  strokeDasharray="3 2"
+                />
+                <circle cx="292" cy="252" r="2.8" fill="#e3a15f" />
+                <NodePill
+                  x={292}
+                  y={290}
+                  title={g.supersededLabel}
+                  sub={g.supersededSub}
+                  tone="amber"
+                  strike
+                  highlighted={focusPart === "superseded"}
+                />
+              </g>
             </svg>
           </div>
         </div>
 
         {/* Right: Live MCP Recall Receipt */}
-        <div className="flex flex-col justify-between bg-[#0d1016] p-4 sm:p-5">
-          <div>
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-3 font-mono text-[11.5px]">
-              <div className="flex items-center gap-2">
-                <span className="live-beacon size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
-                <span className="text-foreground/90">{scenario.caller}</span>
+        <div className="flex min-w-0 flex-col justify-between bg-[#0d1016] p-4 sm:p-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3 font-mono text-[11.5px]">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="live-beacon size-1.5 shrink-0 rounded-full bg-[var(--signal)]" aria-hidden />
+                <span className="truncate text-foreground/90">{scenario.caller}</span>
                 <span className="text-muted-foreground">→</span>
-                <span className="text-[var(--signal)]">{scenario.tool}</span>
+                <span className="shrink-0 text-[var(--signal)]">{scenario.tool}</span>
               </div>
-              <span className="tnum text-[11px] text-muted-foreground">{scenario.telemetry}</span>
+              <span className="shrink-0 tnum text-[11px] text-[var(--signal-strong)]">{scenario.latency}</span>
             </div>
 
             <AnimatePresence mode="wait">
@@ -584,15 +495,27 @@ export function HeroStage() {
                 className="mt-4 flex flex-col gap-3"
               >
                 {/* Active cited belief */}
-                <div className="rounded-lg border border-[var(--signal)]/30 bg-[#091210] p-3.5">
+                <div
+                  className={`rounded-lg border p-3.5 transition-colors ${
+                    focusPart === "active" || focusPart === "source"
+                      ? "border-[var(--signal)]/75 bg-[#0b1814]"
+                      : "border-[var(--signal)]/30 bg-[#091210]"
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.11em] text-[var(--signal)]">
                       <span className="size-1.5 rounded-full bg-[var(--signal)]" aria-hidden />
                       Active cited belief
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-2 py-0.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
-                      <FileText className="size-3" aria-hidden />
-                      {scenario.citation}
+                    <span
+                      className={`inline-flex max-w-full items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10.5px] transition-colors ${
+                        focusPart === "source"
+                          ? "border-[var(--signal)] bg-[var(--signal)]/20 text-foreground"
+                          : "border-[var(--signal)]/30 bg-[var(--signal)]/10 text-[var(--signal-strong)]"
+                      }`}
+                    >
+                      <FileText className="size-3 shrink-0" aria-hidden />
+                      <span className="truncate">{scenario.citation}</span>
                     </span>
                   </div>
                   <p className="mt-2 font-display text-[15px] font-medium leading-snug text-foreground">
@@ -602,19 +525,25 @@ export function HeroStage() {
                     {scenario.activeBody}
                   </p>
                   <p className="mt-2.5 font-mono text-[10.5px] text-muted-foreground/85">
-                    Written by {scenario.writtenBy}
+                    Saved by {scenario.writtenBy}
                   </p>
                 </div>
 
                 {/* Superseded prior belief */}
-                <div className="rounded-lg border border-[var(--ash)]/28 bg-[#120f0b] p-3.5">
+                <div
+                  className={`rounded-lg border p-3.5 transition-colors ${
+                    focusPart === "superseded"
+                      ? "border-[var(--ash)]/75 bg-[#17120c]"
+                      : "border-[var(--ash)]/28 bg-[#120f0b]"
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.11em] text-[var(--ash)]">
                       <span className="size-1.5 rounded-full bg-[var(--ash)]" aria-hidden />
-                      {scenario.supersededLabel}
+                      Superseded belief
                     </span>
                     <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--ash)]/90">
-                      <Clock className="size-3" aria-hidden />
+                      <Clock className="size-3 shrink-0" aria-hidden />
                       {scenario.supersededDate}
                     </span>
                   </div>
@@ -622,11 +551,15 @@ export function HeroStage() {
                     {scenario.supersededBody}
                   </p>
                   <p className="mt-2 font-mono text-[10.5px] text-[var(--ash)]/80">
-                    {scenario.supersededNote}
+                    Kept in history · queryable via asOf
                   </p>
                 </div>
               </motion.div>
             </AnimatePresence>
+          </div>
+
+          <div className="mt-4 border-t border-[var(--border)] pt-3 font-mono text-[11px] text-muted-foreground tnum">
+            {scenario.telemetry}
           </div>
         </div>
       </div>

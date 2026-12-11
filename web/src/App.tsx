@@ -410,7 +410,7 @@ export default function App() {
             {showLanding ? (
               <nav aria-label="Sections" className="ml-6 hidden items-center gap-6 text-[13px] text-muted-foreground md:flex">
                 <a href="#features" className="transition-colors hover:text-foreground">Features</a>
-                <a href="#architecture" className="transition-colors hover:text-foreground">Architecture</a>
+                <a href="#compare" className="transition-colors hover:text-foreground">Compare</a>
                 <a href="#pricing" className="transition-colors hover:text-foreground">Pricing</a>
                 <a href="#faq" className="transition-colors hover:text-foreground">FAQ</a>
               </nav>

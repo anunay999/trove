@@ -19,7 +19,6 @@ type CapabilityId = "shared" | "citations" | "timetravel" | "vitality" | "briefs
 
 type Capability = {
   id: CapabilityId;
-  index: string;
   title: string;
   summary: string;
   tag: string;
@@ -28,42 +27,36 @@ type Capability = {
 const CAPABILITIES: readonly Capability[] = [
   {
     id: "shared",
-    index: "01",
     title: "Shared MCP Memory",
     summary: "Claude Code writes a decision; Cursor and Codex recall it immediately over Streamable HTTP MCP.",
     tag: "Streamable HTTP · OAuth 2.1",
   },
   {
     id: "citations",
-    index: "02",
     title: "Source Citations & Receipts",
     summary: "Every fact carries exact span provenance — or is visibly tagged as inference. Zero black-box claims.",
     tag: "Span-level provenance",
   },
   {
     id: "timetravel",
-    index: "03",
     title: "Bitemporal Time Travel (asOf)",
     summary: "Beliefs are superseded with timestamps, never erased. Ask what your agents believed on any date.",
     tag: "Validity intervals",
   },
   {
     id: "vitality",
-    index: "04",
     title: "Living Vitality & Morning Briefings",
     summary: "Automatic thriving, steady, fading, and contested states plus overnight briefings at $0 idle cost.",
     tag: "Self-healing graph",
   },
   {
     id: "briefs",
-    index: "05",
     title: "Living Topic Briefs",
     summary: "Event-invalidated, 100%-cited Markdown briefs compiled per hub and served in under 20ms.",
     tag: "trove://brief/<topic>",
   },
   {
     id: "pulse",
-    index: "06",
     title: "Live 3D Agent Pulse",
     summary: "Real-time SSE stream lights up the 3D graph as connected agents recall, traverse, and bloom new memories.",
     tag: "Server-Sent Events",
@@ -78,31 +71,31 @@ function SharedMemoryPreview() {
       <div className="rounded-lg border border-[var(--signal)]/35 bg-[#08120e] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
           <span className="inline-flex items-center gap-2 text-[var(--signal)]">
-            <span className="size-2 rounded-full bg-[var(--signal)]" aria-hidden />
+            <span className="size-2 shrink-0 rounded-full bg-[var(--signal)]" aria-hidden />
             Claude Code · trove.remember()
           </span>
-          <span className="text-muted-foreground tnum">09:14:02 UTC · 28ms</span>
+          <span className="text-muted-foreground tnum">09:14 UTC · 28ms</span>
         </div>
         <p className="mt-2.5 text-[13.5px] leading-relaxed text-foreground">
-          “All billing webhooks validate <code className="rounded bg-[#111920] px-1.5 py-0.5 font-mono text-[12px] text-[var(--signal-strong)]">X-Dodo-Signature</code> before mutating plan state.”
+          “All Stripe webhooks verify <code className="break-all rounded bg-[#111920] px-1.5 py-0.5 font-mono text-[12px] text-[var(--signal-strong)]">Stripe-Signature</code> and deduplicate on <code className="rounded bg-[#111920] px-1.5 py-0.5 font-mono text-[12px] text-[var(--signal-strong)]">event.id</code> before updating billing state.”
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
           <span className="rounded border border-[var(--border)] bg-[#0b0e14] px-2 py-0.5 text-foreground/80">
-            node #n_8412
+            node #n_412
           </span>
           <span className="rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-2 py-0.5 text-[var(--signal-strong)]">
-            cites: billing-spec.md · span 7
+            cites: payments-architecture.md · span 11
           </span>
         </div>
       </div>
 
-      <div className="flex items-center gap-3 px-2 font-mono text-[10.5px] uppercase tracking-[0.12em] text-muted-foreground">
-        <span className="h-px flex-1 bg-[var(--border)]" />
+      <div className="flex items-center gap-3 px-1 font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
+        <span className="hidden h-px flex-1 bg-[var(--border)] sm:block" />
         <span className="inline-flex items-center gap-1.5 text-[var(--signal)]">
-          <Network className="size-3.5" aria-hidden />
+          <Network className="size-3.5 shrink-0" aria-hidden />
           shared graph · mytrove.in/mcp
         </span>
-        <span className="h-px flex-1 bg-[var(--border)]" />
+        <span className="hidden h-px flex-1 bg-[var(--border)] sm:block" />
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -110,25 +103,25 @@ function SharedMemoryPreview() {
           {
             client: "Cursor",
             latency: "31ms",
-            query: 'recall("webhook verification")',
-            status: "Matched #n_8412 · cited",
+            query: 'recall("stripe webhook dedupe")',
+            status: "Matched #n_412 · cited",
           },
           {
             client: "Codex",
             latency: "26ms",
             query: 'recall("billing webhook rules")',
-            status: "Matched #n_8412 · cited",
+            status: "Matched #n_412 · cited",
           },
         ].map((item) => (
-          <div key={item.client} className="rounded-lg border border-[var(--border)] bg-[#090c11] p-3.5">
-            <div className="flex items-center justify-between font-mono text-[11px]">
+          <div key={item.client} className="min-w-0 rounded-lg border border-[var(--border)] bg-[#090c11] p-3.5">
+            <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
               <span className="font-medium text-foreground">{item.client}</span>
-              <span className="tnum text-[var(--signal)]">{item.latency}</span>
+              <span className="shrink-0 tnum text-[var(--signal)]">{item.latency}</span>
             </div>
-            <p className="mt-2 font-mono text-[11.5px] text-muted-foreground">{item.query}</p>
+            <p className="mt-2 truncate font-mono text-[11.5px] text-muted-foreground">{item.query}</p>
             <div className="mt-3 inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
-              <Check className="size-3 text-[var(--signal)]" aria-hidden />
-              {item.status}
+              <Check className="size-3 shrink-0 text-[var(--signal)]" aria-hidden />
+              <span>{item.status}</span>
             </div>
           </div>
         ))}
@@ -143,23 +136,23 @@ function CitationsPreview() {
       <div className="rounded-lg border border-[var(--signal)]/35 bg-[#08120e] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.11em] text-[var(--signal)]">
-            <Check className="size-3.5" aria-hidden />
+            <Check className="size-3.5 shrink-0" aria-hidden />
             Cited fact
           </span>
           <span className="inline-flex items-center gap-1 rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-2 py-0.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
-            <FileText className="size-3" aria-hidden />
-            pricing-notes.md · L42–L45
+            <FileText className="size-3 shrink-0" aria-hidden />
+            payments-architecture.md · L42–L44
           </span>
         </div>
         <p className="mt-2 text-[14px] font-medium text-foreground">
-          Founding members keep Pro free until March 31, 2027, then $10/month.
+          Webhook handlers must return HTTP 200 on duplicate event IDs so Stripe stops retrying.
         </p>
-        <div className="mt-3 rounded border border-[var(--border)] bg-[#06070a] p-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
+        <div className="mt-3 overflow-x-auto rounded border border-[var(--border)] bg-[#06070a] p-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
           <div className="flex gap-3">
             <span className="select-none text-muted-foreground/45 tnum">42</span>
             <span className="text-foreground/90">
               <mark className="rounded-sm bg-[var(--signal)]/20 px-1 text-[var(--signal-strong)]">
-                Founding users who signed up before paid launch receive a
+                Insert event.id into webhook_events (24h TTL). On conflict,
               </mark>
             </span>
           </div>
@@ -167,7 +160,7 @@ function CitationsPreview() {
             <span className="select-none text-muted-foreground/45 tnum">43</span>
             <span className="text-foreground/90">
               <mark className="rounded-sm bg-[var(--signal)]/20 px-1 text-[var(--signal-strong)]">
-                Pro grant through 2027-03-31, renewing at $10/mo thereafter.
+                acknowledge with 200 OK immediately without re-running side effects.
               </mark>
             </span>
           </div>
@@ -177,7 +170,7 @@ function CitationsPreview() {
       <div className="rounded-lg border border-[var(--ash)]/35 bg-[#120f0a] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.11em] text-[var(--ash)]">
-            <AlertTriangle className="size-3.5" aria-hidden />
+            <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
             Agent inference · no source span
           </span>
           <span className="rounded border border-[var(--ash)]/35 bg-[var(--ash)]/10 px-2 py-0.5 font-mono text-[10.5px] text-[var(--ash)]">
@@ -185,7 +178,7 @@ function CitationsPreview() {
           </span>
         </div>
         <p className="mt-2 text-[13.5px] text-foreground/85">
-          “Enterprise tier likely requires SOC 2 Type II before Q4.”
+          “EU customers probably require SEPA direct debit before Q4.”
         </p>
         <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
           Never masquerades as a verified fact. Attach a source span or retire it in one click.
@@ -200,15 +193,14 @@ function TimeTravelPreview() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[#090c11] p-2.5">
-        <div className="flex items-center gap-2 pl-1.5 font-mono text-[11.5px] text-muted-foreground">
-          <Clock className="size-3.5 text-[var(--signal)]" aria-hidden />
-          <span>asOf =</span>
-          <span className="text-foreground tnum">
-            {era === "now" ? "2026-12-11 (Now)" : "2026-03-02 (Before Mar 3)"}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--border)] bg-[#090c11] p-2.5">
+        <div className="flex min-w-0 items-center gap-2 pl-1 font-mono text-[11.5px] text-muted-foreground">
+          <Clock className="size-3.5 shrink-0 text-[var(--signal)]" aria-hidden />
+          <span className="truncate text-foreground tnum">
+            asOf = {era === "now" ? "2026-03-21 (Now)" : "2026-03-02 (Before Mar 3)"}
           </span>
         </div>
-        <div role="group" aria-label="Time travel snapshot" className="inline-flex rounded-md border border-[var(--border)] bg-[#06070a] p-0.5">
+        <div role="group" aria-label="Time travel snapshot" className="inline-flex shrink-0 rounded-md border border-[var(--border)] bg-[#06070a] p-0.5">
           <button
             type="button"
             aria-pressed={era === "now"}
@@ -216,7 +208,7 @@ function TimeTravelPreview() {
               setEra("now");
               playTick(0.6);
             }}
-            className={`rounded px-3 py-1 font-mono text-[11px] transition-colors ${
+            className={`rounded px-2.5 py-1 font-mono text-[11px] transition-colors ${
               era === "now"
                 ? "bg-[var(--signal)] font-medium text-[#06070a]"
                 : "text-muted-foreground hover:text-foreground"
@@ -231,7 +223,7 @@ function TimeTravelPreview() {
               setEra("past");
               playTick(0.6);
             }}
-            className={`rounded px-3 py-1 font-mono text-[11px] transition-colors ${
+            className={`rounded px-2.5 py-1 font-mono text-[11px] transition-colors ${
               era === "past"
                 ? "bg-[var(--ash)] font-medium text-[#06070a]"
                 : "text-muted-foreground hover:text-foreground"
@@ -248,37 +240,37 @@ function TimeTravelPreview() {
             <span className="uppercase tracking-[0.11em] text-[var(--signal)]">Active belief · valid_to: ∞</span>
             <span className="tnum text-muted-foreground">valid_from: 2026-03-03</span>
           </div>
-          <p className="mt-2 font-display text-[16px] font-medium text-foreground">
-            Embeddings run on halfvec(1536) with partial HNSW indexes per scope.
+          <p className="mt-2 font-display text-[15.5px] font-medium text-foreground">
+            Session auth uses short-lived JWTs (15m) with rotating refresh tokens in HttpOnly cookies.
           </p>
           <p className="mt-1.5 text-[13px] text-muted-foreground">
-            Cut index memory by 52% and kept p95 hybrid recall under 45ms on single-node Postgres.
+            Replaced long-lived bearer tokens after the March security review.
           </p>
           <div className="mt-3.5 rounded border border-[var(--ash)]/25 bg-[#120f0b] px-3 py-2 font-mono text-[11px] text-muted-foreground">
             <span className="text-[var(--ash)]">superseded:</span>{" "}
-            <span className="line-through">Full float32 vector(1536) with IVFFlat index</span> (retired Mar 3)
+            <span className="line-through">30-day static bearer tokens stored in localStorage</span> (retired Mar 3)
           </div>
         </div>
       ) : (
         <div className="rounded-lg border border-[var(--ash)]/40 bg-[#120f0b] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px]">
             <span className="uppercase tracking-[0.11em] text-[var(--ash)]">Historical belief · asOf 2026-03-02</span>
-            <span className="tnum text-muted-foreground">valid: Jan 14 → Mar 3</span>
+            <span className="tnum text-muted-foreground">valid: Jan 12 → Mar 3</span>
           </div>
-          <p className="mt-2 font-display text-[16px] font-medium text-foreground">
-            Embeddings run on float32 vector(1536) with an IVFFlat index.
+          <p className="mt-2 font-display text-[15.5px] font-medium text-foreground">
+            Session auth uses 30-day static bearer tokens stored in localStorage.
           </p>
           <p className="mt-1.5 text-[13px] text-muted-foreground">
-            Initial pgvector layout before the halfvec migration. Exact historical state preserved for audits and debugging.
+            Original MVP auth design before refresh-token rotation. Exact historical state preserved for audits and debugging.
           </p>
           <div className="mt-3.5 rounded border border-[var(--border)] bg-[#090c11] px-3 py-2 font-mono text-[11px] text-muted-foreground">
-            <span className="text-[var(--signal)]">later superseded on Mar 3</span> → halfvec(1536) partial HNSW
+            <span className="text-[var(--signal)]">later superseded on Mar 3</span> → 15m JWT + rotating HttpOnly cookies
           </div>
         </div>
       )}
 
-      <p className="font-mono text-[11px] text-muted-foreground">
-        trove.read(&quot;vector-index-policy&quot;, {"{"} asOf {"}"}) · 0 rows overwritten
+      <p className="break-words font-mono text-[11px] text-muted-foreground">
+        trove.read(&quot;session-auth-policy&quot;, {"{"} asOf {"}"}) · 0 rows overwritten
       </p>
     </div>
   );
@@ -286,17 +278,17 @@ function TimeTravelPreview() {
 
 function VitalityBriefingPreview() {
   const states = [
-    { name: "Billing & Stripe/Dodo rules", state: "thriving", score: 94, tone: "emerald" },
-    { name: "MCP OAuth 2.1 flow", state: "steady", score: 78, tone: "emerald" },
-    { name: "Staging deploy checklist", state: "fading", score: 34, tone: "muted" },
-    { name: "Friday release freeze rule", state: "contested", score: 52, tone: "amber" },
+    { name: "Stripe webhook idempotency", state: "thriving", score: 94, tone: "emerald" },
+    { name: "Session auth & refresh flow", state: "steady", score: 78, tone: "emerald" },
+    { name: "Staging seed script", state: "fading", score: 34, tone: "muted" },
+    { name: "Friday deploy cutoff", state: "contested", score: 52, tone: "amber" },
   ] as const;
 
   return (
     <div className="flex flex-col gap-3.5">
       <div className="grid gap-2 sm:grid-cols-2">
         {states.map((item) => (
-          <div key={item.name} className="rounded-lg border border-[var(--border)] bg-[#090c11] p-3">
+          <div key={item.name} className="min-w-0 rounded-lg border border-[var(--border)] bg-[#090c11] p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="truncate text-[12.5px] font-medium text-foreground">{item.name}</span>
               <span
@@ -330,7 +322,7 @@ function VitalityBriefingPreview() {
       <div className="rounded-lg border border-[var(--border)] bg-[#080a0f] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-2.5 font-mono text-[11px]">
           <span className="inline-flex items-center gap-1.5 text-foreground">
-            <Sparkles className="size-3.5 text-[var(--signal)]" aria-hidden />
+            <Sparkles className="size-3.5 shrink-0 text-[var(--signal)]" aria-hidden />
             Morning Briefing · 04:00 UTC
           </span>
           <span className="tnum text-[var(--signal)]">idle cost: $0.00</span>
@@ -340,7 +332,7 @@ function VitalityBriefingPreview() {
             <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-[var(--ash)]" aria-hidden />
             <span>
               <strong className="font-medium text-foreground">1 contradiction</strong> between{" "}
-              <code className="font-mono text-[11.5px] text-[var(--ash)]">ops-sync-dec-11</code> and{" "}
+              <code className="font-mono text-[11.5px] text-[var(--ash)]">eng-sync-mar-21</code> and{" "}
               <code className="font-mono text-[11.5px]">release-policy</code>.
             </span>
           </li>
@@ -360,47 +352,40 @@ function TopicBriefsPreview() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[#080a0f] px-3.5 py-2.5 font-mono text-[11px]">
-        <span className="inline-flex items-center gap-1.5 text-[var(--signal-strong)]">
-          <BookOpen className="size-3.5 text-[var(--signal)]" aria-hidden />
-          trove://brief/billing-architecture
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--signal-strong)]">
+          <BookOpen className="size-3.5 shrink-0 text-[var(--signal)]" aria-hidden />
+          <span className="truncate">trove://brief/payments-webhooks</span>
         </span>
-        <span className="tnum text-muted-foreground">
-          cache hit · <span className="text-[var(--signal)]">14ms</span> · 100% cited
+        <span className="shrink-0 tnum text-muted-foreground">
+          <span className="text-[var(--signal)]">14ms</span> · 100% cited
         </span>
       </div>
 
       <div className="rounded-lg border border-[var(--border)] bg-[#090c11] p-4 font-sans text-[13px] leading-relaxed text-foreground/90">
         <p className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-muted-foreground">
-          # Billing architecture · compiled hub brief
+          # Payments webhooks · compiled hub brief
         </p>
         <p className="mt-2.5 text-foreground/90">
-          Hosted Trove runs two plans (<strong className="font-medium text-foreground">Free $0</strong> and{" "}
-          <strong className="font-medium text-foreground">Pro $15/mo or $144/yr</strong>) alongside unlimited AGPL-3.0 self-hosting{" "}
+          Stripe webhooks validate <code className="font-mono text-[11.5px] text-foreground">Stripe-Signature</code> before parsing JSON and deduplicate via <code className="font-mono text-[11.5px] text-foreground">webhook_events(event_id)</code>{" "}
           <span className="inline-flex rounded bg-[var(--signal)]/15 px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
             [1]
           </span>
-          . Plan enforcement reads <code className="font-mono text-[11.5px] text-foreground">src/billing.ts</code> with DB overrides for live adjustments{" "}
+          . Failed renewals enter a 7-day grace state rather than revoking access mid-session{" "}
           <span className="inline-flex rounded bg-[var(--signal)]/15 px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
             [2]
           </span>
-          . Grace periods keep agents connected through failed renewals until period end{" "}
-          <span className="inline-flex rounded bg-[var(--signal)]/15 px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--signal-strong)]">
-            [3]
-          </span>
           .
         </p>
-        <div className="mt-3.5 flex flex-wrap gap-2 border-t border-[var(--border)] pt-3 font-mono text-[10.5px] text-muted-foreground">
-          <span>[1] pricing-notes.md#s14</span>
+        <div className="mt-3.5 flex flex-wrap gap-x-2 gap-y-1 border-t border-[var(--border)] pt-3 font-mono text-[10.5px] text-muted-foreground">
+          <span>[1] payments-architecture.md#s11</span>
           <span>·</span>
-          <span>[2] billing.ts#L64</span>
-          <span>·</span>
-          <span>[3] dodo-grace-spec.md#s4</span>
+          <span>[2] billing-grace-policy.md#s4</span>
         </div>
       </div>
 
-      <p className="inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-        <Zap className="size-3 text-[var(--signal)]" aria-hidden />
-        Event-invalidated on remember #842 (rebuilt once, read everywhere)
+      <p className="inline-flex items-start gap-1.5 font-mono text-[11px] text-muted-foreground">
+        <Zap className="mt-0.5 size-3 shrink-0 text-[var(--signal)]" aria-hidden />
+        <span>Event-invalidated on remember #412 — rebuilt once, read in under 20ms</span>
       </p>
     </div>
   );
@@ -410,17 +395,17 @@ function LivePulsePreview() {
   const [pulseCount, setPulseCount] = useState(1);
 
   const events = [
-    { id: 1, type: "recall", agent: "claude-code", target: "billing-architecture", ms: "38ms" },
-    { id: 2, type: "traverse", agent: "cursor", target: "auth-jwks → PR #184", ms: "19ms" },
-    { id: 3, type: "bloom", agent: "codex", target: "new note: release-freeze", ms: "44ms" },
+    { id: 1, type: "recall", agent: "claude-code", target: "payments-webhooks", ms: "38ms" },
+    { id: 2, type: "traverse", agent: "cursor", target: "audit_events → PR #412", ms: "19ms" },
+    { id: 3, type: "bloom", agent: "codex", target: "friday-migration-freeze", ms: "44ms" },
   ];
 
   return (
     <div className="flex flex-col gap-3.5">
       <div className="constellation-field relative overflow-hidden rounded-lg border border-[var(--border)] p-3">
-        <div className="flex items-center justify-between font-mono text-[10.5px] text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 text-[var(--signal)]">
-            <Radio className="size-3.5" aria-hidden />
+            <Radio className="size-3.5 shrink-0" aria-hidden />
             SSE /v1/events · live 3D projection
           </span>
           <button
@@ -429,13 +414,13 @@ function LivePulsePreview() {
               setPulseCount((c) => c + 1);
               playTick(0.7);
             }}
-            className="rounded border border-[var(--signal)]/40 bg-[var(--signal)]/12 px-2 py-0.5 font-mono text-[10.5px] text-[var(--signal-strong)] transition-colors hover:bg-[var(--signal)]/20"
+            className="rounded border border-[var(--signal)]/40 bg-[var(--signal)]/12 px-2.5 py-1 font-mono text-[10.5px] text-[var(--signal-strong)] transition-colors hover:bg-[var(--signal)]/20"
           >
             Replay pulse
           </button>
         </div>
 
-        <svg viewBox="0 0 460 156" className="mt-2 h-auto w-full select-none" role="img" aria-label="3D graph live pulse preview">
+        <svg viewBox="0 0 460 156" className="mt-2 block h-auto w-full select-none" role="img" aria-label="3D graph live pulse preview">
           <g stroke="#1d222b" strokeWidth="1" fill="none" opacity="0.75">
             <polygon points="230,18 390,64 230,118 70,64" />
             <polygon points="230,44 352,79 230,122 108,79" strokeDasharray="3 4" />
@@ -465,14 +450,14 @@ function LivePulsePreview() {
 
       <div className="flex flex-col divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[#090c11] font-mono text-[11px]">
         {events.map((ev) => (
-          <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-            <div className="flex items-center gap-2">
-              <Activity className="size-3 text-[var(--signal)]" aria-hidden />
-              <span className="text-[var(--signal-strong)]">{ev.type}</span>
-              <span className="text-muted-foreground">{ev.agent}</span>
-              <span className="text-foreground/85">{ev.target}</span>
+          <div key={ev.id} className="flex items-center justify-between gap-2 px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Activity className="size-3 shrink-0 text-[var(--signal)]" aria-hidden />
+              <span className="shrink-0 text-[var(--signal-strong)]">{ev.type}</span>
+              <span className="hidden shrink-0 text-muted-foreground sm:inline">{ev.agent}</span>
+              <span className="truncate text-foreground/85">{ev.target}</span>
             </div>
-            <span className="tnum text-muted-foreground">{ev.ms}</span>
+            <span className="shrink-0 tnum text-muted-foreground">{ev.ms}</span>
           </div>
         ))}
       </div>
@@ -541,29 +526,22 @@ export function FeatureShowcase() {
                   tabIndex={isSelected ? 0 : -1}
                   onClick={() => select(index)}
                   onKeyDown={(e) => handleKeyDown(e, index)}
-                  className={`group relative flex flex-col gap-1.5 px-5 py-4 text-left transition-colors sm:px-6 sm:py-5 ${
-                    isSelected ? "bg-[#0f141c]" : "bg-transparent hover:bg-[#0d1118]"
+                  className={`group flex flex-col gap-1.5 px-5 py-4 text-left transition-colors sm:px-6 sm:py-5 ${
+                    isSelected ? "bg-[#0f151d]" : "bg-transparent hover:bg-[#0d1118]"
                   }`}
                 >
-                  <span
-                    aria-hidden
-                    className={`absolute inset-y-0 left-0 w-[2px] transition-opacity ${
-                      isSelected ? "bg-[var(--signal)] opacity-100" : "bg-[var(--signal)] opacity-0 group-hover:opacity-35"
-                    }`}
-                  />
                   <div className="flex items-center gap-2.5">
                     <span
-                      className={`font-mono text-[11px] tnum ${
-                        isSelected ? "text-[var(--signal)]" : "text-muted-foreground"
+                      aria-hidden
+                      className={`size-1.5 shrink-0 rounded-full transition-colors ${
+                        isSelected ? "bg-[var(--signal)]" : "bg-[var(--border)] group-hover:bg-muted-foreground"
                       }`}
-                    >
-                      {cap.index}
-                    </span>
+                    />
                     <span className="font-display text-[16px] font-medium tracking-[-0.015em] text-foreground">
                       {cap.title}
                     </span>
                   </div>
-                  <p className="pl-7 text-[13.5px] leading-relaxed text-muted-foreground">
+                  <p className="pl-4 text-[13.5px] leading-relaxed text-muted-foreground">
                     {cap.summary}
                   </p>
                 </button>
@@ -576,23 +554,23 @@ export function FeatureShowcase() {
             id={`cap-panel-${active.id}`}
             role="tabpanel"
             aria-labelledby={`cap-tab-${active.id}`}
-            className="flex flex-col bg-[#0d1016] p-5 sm:p-7"
+            className="flex min-w-0 flex-col bg-[#0d1016] p-5 sm:p-7"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-4">
-              <div>
-                <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--signal)]">
-                  {active.index} · {active.tag}
+            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border)] pb-4">
+              <div className="min-w-0">
+                <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--signal)]">
+                  {active.tag}
                 </p>
                 <h3 className="mt-1 font-display text-[20px] font-medium tracking-[-0.02em] text-foreground">
                   {active.title}
                 </h3>
               </div>
-              <span className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
+              <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted-foreground">
                 Interactive preview
               </span>
             </div>
 
-            <div className="mt-5">
+            <div className="mt-5 min-w-0">
               <AnimatePresence mode="wait">
                 <motion.div
                   key={active.id}
