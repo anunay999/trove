@@ -87,38 +87,83 @@ export function defaultUtilityModel(provider: LlmProvider): string {
   return provider.openRouter ? "openai/gpt-4o-mini" : "gpt-4o-mini";
 }
 
+const LLM_RETRY_DELAYS_MS = [250, 750];
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+function isTransientFetchError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "TimeoutError" || error.name === "AbortError") return false;
+  return error instanceof TypeError || /fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR/i.test(error.message);
+}
+
 /**
  * POST one chat-completions request and return the response, or throw an error
- * carrying the provider's own words. Every LLM caller goes through here, so a
- * call never leaves without a deadline (a hung provider used to hold a reconcile
- * job, and its lease heartbeat, forever).
+ * carrying the provider's own words. Retries transient transport drops and
+ * 429/502/503/504 responses within the caller's deadline.
  */
 export async function llmFetch(
   provider: LlmProvider,
   request: { label: string; model: string; body: Record<string, unknown>; timeoutMs: number; signal?: AbortSignal },
 ): Promise<Response> {
-  const deadline = AbortSignal.timeout(request.timeoutMs);
-  const response = await fetch(`${provider.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${provider.apiKey}`,
-      // OpenRouter attributes requests to an app when these are present and
-      // ignores them otherwise, so they cost nothing to send unconditionally.
-      "http-referer": "https://mytrove.in",
-      "x-title": "Trove",
-    },
-    signal: request.signal ? AbortSignal.any([request.signal, deadline]) : deadline,
-    body: JSON.stringify({ model: request.model, ...request.body }),
-  });
-  if (!response.ok) {
+  const startedAt = Date.now();
+  const payload = JSON.stringify({ model: request.model, ...request.body });
+
+  for (let attempt = 0; ; attempt += 1) {
+    const remainingMs = request.timeoutMs - (Date.now() - startedAt);
+    if (remainingMs <= 0) {
+      throw new Error(`${request.label}: ${request.model} timed out after ${request.timeoutMs}ms`);
+    }
+    const deadline = AbortSignal.timeout(remainingMs);
+    let response: Response;
+    try {
+      response = await fetch(`${provider.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${provider.apiKey}`,
+          // OpenRouter attributes requests to an app when these are present and
+          // ignores them otherwise, so they cost nothing to send unconditionally.
+          "http-referer": "https://mytrove.in",
+          "x-title": "Trove",
+        },
+        signal: request.signal ? AbortSignal.any([request.signal, deadline]) : deadline,
+        body: payload,
+      });
+    } catch (error) {
+      const delay = LLM_RETRY_DELAYS_MS[attempt];
+      if (
+        delay !== undefined &&
+        !request.signal?.aborted &&
+        isTransientFetchError(error) &&
+        request.timeoutMs - (Date.now() - startedAt) > delay + 1_000
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      throw error;
+    }
+
+    if (response.ok) return response;
+
+    const detail = providerErrorMessage(await response.text().catch(() => ""));
+    const delay = LLM_RETRY_DELAYS_MS[attempt];
+    if (
+      delay !== undefined &&
+      !request.signal?.aborted &&
+      isRetryableStatus(response.status) &&
+      request.timeoutMs - (Date.now() - startedAt) > delay + 1_000
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      continue;
+    }
     // A bare status is undiagnosable: an OpenRouter 403 is usually a data
     // policy that leaves no endpoint for the chosen model, which reads exactly
     // like a revoked key until you can see the body.
-    const detail = providerErrorMessage(await response.text().catch(() => ""));
     throw new Error(`${request.label}: ${request.model} responded ${response.status}${detail ? ` — ${detail}` : ""}`);
   }
-  return response;
 }
 
 /** One non-streaming, JSON-object reply: the shape the reranker and the judge both ask for. */

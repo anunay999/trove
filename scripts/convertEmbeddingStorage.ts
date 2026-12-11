@@ -169,8 +169,9 @@ const elapsed = (): string => `${((Date.now() - started) / 1000).toFixed(1)}s`;
 // it (migration 016 measured 481 MB -> 996 MB). Dropping first is strictly
 // cheaper; searches fall back to an exact scan until step 4.
 if (needsBackfill && before.hnswIndex) {
-  log("dropping embedding_hnsw_idx for the duration of the backfill");
+  log("dropping HNSW indexes for the duration of the backfill");
   await client.query("drop index if exists embedding_hnsw_idx");
+  await client.query("drop index if exists embedding_node_rev_hnsw_idx");
 }
 
 // Step 2. Resumable by construction: the predicate IS the progress marker, so
@@ -206,6 +207,8 @@ if (needsBackfill) {
 // space left by the retired per-line vectors, and the halved column.
 if (needsHalfvec) {
   log(`rewriting embedding.embedding to halfvec(1536) (${elapsed()})`);
+  await client.query("drop index if exists embedding_hnsw_idx");
+  await client.query("drop index if exists embedding_node_rev_hnsw_idx");
   await client.query("alter table embedding alter column embedding type halfvec(1536) using embedding::halfvec(1536)");
   log(`rewrite done (${elapsed()})`);
 }
@@ -217,7 +220,9 @@ log(`rebuilding embedding_hnsw_idx (parallel workers ${parallelWorkers}, mainten
 await client.query(`set max_parallel_maintenance_workers = ${parallelWorkers}`);
 await client.query(`set maintenance_work_mem = '${maintenanceWorkMem}'`);
 await client.query("drop index if exists embedding_hnsw_idx");
+await client.query("drop index if exists embedding_node_rev_hnsw_idx");
 await client.query("create index embedding_hnsw_idx on embedding using hnsw (embedding halfvec_cosine_ops)");
+await client.query("create index embedding_node_rev_hnsw_idx on embedding using hnsw (embedding halfvec_cosine_ops) where owner_table = 'node_revision'");
 if (needsTenantIndex) {
   await client.query("create index if not exists embedding_tenant_idx on embedding(tenant_id)");
 }

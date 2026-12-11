@@ -231,10 +231,26 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
       const angle = Math.min(vertical, Math.atan(Math.tan(vertical) * camera.aspect));
       move(center, Math.max(ids ? 150 : 180, radius / Math.sin(angle) * 1.12), automatic);
     };
+    const edgePairs = new Uint32Array(edges.length * 2);
+    for (let i = 0; i < edges.length; i++) {
+      edgePairs[i * 2] = index.get(edges[i].fromNodeId)!;
+      edgePairs[i * 2 + 1] = index.get(edges[i].toNodeId)!;
+    }
+    const mutedTint = new Color();
+    const citedTint = new Color();
+    let controlsMoving = false;
+    let renderScheduled = false;
+    const scheduleRender = () => {
+      if (!alive || renderScheduled) return;
+      renderScheduled = true;
+      frame = requestAnimationFrame(animate);
+    };
+
     const interrupt = () => {
       travel.interrupt(); flight = null; packed = undefined; fitted = true;
       travelNodeId = null; styleDirty = true;
       setTravelLabel(current.current.highlights ? "Exploring freely" : null);
+      scheduleRender();
     };
     const update = () => {
       styleDirty = true;
@@ -252,6 +268,7 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
         }
       }
       if (current.current.reducedMotion) { flight = null; travel.interrupt(); }
+      scheduleRender();
     };
     runtime.current = {
       focus(id) {
@@ -260,11 +277,12 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
         interrupt();
         const node = nodes[i];
         move(new Vector3(node.x, node.y, node.z), 190);
+        scheduleRender();
       },
       fit(ids) {
-        if (ids && current.current.highlights !== null) { packed = ids; return; }
+        if (ids && current.current.highlights !== null) { packed = ids; scheduleRender(); return; }
         // Panel resize may reframe, but does not take over an active user orbit.
-        if (!travel.interrupted) fit(ids);
+        if (!travel.interrupted) { fit(ids); scheduleRender(); }
       },
       resize(w, h) {
         container.style.width = `${Math.max(1, w)}px`;
@@ -274,54 +292,79 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
         camera.updateProjectionMatrix();
         nodeMaterial.uniforms.projectionScale.value = Math.max(1, h) / (2 * Math.tan(camera.fov * Math.PI / 360));
         activeMaterial.resolution.set(Math.max(1, w), Math.max(1, h));
+        scheduleRender();
       }, update,
     };
     runtime.current.resize(current.current.width, current.current.height);
     update();
 
+    const syncActiveEdges = () => {
+      for (let i = 0; i < activeEdges.length; i++) {
+        const base = activeEdges[i] * 6;
+        const dst = i * 6;
+        activePositions[dst] = edgePositions[base];
+        activePositions[dst + 1] = edgePositions[base + 1];
+        activePositions[dst + 2] = edgePositions[base + 2];
+        activePositions[dst + 3] = edgePositions[base + 3];
+        activePositions[dst + 4] = edgePositions[base + 4];
+        activePositions[dst + 5] = edgePositions[base + 5];
+      }
+      activeGeometry.instanceCount = activeEdges.length;
+      activeGeometry.attributes.instanceStart.needsUpdate = true;
+      activeGeometry.attributes.instanceEnd.needsUpdate = true;
+    };
+
     const drawPositions = () => {
-      nodes.forEach((node, i) => { positions[i * 3] = node.x; positions[i * 3 + 1] = node.y; positions[i * 3 + 2] = node.z; });
-      edges.forEach((edge, i) => {
-        const a = nodes[index.get(edge.fromNodeId)!], b = nodes[index.get(edge.toNodeId)!];
-        edgePositions[i * 6] = a.x; edgePositions[i * 6 + 1] = a.y; edgePositions[i * 6 + 2] = a.z;
-        edgePositions[i * 6 + 3] = b.x; edgePositions[i * 6 + 4] = b.y; edgePositions[i * 6 + 5] = b.z;
-      });
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        positions[i * 3] = node.x; positions[i * 3 + 1] = node.y; positions[i * 3 + 2] = node.z;
+      }
+      for (let i = 0; i < edges.length; i++) {
+        const a = nodes[edgePairs[i * 2]], b = nodes[edgePairs[i * 2 + 1]];
+        const base = i * 6;
+        edgePositions[base] = a.x; edgePositions[base + 1] = a.y; edgePositions[base + 2] = a.z;
+        edgePositions[base + 3] = b.x; edgePositions[base + 4] = b.y; edgePositions[base + 5] = b.z;
+      }
       nodeGeometry.attributes.position.needsUpdate = true;
       edgeGeometry.attributes.position.needsUpdate = true;
-      nodeGeometry.computeBoundingSphere();
+      if (activeEdges.length > 0) syncActiveEdges();
     };
     const drawStyles = () => {
       const state = current.current;
       activeEdges.length = 0;
       activeMaterial.color.set(state.dark ? "#68d2a9" : "#257e62");
       signalMaterial.uniforms.ink.value.set(state.dark ? "#9bf1cd" : "#145d47");
-      nodes.forEach((node, i) => {
+      mutedTint.set(state.dark ? "#8baaa1" : "#82908a");
+      citedTint.set(state.dark ? "#e4b264" : "#c99430");
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
         const lit = state.highlights?.get(node.id);
         const dimmed = (state.focusType !== null && state.focusType !== node.type) ||
           (state.selectedId !== null && node.id !== state.selectedId && !state.neighborIds.has(node.id)) ||
           (state.highlights !== null && !lit);
-        ink.set(typeColor(node.type, state.dark)).lerp(new Color(state.dark ? "#8baaa1" : "#82908a"), 0.2);
-        if (lit?.state === "cited") ink.lerp(new Color(state.dark ? "#e4b264" : "#c99430"), 0.22);
+        ink.set(typeColor(node.type, state.dark)).lerp(mutedTint, 0.2);
+        if (lit?.state === "cited") ink.lerp(citedTint, 0.22);
         if (dimmed) ink.lerp(background, 0.6);
-        colors.set([ink.r, ink.g, ink.b], i * 3);
+        const c = i * 3;
+        colors[c] = ink.r; colors[c + 1] = ink.g; colors[c + 2] = ink.b;
         radii[i] = 5.8 + Math.min(1.6, Math.sqrt(node.degree) * 0.4) + (lit ? 0.7 : 0) + (node.id === state.selectedId || node.id === travelNodeId ? 1.5 : node.id === hoveredId ? 0.7 : 0);
         emphasis[i] = node.id === state.selectedId || node.id === travelNodeId ? 4 : lit?.state === "cited" ? 3 : lit?.state === "packed" ? 2 : lit || node.id === hoveredId ? 1 : 0;
-      });
-      edges.forEach((edge, i) => {
+      }
+      for (let i = 0; i < edges.length; i++) {
+        const edge = edges[i];
         const lit = state.highlights?.has(edge.fromNodeId) && state.highlights.has(edge.toNodeId);
         if (lit) activeEdges.push(i);
         ink.set(lit ? (state.dark ? "#6dccaa" : "#318b70") : (state.dark ? "#567e70" : "#899e95"));
         if (state.highlights !== null && !lit) ink.lerp(background, 0.75);
-        edgeColors.set([ink.r, ink.g, ink.b, ink.r, ink.g, ink.b], i * 6);
-      });
-      for (const attribute of ["color", "radius", "emphasis"]) nodeGeometry.attributes[attribute].needsUpdate = true;
+        const c = i * 6;
+        edgeColors[c] = ink.r; edgeColors[c + 1] = ink.g; edgeColors[c + 2] = ink.b;
+        edgeColors[c + 3] = ink.r; edgeColors[c + 4] = ink.g; edgeColors[c + 5] = ink.b;
+      }
+      nodeGeometry.attributes.color.needsUpdate = true;
+      nodeGeometry.attributes.radius.needsUpdate = true;
+      nodeGeometry.attributes.emphasis.needsUpdate = true;
       edgeGeometry.attributes.color.needsUpdate = true;
-      activeEdges.forEach((edgeIndex, i) => {
-        for (let axis = 0; axis < 6; axis++) activePositions[i * 6 + axis] = edgePositions[edgeIndex * 6 + axis];
-      });
-      activeGeometry.instanceCount = activeEdges.length;
-      activeGeometry.attributes.instanceStart.needsUpdate = true;
-      activeGeometry.attributes.instanceEnd.needsUpdate = true;
+      syncActiveEdges();
       styleDirty = false;
     };
     const pick = (event: PointerEvent) => {
@@ -329,21 +372,22 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
       const x = event.clientX - rect.left, y = event.clientY - rect.top;
       let hit: string | null = null;
       let nearest = Infinity;
-      nodes.forEach((node, i) => {
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
         point.set(node.x, node.y, node.z).applyMatrix4(camera.matrixWorldInverse);
         const depth = -point.z;
-        if (depth <= 0) return;
+        if (depth <= 0) continue;
         const projected = radii[i] * nodeMaterial.uniforms.projectionScale.value / Math.max(1, depth);
         const radius = Math.max(3.5, 54 * (1 - Math.exp(-projected / 54))) / 2;
         point.applyMatrix4(camera.projectionMatrix);
-        if (point.z < -1 || point.z > 1) return;
+        if (point.z < -1 || point.z > 1) continue;
         const dx = (point.x + 1) * rect.width / 2 - x;
         const dy = (1 - point.y) * rect.height / 2 - y;
         // Match the rendered circle, including a small pointer affordance.
         if (dx * dx + dy * dy <= (radius + 2) ** 2 && depth < nearest) {
           hit = node.id; nearest = depth;
         }
-      });
+      }
       return hit;
     };
     let press: { x: number; y: number } | null = null;
@@ -356,29 +400,35 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
         const node = id ? nodes[index.get(id)!] : null;
         setHovered(node?.title ?? null);
         renderer.domElement.style.cursor = id ? "pointer" : "grab";
+        scheduleRender();
       }
     };
     const up = (event: PointerEvent) => {
       if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) < 5) current.current.onSelect(pick(event));
       press = null;
     };
-    const leave = () => { hoveredId = null; setHovered(null); styleDirty = true; };
+    const leave = () => { hoveredId = null; setHovered(null); styleDirty = true; scheduleRender(); };
     const lost = (event: Event) => { event.preventDefault(); alive = false; current.current.onFailure(); };
+    const onControlStart = () => { controlsMoving = true; interrupt(); };
+    const onControlChange = () => { scheduleRender(); };
+    const onControlEnd = () => { controlsMoving = false; scheduleRender(); };
     renderer.domElement.addEventListener("pointerdown", down);
     renderer.domElement.addEventListener("pointermove", over);
     renderer.domElement.addEventListener("pointerup", up);
     renderer.domElement.addEventListener("pointerleave", leave);
     renderer.domElement.addEventListener("wheel", interrupt, { passive: true });
     renderer.domElement.addEventListener("webglcontextlost", lost);
-    controls.addEventListener("start", interrupt);
+    controls.addEventListener("start", onControlStart);
+    controls.addEventListener("change", onControlChange);
+    controls.addEventListener("end", onControlEnd);
 
     const animate = (now: number) => {
+      renderScheduled = false;
       if (!alive) return;
-      frame = requestAnimationFrame(animate);
       if (ticks < 180) {
         // A large graph gets one tick/frame; small graphs settle sooner.
         const batch = nodes.length > 1000 ? 1 : 3;
-        simulation.tick(batch); ticks += batch; drawPositions(); styleDirty = true;
+        simulation.tick(batch); ticks += batch; drawPositions();
       }
       if (!fitted && ticks >= 90 && !travel.active) { fitted = true; fit(); }
       if (styleDirty) drawStyles();
@@ -402,27 +452,35 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
         controls.target.lerpVectors(flight.lookFrom, flight.lookTo, t);
         if (progress >= 1) flight = null;
       }
-      controls.update();
-      const moving = !current.current.reducedMotion && now - lastPromotion < 7000;
+      const damped = controls.update();
+      const moving = !current.current.reducedMotion && activeEdges.length > 0 && now - lastPromotion < 7000;
       signalGeometry.setDrawRange(0, moving ? activeEdges.length : 0);
       if (moving) {
-        activeEdges.forEach((edgeIndex, i) => {
-          const edge = edges[edgeIndex];
-          const a = nodes[index.get(edge.fromNodeId)!], b = nodes[index.get(edge.toNodeId)!];
+        for (let i = 0; i < activeEdges.length; i++) {
+          const edgeIndex = activeEdges[i];
+          const a = nodes[edgePairs[edgeIndex * 2]], b = nodes[edgePairs[edgeIndex * 2 + 1]];
           const t = (now / 1600 + edgeIndex * 0.17) % 1;
           signalPositions[i * 3] = a.x + (b.x - a.x) * t;
           signalPositions[i * 3 + 1] = a.y + (b.y - a.y) * t;
           signalPositions[i * 3 + 2] = a.z + (b.z - a.z) * t;
-        });
+        }
         signalGeometry.attributes.position.needsUpdate = true;
       }
       try { renderer.render(scene, camera); }
-      catch { alive = false; cancelAnimationFrame(frame); current.current.onFailure(); }
+      catch { alive = false; cancelAnimationFrame(frame); current.current.onFailure(); return; }
+
+      // Render on-demand: keep the loop running only while layout, camera, signals, or travel are active.
+      if (ticks < 180 || flight !== null || moving || styleDirty || controlsMoving || damped || (packed !== undefined && !travel.interrupted)) {
+        scheduleRender();
+      }
     };
     drawPositions();
-    frame = requestAnimationFrame(animate);
+    scheduleRender();
     return () => {
       alive = false; cancelAnimationFrame(frame); simulation.stop();
+      controls.removeEventListener("start", onControlStart);
+      controls.removeEventListener("change", onControlChange);
+      controls.removeEventListener("end", onControlEnd);
       runtime.current = null;
       renderer.domElement.removeEventListener("pointerdown", down);
       renderer.domElement.removeEventListener("pointermove", over);

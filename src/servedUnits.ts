@@ -39,8 +39,10 @@ export class ServedUnitLog {
     // evicts whoever has been idle longest rather than whoever arrived first.
     this.buckets.delete(key);
     this.buckets.set(key, bucket);
+    // Entries are kept oldest-first via delete+set, so we stop at the first fresh entry.
     for (const [id, at] of bucket) {
       if (now - at > this.ttlMs) bucket.delete(id);
+      else break;
     }
     for (const id of unitIds) {
       // delete+set refreshes recency AND moves the entry to the young end.

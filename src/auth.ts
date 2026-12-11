@@ -288,10 +288,29 @@ function requestIdFromHeaders(headers: Headers): string {
   return headers.get("x-request-id")?.trim() || globalThis.crypto.randomUUID();
 }
 
-function parseServiceTokens(raw: string | undefined): ServiceToken[] {
-  if (!raw?.trim()) return [];
+const VALID_TROVE_SCOPES = new Set<string>([
+  "graph:admin",
+  "graph:read",
+  "graph:write",
+  "graph:write:capture",
+  "graph:write:update",
+  "graph:write:link",
+  "graph:write:ingest",
+  "graph:export",
+]);
 
-  return raw.split(";").flatMap((entry) => {
+let cachedServiceTokensRaw: string | undefined;
+let cachedServiceTokens: ServiceToken[] = [];
+
+function parseServiceTokens(raw: string | undefined): ServiceToken[] {
+  if (raw === cachedServiceTokensRaw) return cachedServiceTokens;
+  cachedServiceTokensRaw = raw;
+  if (!raw?.trim()) {
+    cachedServiceTokens = [];
+    return cachedServiceTokens;
+  }
+
+  cachedServiceTokens = raw.split(";").flatMap((entry) => {
     const [token, actorId, scopesRaw] = entry.split("|").map((part) => part?.trim());
     if (!token || !actorId || !scopesRaw) return [];
 
@@ -302,19 +321,11 @@ function parseServiceTokens(raw: string | undefined): ServiceToken[] {
 
     return scopes.length > 0 ? [{ token, actorId, scopes }] : [];
   });
+  return cachedServiceTokens;
 }
 
 function isTroveScope(scope: string): scope is TroveScope {
-  return [
-    "graph:admin",
-    "graph:read",
-    "graph:write",
-    "graph:write:capture",
-    "graph:write:update",
-    "graph:write:link",
-    "graph:write:ingest",
-    "graph:export",
-  ].includes(scope);
+  return VALID_TROVE_SCOPES.has(scope);
 }
 
 function hasScope(scopes: TroveScope[], required: TroveScope): boolean {

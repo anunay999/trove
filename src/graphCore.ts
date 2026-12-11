@@ -592,7 +592,7 @@ export type GraphStore = {
   readView(input: ReadViewInput, context?: GraphOperationContext): MaybePromise<GraphViewSnapshot | null>;
   deleteView(input: DeleteViewInput, context?: GraphOperationContext): MaybePromise<{ deleted: boolean; view: GraphView | null }>;
   exportMarkdown(context?: GraphOperationContext): MaybePromise<Record<string, string>>;
-  exportGraph(context?: GraphOperationContext): MaybePromise<GraphSnapshot>;
+  exportGraph(context?: GraphOperationContext, options?: { includeContent?: boolean; includeViews?: boolean }): MaybePromise<GraphSnapshot>;
   enqueueJob(input: EnqueueJobInput, context?: GraphOperationContext): MaybePromise<GraphJob>;
   jobs(input?: ListJobsInput, context?: GraphOperationContext): MaybePromise<GraphJob[]>;
   runJob(input?: RunJobInput, context?: GraphOperationContext): MaybePromise<GraphJob | null>;

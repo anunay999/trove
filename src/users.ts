@@ -65,14 +65,61 @@ function mapUser(row: Record<string, unknown>): AppUser {
   };
 }
 
+const AUTH_CACHE_TTL_MS = 30_000;
+const AUTH_CACHE_CAP = 1_000;
+
+function setBoundedCache<T>(
+  cache: Map<string, { value: T; expires: number }>,
+  key: string,
+  value: T,
+  ttlMs = AUTH_CACHE_TTL_MS,
+  cap = AUTH_CACHE_CAP,
+): void {
+  const now = Date.now();
+  cache.delete(key);
+  cache.set(key, { value, expires: now + ttlMs });
+  if (cache.size > cap) {
+    for (const [k, entry] of cache) {
+      if (entry.expires <= now) cache.delete(k);
+    }
+    while (cache.size > cap) {
+      const oldest = cache.keys().next();
+      if (oldest.done) break;
+      cache.delete(oldest.value);
+    }
+  }
+}
+
 export class UserStore {
   private pool: pg.Pool;
+  private ownsPool: boolean;
+  private apiKeyCache = new Map<string, { value: (ResolvedApiKey & { keyId: string }) | null; expires: number }>();
+  private apiKeyInFlight = new Map<string, Promise<(ResolvedApiKey & { keyId: string }) | null>>();
+  private spacesInFlight = new Map<string, Promise<Spaces>>();
 
-  constructor(options: { connectionString: string }) {
-    this.pool = new Pool({ connectionString: options.connectionString, max: 4, keepAlive: true });
-    this.pool.on("error", (error) => {
-      console.error("[pg-pool] idle client error:", error.message);
-    });
+  constructor(options: { connectionString: string; pool?: pg.Pool }) {
+    if (options.pool) {
+      this.pool = options.pool;
+      this.ownsPool = false;
+    } else {
+      this.pool = new Pool({
+        connectionString: options.connectionString,
+        max: 4,
+        keepAlive: true,
+        connectionTimeoutMillis: 10_000,
+        idleTimeoutMillis: 30_000,
+      });
+      this.ownsPool = true;
+      this.pool.on("error", (error) => {
+        console.error("[pg-pool] idle client error:", error.message);
+      });
+    }
+  }
+
+  private invalidateApiKeysForUser(userId: string): void {
+    for (const [hash, entry] of this.apiKeyCache) {
+      if (entry.value?.userId === userId) this.apiKeyCache.delete(hash);
+    }
   }
 
   async ensureUser(
@@ -105,7 +152,10 @@ export class UserStore {
 
   async userByClerkId(clerkUserId: string): Promise<AppUser | null> {
     const result = await this.pool.query("select * from app_user where clerk_user_id = $1", [clerkUserId]);
-    return result.rowCount === 0 ? null : mapUser(result.rows[0]);
+    if (result.rowCount === 0) return null;
+    const mapped = mapUser(result.rows[0]);
+    this.invalidateApiKeysForUser(mapped.id);
+    return mapped;
   }
 
   async listUsers(): Promise<AppUser[]> {
@@ -138,27 +188,43 @@ export class UserStore {
    * or no longer a member of it, means the personal tenant.
    */
   async spacesFor(userId: string): Promise<Spaces> {
-    const result = await this.pool.query(
-      `select t.id as tenant_id, t.clerk_org_id, p.id as private_id, s.id as shared_id
-       from app_user u
-       join tenant t on t.id = u.active_tenant_id
-       join tenant_member m on m.tenant_id = t.id and m.user_id = u.id
-       join space p on p.tenant_id = t.id and p.kind = 'private' and p.user_id = u.id
-       left join space s on s.tenant_id = t.id and s.kind = 'shared'
-       where u.id = $1`,
-      [userId],
-    );
-    const row = result.rows[0];
-    if (!row) {
-      const personal = await this.pool.query("select id from tenant where personal_user_id = $1", [userId]);
-      return { tenantId: personal.rows[0] ? String(personal.rows[0].id) : null, clerkOrgId: null, ownerId: userId, sharedOwnerIds: [] };
-    }
-    return {
-      tenantId: String(row.tenant_id),
-      clerkOrgId: String(row.clerk_org_id),
-      ownerId: String(row.private_id),
-      sharedOwnerIds: row.shared_id ? [String(row.shared_id)] : [],
-    };
+    // Coalesce concurrent requests via singleflight, without cross-request TTL
+    // caching so org switches / removals made on another replica take effect immediately.
+    const inflight = this.spacesInFlight.get(userId);
+    if (inflight) return inflight;
+
+    const promise = (async (): Promise<Spaces> => {
+      const result = await this.pool.query(
+        `select t.id as tenant_id, t.clerk_org_id, p.id as private_id, s.id as shared_id,
+                pt.id as personal_tenant_id
+         from app_user u
+         left join tenant t on t.id = u.active_tenant_id
+         left join tenant_member m on m.tenant_id = t.id and m.user_id = u.id
+         left join space p on p.tenant_id = m.tenant_id and p.kind = 'private' and p.user_id = u.id
+         left join space s on s.tenant_id = m.tenant_id and s.kind = 'shared'
+         left join tenant pt on pt.personal_user_id = u.id
+         where u.id = $1`,
+        [userId],
+      );
+      const row = result.rows[0];
+      return row && row.private_id
+        ? {
+            tenantId: String(row.tenant_id),
+            clerkOrgId: row.clerk_org_id == null ? null : String(row.clerk_org_id),
+            ownerId: String(row.private_id),
+            sharedOwnerIds: row.shared_id ? [String(row.shared_id)] : [],
+          }
+        : {
+            tenantId: row?.personal_tenant_id ? String(row.personal_tenant_id) : null,
+            clerkOrgId: null,
+            ownerId: userId,
+            sharedOwnerIds: [],
+          };
+    })().finally(() => {
+      this.spacesInFlight.delete(userId);
+    });
+    this.spacesInFlight.set(userId, promise);
+    return promise;
   }
 
   /** Make a Clerk organization the user's active tenant, provisioning its rows on first sight. */
@@ -240,7 +306,10 @@ export class UserStore {
        returning *`,
       [clerkUserId, status, actingAdminId],
     );
-    return result.rowCount === 0 ? null : mapUser(result.rows[0]);
+    if (result.rowCount === 0) return null;
+    const mapped = mapUser(result.rows[0]);
+    this.invalidateApiKeysForUser(mapped.id);
+    return mapped;
   }
 
   async createApiKey(
@@ -294,40 +363,88 @@ export class UserStore {
 
   async revokeApiKey(userId: string, keyId: string): Promise<boolean> {
     const result = await this.pool.query(
-      "update user_api_key set revoked_at = now() where id = $1 and user_id = $2 and revoked_at is null",
+      "update user_api_key set revoked_at = now() where id = $1 and user_id = $2 and revoked_at is null returning key_hash",
       [keyId, userId],
     );
-    return (result.rowCount ?? 0) > 0;
+    if ((result.rowCount ?? 0) > 0) {
+      const hash = result.rows[0]?.key_hash;
+      if (hash) this.apiKeyCache.delete(String(hash));
+      else this.invalidateApiKeysForUser(userId);
+      return true;
+    }
+    return false;
   }
 
   async resolveApiKey(secret: string): Promise<ResolvedApiKey | null> {
     if (!secret.startsWith("trove_")) return null;
-    const result = await this.pool.query(
-      `select k.id, k.user_id, k.scopes, u.clerk_user_id, u.status
-       from user_api_key k
-       join app_user u on u.id = k.user_id
-       where k.key_hash = $1 and k.revoked_at is null`,
-      [sha256(secret)],
-    );
-    if (result.rowCount === 0) return null;
-    const row = result.rows[0];
-    if (row.status !== "active") return null;
-    void this.pool.query("update user_api_key set last_used_at = now() where id = $1", [row.id]).catch(() => {});
-    return {
-      userId: String(row.user_id),
-      actorId: String(row.clerk_user_id),
-      scopes: row.scopes as TroveScope[],
-      status: row.status as AppUser["status"],
+    const hash = sha256(secret);
+    const touchLastUsed = (keyId: string) => {
+      // Debounce last_used_at in SQL to avoid hot-row lock/WAL churn on agent bursts.
+      void this.pool
+        .query(
+          "update user_api_key set last_used_at = now() where id = $1 and (last_used_at is null or last_used_at < now() - interval '5 minutes')",
+          [keyId],
+        )
+        .catch(() => {});
     };
+
+    const cached = this.apiKeyCache.get(hash);
+    if (cached && cached.expires > Date.now()) {
+      if (!cached.value) return null;
+      touchLastUsed(cached.value.keyId);
+      const { keyId: _keyId, ...resolved } = cached.value;
+      return resolved;
+    }
+
+    let promise = this.apiKeyInFlight.get(hash);
+    if (!promise) {
+      promise = (async () => {
+        const result = await this.pool.query(
+          `select k.id, k.user_id, k.scopes, u.clerk_user_id, u.status
+           from user_api_key k
+           join app_user u on u.id = k.user_id
+           where k.key_hash = $1 and k.revoked_at is null`,
+          [hash],
+        );
+        if (result.rowCount === 0) {
+          setBoundedCache(this.apiKeyCache, hash, null, 5_000);
+          return null;
+        }
+        const row = result.rows[0];
+        if (row.status !== "active") {
+          setBoundedCache(this.apiKeyCache, hash, null, 5_000);
+          return null;
+        }
+        const entry = {
+          keyId: String(row.id),
+          userId: String(row.user_id),
+          actorId: String(row.clerk_user_id),
+          scopes: row.scopes as TroveScope[],
+          status: row.status as AppUser["status"],
+        };
+        setBoundedCache(this.apiKeyCache, hash, entry);
+        return entry;
+      })().finally(() => {
+        this.apiKeyInFlight.delete(hash);
+      });
+      this.apiKeyInFlight.set(hash, promise);
+    }
+
+    const entry = await promise;
+    if (!entry) return null;
+    touchLastUsed(entry.keyId);
+    const { keyId: _keyId, ...resolved } = entry;
+    return resolved;
   }
 
   /** Remove smoke users (and their keys via cascade) created by test suites. */
   async cleanupSmoke(clerkIdPrefix: string): Promise<void> {
     if (!clerkIdPrefix) return;
     await this.pool.query("delete from app_user where clerk_user_id like $1", [`${clerkIdPrefix}%`]);
+    this.apiKeyCache.clear();
   }
 
   async close(): Promise<void> {
-    await this.pool.end();
+    if (this.ownsPool) await this.pool.end();
   }
 }

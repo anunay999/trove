@@ -10,6 +10,7 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import { Hono, type Context as HonoContext } from "hono";
+import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { getSkill, llmsTxt, loadMcpSkillCatalog, skillsIndexMarkdown } from "./skills.js";
 import { z } from "zod";
@@ -60,6 +61,7 @@ import {
   createClerkResolver,
   createOAuthResolver,
   createServiceOwnerResolver,
+  createSpacesResolver,
 } from "./clerkAuth.js";
 import {
   buildProtectedResourceMetadata,
@@ -67,7 +69,7 @@ import {
   resourceMetadataUrl,
 } from "./oauthMetadata.js";
 import { createGraphStore } from "./createStore.js";
-import { EdgeValidityConflictError, ownerScope } from "./graphCore.js";
+import { EdgeValidityConflictError, ownerScope, type GraphEvent } from "./graphCore.js";
 import { isSmokeEvent } from "./events.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
@@ -92,25 +94,38 @@ import {
 } from "./mcpTasks.js";
 import { createTroveMcpServer } from "./mcpTools.js";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
+import { PgGraphStore } from "./pgStore.js";
 import { troveTools, visibleTiers } from "./toolDefinitions.js";
 import { UserStore, type ApiKeySummary } from "./users.js";
 import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
 
 const app = new Hono();
+const compressMiddleware = compress();
+// Compress JSON API responses and static assets (skips SSE streams like /v1/chat and /mcp).
+app.use("*", async (context, next) => {
+  const path = context.req.path;
+  if (path === "/v1/chat" || path === "/mcp") {
+    return next();
+  }
+  return compressMiddleware(context, next);
+});
 const { store, driver } = createGraphStore();
 const chatModel = createGraphChatModelFromEnv();
+
+const sharedPool = store instanceof PgGraphStore ? store.getPool() : undefined;
 
 // User accounts and per-user API keys need Postgres; without it (in-memory
 // dev store) the Clerk/key resolvers stay off and env tokens rule alone.
 const userStore = process.env.DATABASE_URL
-  ? new UserStore({ connectionString: process.env.DATABASE_URL })
+  ? new UserStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
   : null;
 const authResolvers: AuthResolvers = {};
 if (userStore) {
-  authResolvers.resolveApiKey = createApiKeyResolver(userStore);
+  const sharedResolveSpaces = createSpacesResolver(userStore);
+  authResolvers.resolveApiKey = createApiKeyResolver(userStore, sharedResolveSpaces);
   const clerkResolver = createClerkResolver(userStore);
   if (clerkResolver) authResolvers.resolveClerkToken = clerkResolver;
-  const oauthResolver = createOAuthResolver(userStore);
+  const oauthResolver = createOAuthResolver(userStore, sharedResolveSpaces);
   if (oauthResolver) authResolvers.resolveOAuthToken = oauthResolver;
   authResolvers.resolveServiceOwnerId = createServiceOwnerResolver(userStore);
 }
@@ -146,7 +161,7 @@ app.use("/mcp", cors({
 // the handler's documented authInfo pass-through: the SDK never reads
 // Authorization itself.
 const taskStore = process.env.DATABASE_URL
-  ? new McpTaskStore({ connectionString: process.env.DATABASE_URL })
+  ? new McpTaskStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
   : null;
 
 /** Identity the server stamps in every result's _meta (2026-07-28 SHOULD). */
@@ -424,12 +439,20 @@ app.get("/v1/graph", async (context) => {
   if (auth instanceof Response) return auth;
   const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team", "all"]);
   if (scope instanceof Response) return scope;
-  if (!scope.team) return context.json(await store.exportGraph(scope.own));
-  const team = await store.exportGraph(scope.team);
-  const teamNodeIds = team.nodes.map((node) => node.id);
-  if (scope.choice === "team") return context.json({ ...team, teamNodeIds });
+  // The web graph reads full node bodies lazily on click via /v1/read; omitting
+  // nr.content here cuts multi-MB payloads by >90%. Pass ?include=content if needed.
+  const exportOpts = { includeContent: context.req.query("include") === "content" };
+  if (!scope.team) return context.json(await store.exportGraph(scope.own, exportOpts));
+  if (scope.choice === "team") {
+    const team = await store.exportGraph(scope.team, exportOpts);
+    return context.json({ ...team, teamNodeIds: team.nodes.map((node) => node.id) });
+  }
   // Each edge lives in one space; a private one may point at a team memory, and the union holds both ends.
-  const mine = await store.exportGraph(scope.own);
+  const [mine, team] = await Promise.all([
+    store.exportGraph(scope.own, exportOpts),
+    store.exportGraph(scope.team, exportOpts),
+  ]);
+  const teamNodeIds = team.nodes.map((node) => node.id);
   return context.json({ nodes: [...mine.nodes, ...team.nodes], edges: [...mine.edges, ...team.edges], views: mine.views, teamNodeIds });
 });
 
@@ -441,13 +464,13 @@ app.get("/v1/stats", async (context) => {
   const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team"]);
   if (scope instanceof Response) return scope;
   const owner = scope.team ?? scope.own;
-  const [snapshot, jobList, lintReport, latest, sourceRows, memoryDays] = await Promise.all([
-    store.exportGraph(owner),
+  const [snapshot, jobList, lintReport, sourceRows, memoryDays, eventStats] = await Promise.all([
+    store.exportGraph(owner, { includeContent: false }),
     store.jobs({ limit: 100 }, owner),
     store.lint(owner),
-    store.timeline(owner),
     store.sources({ limit: 5000 }, owner),
     store.memoryDays(owner),
+    store.eventStats(owner),
   ]);
 
   // Two honest readings of the same rows. Domain time answers "when is this
@@ -455,12 +478,6 @@ app.get("/v1/stats", async (context) => {
   // did I add it". They diverge by months on an imported vault, and a chart
   // that only knows the first reads as broken to someone who just imported.
   const sourceDays = sourceDaySeries(sourceRows);
-
-  // Whole-log rollups come from an aggregate, not from paging the feed. The
-  // paged version stopped after 10,000 events and reported zero for every day
-  // it never reached, so the cadence chart went blank for the most recent week
-  // while writes were still landing.
-  const eventStats = await store.eventStats(owner);
 
   // Newest first: jobs come back most-recent-first, so the first match is the
   // current answer and an older run must never overwrite it.
@@ -499,7 +516,7 @@ app.get("/v1/stats", async (context) => {
   // memory writes. Read newest-first so recency never depends on how far any
   // forward walk got (the log outgrew that window once already).
   const JOB_ACTIONS = new Set(["enqueue_job", "run_job", "fail_job"]);
-  const recentEvents: typeof latest = [];
+  const recentEvents: GraphEvent[] = [];
   let recentCursor: string | undefined;
   for (let page = 0; page < 5 && recentEvents.length < 12; page += 1) {
     const recentPage = await store.events({

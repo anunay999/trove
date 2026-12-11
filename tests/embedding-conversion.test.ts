@@ -93,10 +93,12 @@ async function buildDatabase(name: string, shape: Shape): Promise<string> {
     await applyMigrations(client, fileURLToPath(new URL("../db/migrations/", import.meta.url)));
     if (shape === "legacy") {
       await client.query("drop index if exists embedding_hnsw_idx");
+      await client.query("drop index if exists embedding_node_rev_hnsw_idx");
       await client.query("drop index if exists embedding_tenant_idx");
       await client.query("alter table embedding alter column embedding type vector(1536) using embedding::vector(1536)");
       await client.query("alter table embedding drop column tenant_id");
       await client.query("create index embedding_hnsw_idx on embedding using hnsw (embedding vector_cosine_ops)");
+      await client.query("create index embedding_node_rev_hnsw_idx on embedding using hnsw (embedding vector_cosine_ops) where owner_table = 'node_revision'");
     }
   });
   return connectionString;
