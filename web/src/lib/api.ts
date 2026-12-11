@@ -465,6 +465,71 @@ export type GraphChatHistoryMessage = {
  * reads the SSE frames off a fetch body itself. Aborting `signal` cancels the
  * reader, which is what tells the server to abort the model call.
  */
+export type LimitMetric = "notes" | "import_bytes" | "recalls" | "chats";
+
+export type PlanLimitPayload = {
+  code: "plan_limit";
+  plan: string;
+  metric: LimitMetric;
+  used: number;
+  limit: number;
+  resetsAt?: string;
+  message: string;
+};
+
+/** Typed 402 plan-limit error so UI surfaces can render structured recovery actions. */
+export class PlanLimitClientError extends Error {
+  readonly code = "plan_limit" as const;
+  readonly plan: string;
+  readonly metric: LimitMetric;
+  readonly used: number;
+  readonly limit: number;
+  readonly resetsAt?: string;
+
+  constructor(payload: PlanLimitPayload) {
+    super(payload.message);
+    this.name = "PlanLimitClientError";
+    this.plan = payload.plan;
+    this.metric = payload.metric;
+    this.used = payload.used;
+    this.limit = payload.limit;
+    if (payload.resetsAt) this.resetsAt = payload.resetsAt;
+  }
+}
+
+function parsePlanLimitError(status: number, rawBody: string, fallbackMessage: string): PlanLimitClientError | null {
+  if (status !== 402) return null;
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      error?: unknown;
+      message?: unknown;
+      plan?: unknown;
+      metric?: unknown;
+      used?: unknown;
+      limit?: unknown;
+      resetsAt?: unknown;
+    };
+    if (parsed.error !== "plan_limit") return null;
+    const metric = parsed.metric;
+    const validMetric: LimitMetric =
+      metric === "notes" || metric === "import_bytes" || metric === "recalls" || metric === "chats"
+        ? metric
+        : "chats";
+    const payload: PlanLimitPayload = {
+      code: "plan_limit",
+      plan: typeof parsed.plan === "string" ? parsed.plan : "free",
+      metric: validMetric,
+      used: typeof parsed.used === "number" ? parsed.used : 0,
+      limit: typeof parsed.limit === "number" ? parsed.limit : 0,
+      message: typeof parsed.message === "string" ? parsed.message : fallbackMessage,
+      ...(typeof parsed.resetsAt === "string" ? { resetsAt: parsed.resetsAt } : {}),
+    };
+    return new PlanLimitClientError(payload);
+  } catch {
+    return null;
+  }
+}
+
 export async function* streamGraphChat(
   query: string,
   signal: AbortSignal,
@@ -480,6 +545,8 @@ export async function* streamGraphChat(
   if (!response.ok || !response.body) {
     const detail = await response.text().catch(() => "");
     let message = `Graph chat failed (${response.status}).`;
+    const planLimit = parsePlanLimitError(response.status, detail, message);
+    if (planLimit) throw planLimit;
     try {
       const parsed = JSON.parse(detail) as { message?: string; error?: string };
       message = parsed.message ?? parsed.error ?? message;
@@ -693,3 +760,58 @@ export const updateAdminBillingPlan = (
   patch: PlanPatch,
 ): Promise<{ plan: PlanSummary }> =>
   sendJson<{ plan: PlanSummary }>(`/v1/admin/billing/plans/${planId}`, { method: "PUT", body: patch });
+
+// ---- personal-space quota cleanup (src/cleanup.ts) ---------------------------
+
+export type CleanupNoteCategory = "superseded" | "duplicate" | "unused";
+
+export type CleanupNoteCandidate = {
+  nodeId: string;
+  slug: string;
+  title: string;
+  category: CleanupNoteCategory;
+  reason: string;
+  updatedAt: string;
+  accessCount: number;
+};
+
+export type CleanupSourceCandidate = {
+  sourceId: string;
+  title: string;
+  bytes: number;
+  createdAt: string;
+  citedByCount: number;
+};
+
+export type CleanupCandidates = {
+  notes: CleanupNoteCandidate[];
+  sources: CleanupSourceCandidate[];
+  totals: {
+    liveNotes: number;
+    importedBytes: number;
+  };
+};
+
+export const BILLING_UPDATED_EVENT = "trove:billing-updated";
+
+export function notifyBillingUpdated(): void {
+  window.dispatchEvent(new CustomEvent(BILLING_UPDATED_EVENT));
+}
+
+export const fetchCleanupCandidates = (): Promise<CleanupCandidates> =>
+  getJson<CleanupCandidates>("/v1/cleanup/candidates");
+
+export const retireCleanupNotes = (
+  nodeIds: string[],
+  reason?: string,
+): Promise<{ retired: number; skipped: number }> =>
+  sendJson<{ retired: number; skipped: number }>("/v1/cleanup/retire-notes", {
+    body: reason ? { nodeIds, reason } : { nodeIds },
+  });
+
+export const deleteCleanupSources = (
+  sourceIds: string[],
+): Promise<{ deleted: number; freedBytes: number }> =>
+  sendJson<{ deleted: number; freedBytes: number }>("/v1/cleanup/delete-sources", {
+    body: { sourceIds },
+  });

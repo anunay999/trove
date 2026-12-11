@@ -68,7 +68,15 @@ import {
   reciprocalRankFusion,
   reportSearchArm,
 } from "./retrievalPolicy.js";
-import { isTextUnit, type SearchObserver, sha256, type GraphEvent, type GraphEventFeed, type GraphEventStats, type MemoryDay, type ReconcileFlag, type GraphJob, type GraphOperationContext, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodNode, type NeighborhoodResult, type ProjectResult, type ReadResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch } from "./graphCore.js";
+import { isTextUnit, type SearchObserver, sha256, type CleanupCandidatesResult, type DeleteSourcesResult, type GraphEvent, type GraphEventFeed, type GraphEventStats, type MemoryDay, type ReconcileFlag, type GraphJob, type GraphOperationContext, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodNode, type NeighborhoodResult, type ProjectResult, type ReadResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch } from "./graphCore.js";
+import {
+  CLEANUP_MAX_NOTES,
+  CLEANUP_MAX_SOURCES,
+  assembleCleanupNoteCandidates,
+  type RawDuplicateNote,
+  type RawSupersededNote,
+  type RawUnusedNote,
+} from "./cleanup.js";
 import { performRecall } from "./recall.js";
 import { renderAgentContext, renderMarkdownProjection } from "./render.js";
 import { decodeEventCursor, encodeEventCursor, isSmokeEvent, WRITE_ACTIONS } from "./events.js";
@@ -1443,6 +1451,189 @@ export class InMemoryGraphStore implements GraphStore {
     }
   }
 
+  cleanupCandidates(context?: GraphOperationContext): CleanupCandidatesResult {
+    const scope = ownerScope(context);
+    const liveNodes = [...this.nodes.values()].filter((node) => !this.deletedNodeIds.has(node.id));
+    const liveNodeById = new Map(liveNodes.map((node) => [node.id, node]));
+    const activeEdges = [...this.edges.values()].filter(
+      (edge) => edge.expiredAt === null && liveNodeById.has(edge.fromNodeId) && liveNodeById.has(edge.toNodeId),
+    );
+
+    const supersededMap = this.supersededBy(liveNodes.map((node) => node.id), context);
+    const superseded: RawSupersededNote[] = [];
+    for (const [nodeId, info] of supersededMap) {
+      const node = liveNodeById.get(nodeId);
+      if (!node) continue;
+      superseded.push({
+        nodeId: node.id,
+        slug: node.slug,
+        title: node.title,
+        updatedAt: node.updatedAt,
+        accessCount: node.accessCount,
+        byTitle: info.byTitle,
+      });
+    }
+    superseded.sort((left, right) => left.updatedAt.localeCompare(right.updatedAt));
+
+    const duplicates: RawDuplicateNote[] = [];
+    for (const [nodeId, flags] of this.reconcileFlags) {
+      const node = liveNodeById.get(nodeId);
+      if (!node) continue;
+      for (const flag of flags) {
+        if (flag.code !== "possible_duplicate") continue;
+        const other = liveNodeById.get(flag.otherNodeId);
+        if (!other) continue;
+        duplicates.push({
+          nodeId: node.id,
+          slug: node.slug,
+          title: node.title,
+          updatedAt: node.updatedAt,
+          accessCount: node.accessCount,
+          otherTitle: other.title,
+          source: "reconcile",
+        });
+        break;
+      }
+    }
+
+    const byLowerTitle = new Map<string, GraphNode[]>();
+    for (const node of liveNodes) {
+      const key = node.title.toLowerCase();
+      const bucket = byLowerTitle.get(key) ?? [];
+      bucket.push(node);
+      byLowerTitle.set(key, bucket);
+    }
+    for (const group of byLowerTitle.values()) {
+      if (group.length < 2) continue;
+      group.sort(
+        (left, right) =>
+          right.accessCount - left.accessCount
+          || right.updatedAt.localeCompare(left.updatedAt)
+          || right.id.localeCompare(left.id),
+      );
+      for (const dupe of group.slice(1)) {
+        duplicates.push({
+          nodeId: dupe.id,
+          slug: dupe.slug,
+          title: dupe.title,
+          updatedAt: dupe.updatedAt,
+          accessCount: dupe.accessCount,
+          otherTitle: group[0]?.title ?? null,
+          source: "title",
+        });
+      }
+    }
+
+    const degreeByNode = new Map<string, number>();
+    for (const edge of activeEdges) {
+      degreeByNode.set(edge.fromNodeId, (degreeByNode.get(edge.fromNodeId) ?? 0) + 1);
+      degreeByNode.set(edge.toNodeId, (degreeByNode.get(edge.toNodeId) ?? 0) + 1);
+    }
+    const unused: RawUnusedNote[] = liveNodes
+      .filter((node) => node.accessCount === 0)
+      .map((node) => ({
+        nodeId: node.id,
+        slug: node.slug,
+        title: node.title,
+        updatedAt: node.updatedAt,
+        accessCount: node.accessCount,
+        degree: degreeByNode.get(node.id) ?? 0,
+      }));
+
+    const notes = assembleCleanupNoteCandidates({
+      superseded,
+      duplicates,
+      unused,
+      limit: CLEANUP_MAX_NOTES,
+    });
+
+    const unitToSource = new Map<string, string>();
+    for (const unit of this.textUnits.values()) {
+      unitToSource.set(unit.id, unit.sourceId);
+    }
+    const citingNodesBySource = new Map<string, Set<string>>();
+    for (const annotation of this.annotations.values()) {
+      if (!annotation.nodeId || !liveNodeById.has(annotation.nodeId)) continue;
+      const sourceId = annotation.sourceId ?? (annotation.textUnitId ? unitToSource.get(annotation.textUnitId) ?? null : null);
+      if (!sourceId) continue;
+      let set = citingNodesBySource.get(sourceId);
+      if (!set) {
+        set = new Set<string>();
+        citingNodesBySource.set(sourceId, set);
+      }
+      set.add(annotation.nodeId);
+    }
+
+    let importedBytes = 0;
+    const scopedSources = [...this.sourceRows.values()]
+      .filter((row) => !scope.scoped || this.sourceOwnerIds.get(row.id) === scope.ownerId)
+      .map((row) => {
+        const bytes = Buffer.byteLength(row.contentText, "utf8");
+        importedBytes += bytes;
+        return {
+          sourceId: row.id,
+          title: row.title,
+          bytes,
+          createdAt: row.createdAt,
+          citedByCount: citingNodesBySource.get(row.id)?.size ?? 0,
+        };
+      })
+      .sort((left, right) => right.bytes - left.bytes || left.createdAt.localeCompare(right.createdAt))
+      .slice(0, CLEANUP_MAX_SOURCES);
+
+    return {
+      notes,
+      sources: scopedSources,
+      totals: {
+        liveNotes: liveNodes.length,
+        importedBytes,
+      },
+    };
+  }
+
+  deleteSources(sourceIds: string[], context?: GraphOperationContext): DeleteSourcesResult {
+    const scope = ownerScope(context);
+    const uniqueIds = [...new Set(sourceIds)];
+    let deleted = 0;
+    let freedBytes = 0;
+
+    for (const sourceId of uniqueIds) {
+      const source = this.sourceRows.get(sourceId);
+      if (!source) continue;
+      if (scope.scoped && this.sourceOwnerIds.get(sourceId) !== scope.ownerId) continue;
+
+      const bytes = Buffer.byteLength(source.contentText, "utf8");
+      const removedUnitIds = new Set<string>();
+      for (const [unitId, unit] of this.textUnits) {
+        if (unit.sourceId === sourceId) {
+          removedUnitIds.add(unitId);
+          this.textUnits.delete(unitId);
+        }
+      }
+      for (const [chunkId, chunk] of this.textChunks) {
+        if (chunk.sourceId === sourceId) this.textChunks.delete(chunkId);
+      }
+      for (const [annId, annotation] of this.annotations) {
+        if (
+          annotation.sourceId === sourceId
+          || (annotation.textUnitId !== null && removedUnitIds.has(annotation.textUnitId))
+        ) {
+          this.annotations.delete(annId);
+        }
+      }
+      this.sourceRows.delete(sourceId);
+      this.sourceOwnerIds.delete(sourceId);
+      this.recordEvent("delete_source", sourceId, context);
+      deleted += 1;
+      freedBytes += bytes;
+    }
+
+    if (deleted > 0) {
+      this.enqueueRequests(maintenanceRequests({ lint: true }, ownerScope(context)), context);
+    }
+    return { deleted, freedBytes };
+  }
+
   health(): { ok: true } {
     return { ok: true };
   }
@@ -1745,7 +1936,7 @@ function jaccardSimilarity(left: Set<string>, right: Set<string>): number {
 // the env override, then the default.
 
 function entityTableForAction(action: string): string {
-  if (action === "ingest") return "source";
+  if (action === "ingest" || action === "delete_source") return "source";
   if (action === "link" || action === "invalidate_edge") return "edge";
   if (action === "annotate") return "annotation";
   if (action === "create_view" || action === "delete_view") return "graph_view";

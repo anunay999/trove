@@ -205,6 +205,7 @@ describe("plan limits & overrides", () => {
       assert.equal(error.metric, "notes");
       assert.equal(error.limit, 250);
       assert.match(error.message, /Reading and recall still work/);
+      assert.match(error.message, /https:\/\/mytrove\.in\/usage#cleanup/);
       return true;
     });
 
@@ -214,6 +215,7 @@ describe("plan limits & overrides", () => {
       assert.equal(error.metric, "import_bytes");
       assert.equal(error.limit, 5 * MB);
       assert.match(error.message, /Reading and recall still work/);
+      assert.match(error.message, /https:\/\/mytrove\.in\/usage#cleanup/);
       return true;
     });
 

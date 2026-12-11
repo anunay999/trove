@@ -181,6 +181,7 @@ export function GraphView({
   layoutOwner,
   scope = "mine",
   onScopeChange,
+  onNavigateUsage,
 }: {
   snapshot: GraphSnapshot | null;
   dark: boolean;
@@ -189,6 +190,8 @@ export function GraphView({
   scope?: Scope;
   /** Set only when the caller is in a team; without it the scope control is hidden. */
   onScopeChange?: (scope: Scope) => void;
+  /** Jump to Settings → Usage & billing (optionally to `#cleanup`). */
+  onNavigateUsage?: (hash?: string) => void;
 }) {
   const teamIds = useMemo(() => new Set(snapshot?.teamNodeIds ?? []), [snapshot]);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1130,6 +1133,7 @@ export function GraphView({
             onStages={setChatStages}
             onHighlights={setHighlights}
             onHoverNode={setHoverId}
+            onNavigateUsage={onNavigateUsage}
             onFocusNode={(nodeId) => {
               const node = nodeById.get(nodeId);
               if (node) focusNode(node);

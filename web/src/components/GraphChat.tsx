@@ -16,9 +16,12 @@ import { ResizeHandle, type ResizableProps } from "@astryxdesign/core/Resizable"
 import { Theme } from "@astryxdesign/core/theme";
 import { formatWhen, typeColor } from "@/lib/viz";
 import {
+  PlanLimitClientError,
+  notifyBillingUpdated,
   streamGraphChat,
   type ChatPackAtom,
   type GraphChatHistoryMessage,
+  type PlanLimitPayload,
 } from "@/lib/api";
 import { gothicTheme } from "@/themes/gothic";
 import {
@@ -77,6 +80,7 @@ export type ChatTurn = {
   finish: Finish | null;
   notice: Notice | null;
   error: string | null;
+  limitError?: PlanLimitPayload | null;
   model: string | null;
   running: boolean;
 };
@@ -550,6 +554,70 @@ function CitedAnswer({
   );
 }
 
+function formatLimitReset(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function PlanLimitCard({
+  limitError,
+  onNavigateUsage,
+}: {
+  limitError: PlanLimitPayload;
+  onNavigateUsage?: (hash?: string) => void;
+}) {
+  const { metric, used, limit, resetsAt } = limitError;
+  const heading =
+    metric === "chats"
+      ? "Monthly graph-chat limit reached"
+      : metric === "recalls"
+        ? "Monthly recall limit reached"
+        : metric === "import_bytes"
+          ? "Import space full"
+          : "Note limit reached";
+  const reassurance =
+    metric === "chats"
+      ? "Direct recall, search, and reading your notes still work."
+      : metric === "recalls"
+        ? "Direct reads, search, and exports still work."
+        : metric === "import_bytes"
+          ? "Existing sources stay readable — remove large imports to free space."
+          : "Reading and search still work — retire old notes to keep saving.";
+  const meta =
+    limit > 0
+      ? `${used.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} used${resetsAt ? ` · resets ${formatLimitReset(resetsAt)} UTC` : ""}`
+      : resetsAt
+        ? `Resets ${formatLimitReset(resetsAt)} UTC`
+        : null;
+
+  const go = (hash = "") => {
+    if (onNavigateUsage) onNavigateUsage(hash);
+    else window.location.assign(`/usage${hash}`);
+  };
+
+  return (
+    <div className="chat-note chat-limit" role="status">
+      <div className="chat-limit-head">
+        <span className="chat-limit-dot" aria-hidden />
+        <strong>{heading}</strong>
+      </div>
+      {meta ? <p className="chat-limit-meta">{meta}</p> : null}
+      <span>{reassurance}</span>
+      <div className="chat-limit-actions">
+        <button type="button" className="chat-limit-cta" onClick={() => go()}>
+          Upgrade to Pro
+        </button>
+        <button type="button" className="chat-limit-secondary" onClick={() => go("#cleanup")}>
+          Clean up space
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /* ── The panel ─────────────────────────────────────────────────────────── */
 
 export function GraphChat({
@@ -559,6 +627,7 @@ export function GraphChat({
   onPacked,
   onStages,
   onClose,
+  onNavigateUsage,
   dark,
   narrow,
   resizable,
@@ -575,6 +644,8 @@ export function GraphChat({
   /** The stage list, for the HUD GraphView draws over the canvas. */
   onStages: (stages: Stage[]) => void;
   onClose: () => void;
+  /** Navigate to Settings → Usage & billing (optionally to `#cleanup`). */
+  onNavigateUsage?: (hash?: string) => void;
   dark: boolean;
   /**
    * When each memory in the graph was last written, keyed by node id. It comes
@@ -926,11 +997,29 @@ export function GraphChat({
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
-        updateTurn(turnId, (turn) => ({
-          ...turn,
-          finish: "error",
-          error: cause instanceof Error ? cause.message : "Graph chat failed.",
-        }));
+        if (cause instanceof PlanLimitClientError) {
+          notifyBillingUpdated();
+          updateTurn(turnId, (turn) => ({
+            ...turn,
+            finish: "error",
+            error: null,
+            limitError: {
+              code: cause.code,
+              plan: cause.plan,
+              metric: cause.metric,
+              used: cause.used,
+              limit: cause.limit,
+              message: cause.message,
+              ...(cause.resetsAt ? { resetsAt: cause.resetsAt } : {}),
+            },
+          }));
+        } else {
+          updateTurn(turnId, (turn) => ({
+            ...turn,
+            finish: "error",
+            error: cause instanceof Error ? cause.message : "Graph chat failed.",
+          }));
+        }
       }
     } finally {
       const snapshot = new Map(turnHighlights);
@@ -1078,7 +1167,9 @@ export function GraphChat({
                       <span>{turn.notice.message}</span>
                     </div>
                   ) : null}
-                  {turn.error ? (
+                  {turn.limitError ? (
+                    <PlanLimitCard limitError={turn.limitError} onNavigateUsage={onNavigateUsage} />
+                  ) : turn.error ? (
                     <div className="chat-note" data-tone="error" role="alert">
                       <strong>{turn.finish === "dropped" ? "Connection closed" : "Graph chat failed"}</strong>
                       <span>{turn.error}</span>

@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CleanupPanel } from "@/components/CleanupPanel";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  BILLING_UPDATED_EVENT,
   fetchBilling,
   openBillingPortal,
   startCheckout,
@@ -141,13 +143,54 @@ export function PlanCard() {
   const [interval, setInterval] = useState<BillingInterval>("monthly");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cleanupOpen, setCleanupOpen] = useState<boolean>(() => window.location.hash === "#cleanup");
+  const [pendingScrollToCleanup, setPendingScrollToCleanup] = useState<boolean>(() => window.location.hash === "#cleanup");
+  const autoOpenedForPressure = useRef(false);
   const justPaid = new URLSearchParams(window.location.search).get("billing") === "done";
 
-  useEffect(() => {
-    fetchBilling()
-      .then(setBilling)
+  const refreshBilling = useCallback(() => {
+    void fetchBilling()
+      .then((next) => {
+        setBilling(next);
+        if (next.enabled && !autoOpenedForPressure.current) {
+          const { notes, limit, importedBytes, importBytesLimit } = next.usage;
+          const noteHot = limit !== null && limit > 0 && notes / limit >= 0.8;
+          const importHot = importBytesLimit !== null && importBytesLimit > 0 && importedBytes / importBytesLimit >= 0.8;
+          if (noteHot || importHot) {
+            autoOpenedForPressure.current = true;
+            setCleanupOpen(true);
+          }
+        }
+      })
       .catch(() => setBilling(null));
   }, []);
+
+  useEffect(() => {
+    refreshBilling();
+    const onUpdated = () => refreshBilling();
+    window.addEventListener(BILLING_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(BILLING_UPDATED_EVENT, onUpdated);
+  }, [refreshBilling]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (window.location.hash === "#cleanup") {
+        setCleanupOpen(true);
+        setPendingScrollToCleanup(true);
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (!cleanupOpen || !pendingScrollToCleanup || billing === "loading") return;
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById("cleanup")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setPendingScrollToCleanup(false);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [cleanupOpen, pendingScrollToCleanup, billing]);
 
   if (billing === "loading") {
     return (
@@ -233,6 +276,15 @@ export function PlanCard() {
   const canUpgrade = billing.plan === "free";
   const hasStorageMeters = limit !== null || importBytesLimit !== null;
   const hasMonthlyMeters = recallLimit !== null || chatLimit !== null;
+  const defaultCleanupTab = importShare > noteShare ? "imports" : "notes";
+
+  const openCleanup = () => {
+    setCleanupOpen(true);
+    setPendingScrollToCleanup(true);
+    if (window.location.hash !== "#cleanup") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search + "#cleanup");
+    }
+  };
 
   return (
     <div>
@@ -280,6 +332,13 @@ export function PlanCard() {
               {busy ? "Opening…" : "Upgrade to Pro"}
             </button>
           ) : null}
+          <button
+            type="button"
+            onClick={openCleanup}
+            className="h-9 rounded-md border px-4 text-sm transition-colors hover:bg-secondary"
+          >
+            Clean up space
+          </button>
           {billing.canManage ? (
             <button
               type="button"
@@ -312,7 +371,7 @@ export function PlanCard() {
                 nearLimit={noteShare >= 0.8}
                 hint={
                   notes >= limit
-                    ? "Your agents can still read and recall, but new notes wait until you upgrade or retire old ones with forget."
+                    ? "Reading and recall still work. Retire old notes below to keep saving, or upgrade to Pro."
                     : undefined
                 }
               />
@@ -327,7 +386,7 @@ export function PlanCard() {
                 nearLimit={importShare >= 0.8}
                 hint={
                   importedBytes >= importBytesLimit
-                    ? "Existing sources stay readable, but new document imports wait until you upgrade."
+                    ? "Existing sources stay readable. Remove large imports below to free space, or upgrade to Pro."
                     : undefined
                 }
               />
@@ -375,6 +434,17 @@ export function PlanCard() {
             ) : null}
           </div>
         </section>
+      ) : null}
+
+      {cleanupOpen ? (
+        <CleanupPanel
+          noteCount={notes}
+          noteLimit={limit}
+          importedBytes={importedBytes}
+          importBytesLimit={importBytesLimit}
+          defaultTab={defaultCleanupTab}
+          onUsageChanged={refreshBilling}
+        />
       ) : null}
 
       <PlanComparison plans={billing.plans} activePlanId={billing.plan} />

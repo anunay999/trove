@@ -16,6 +16,7 @@ import { motion } from "motion/react";
 import { AuthControls, type AccountMenuItem } from "@/components/AuthControls";
 import { TeamSwitcher } from "@/components/TeamSwitcher";
 import { LoginDrawer } from "@/components/LoginDrawer";
+import { QuotaBanner } from "@/components/QuotaBanner";
 import { UserSwitcher, switchToUser, userLabel } from "@/components/UserSwitcher";
 import {
   fetchGraph,
@@ -293,10 +294,14 @@ export default function App() {
 
   // Clicking a tab is a navigation, not a state change: push it, so back and
   // forward walk the tabs instead of walking out of the app.
-  const selectTab = useCallback((next: Tab) => {
+  const selectTab = useCallback((next: Tab, hash = "") => {
     setTab(next);
-    if (window.location.pathname !== pathForTab(next)) {
-      window.history.pushState(null, "", pathForTab(next) + window.location.search);
+    const nextPath = pathForTab(next);
+    if (window.location.pathname !== nextPath || window.location.hash !== hash) {
+      window.history.pushState(null, "", nextPath + window.location.search + hash);
+    }
+    if (hash) {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
   }, []);
 
@@ -519,6 +524,14 @@ export default function App() {
         </div>
       )}
 
+      {dashboardReady && !showLanding && !impersonating && hasAccountSettings && (
+        <QuotaBanner
+          enabled={true}
+          onOpenUsage={() => selectTab("usage")}
+          onOpenCleanup={() => selectTab("usage", "#cleanup")}
+        />
+      )}
+
       {showLanding ? (
         <Landing onJoin={(email) => openSignUp(email)} onLogin={openLogin} onConnectKey={() => goToApp("#connect")} />
       ) : clerkSettling ? (
@@ -616,6 +629,7 @@ export default function App() {
               layoutOwner={layoutOwner && snapshotScope !== "mine" ? `${layoutOwner}~${snapshotScope}` : layoutOwner}
               scope={snapshotScope}
               onScopeChange={hasTeam ? changeGraphScope : undefined}
+              onNavigateUsage={tabs.includes("usage") ? (hash) => selectTab("usage", hash ?? "") : undefined}
             />
           </Suspense>
         </main>

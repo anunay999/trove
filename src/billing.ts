@@ -439,7 +439,7 @@ export class PlanLimitError extends Error {
       message =
         `This Trove account is on the ${plan.name} plan, which includes ${formatMb(limit)} of imported text, `
         + `and it currently holds ${formatMb(used)}. Reading and recall still work. `
-        + "Upgrade to Pro at https://mytrove.in/usage for 250 MB of imports.";
+        + "Remove large imports at https://mytrove.in/usage#cleanup or upgrade to Pro at https://mytrove.in/usage for 250 MB of imports.";
     } else if (metric === "chats") {
       const resetNote = options.resetsAt ? ` Your counter resets on ${options.resetsAt.slice(0, 10)}.` : "";
       message =
@@ -456,7 +456,7 @@ export class PlanLimitError extends Error {
       message =
         `This Trove account is on the ${plan.name} plan, which keeps ${limit.toLocaleString("en-US")} notes, `
         + `and it holds ${used.toLocaleString("en-US")}. Reading and recall still work. `
-        + "To keep saving, upgrade to Pro at https://mytrove.in/usage, or retire notes you no longer need with forget.";
+        + "To keep saving, clean up unused notes at https://mytrove.in/usage#cleanup, retire old ones with forget, or upgrade to Pro at https://mytrove.in/usage.";
     }
     super(message);
     this.metric = metric;
