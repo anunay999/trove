@@ -4,6 +4,7 @@ try {
   // .env is optional; real environment variables always win.
 }
 
+import { randomUUID } from "node:crypto";
 import v8 from "node:v8";
 
 import { serve } from "@hono/node-server";
@@ -120,7 +121,9 @@ import {
   assertRoomFor,
   assertRoomForChat,
   assertRoomForImport,
+  assertRoomForMediaIngest,
   assertRoomForRecall,
+  assertRoomForStorage,
   billingConfigFromEnv,
   createCheckout,
   createPortalLink,
@@ -136,6 +139,26 @@ import {
   type PlanId,
 } from "./billing.js";
 import { BillingStore } from "./billingStore.js";
+import {
+  blobConfigFromEnv,
+  buildObjectKey,
+  deleteObject,
+  formatStorageUri,
+  headObject,
+  isValidObjectKeyForOwner,
+  mediaKindForMimeType,
+  normalizeMimeType,
+  parseStorageUri,
+  presignGetUrl,
+  presignPutUrl,
+} from "./blobStore.js";
+import {
+  assertNoSecretsInTeamMedia,
+  extractMediaText,
+  finalizeSourceInputSchema,
+  resolveUploadOwnerId,
+  uploadUrlInputSchema,
+} from "./multimodal.js";
 import {
   loopsConfigFromEnv,
   notifyFirstSignIn,
@@ -206,6 +229,9 @@ const billing = userStore ? billingConfigFromEnv() : null;
 const billingStore = billing && process.env.DATABASE_URL
   ? new BillingStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
   : null;
+// Cloudflare R2 / S3 multimodal blob storage (src/blobStore.ts). Optional:
+// unset disables binary uploads cleanly with 501 storage_not_configured.
+const blobConfig = blobConfigFromEnv();
 // Loops communications (src/loops.ts): off when LOOPS_API_KEY is unset or no
 // user directory exists; best-effort and never blocks API responses.
 const loops = userStore ? loopsConfigFromEnv() : null;
@@ -307,6 +333,32 @@ async function assertRoomToWrite(
 function recordImportAdded(auth: AuthContext | undefined, space: string | undefined, importBytes: number): void {
   if (!billingStore || !auth?.identity || auth.impersonating || space === "team") return;
   billingStore.noteImportAdded(auth.ownerId ?? auth.identity.userId, importBytes);
+}
+
+/**
+ * Throws PlanLimitError when this caller's plan cannot accept another media
+ * upload (single-file cap, total media storage, or monthly media ingests).
+ * Rate limiting is enforced separately by the caller.
+ */
+async function assertRoomForMediaUpload(
+  auth: AuthContext | undefined,
+  upload: { space?: string | undefined; byteSize: number },
+): Promise<{
+  plan: Awaited<ReturnType<typeof resolveCallerBilling>>["plan"];
+  ownerId: string;
+  period: string;
+} | null> {
+  if (!billingStore || !auth?.identity || auth.impersonating) return null;
+  if (auth.identity.role === "admin" || upload.space === "team") return null;
+  const { plan, ownerId } = await resolveCallerBilling(auth);
+  const period = utcPeriodYm();
+  const [usedStorage, usedMediaIngests] = await Promise.all([
+    billingStore.storageBytes(ownerId),
+    billingStore.monthlyMediaIngests(ownerId, period),
+  ]);
+  await meteredCheck(auth, plan, "all", () => assertRoomForStorage(plan, usedStorage, upload.byteSize));
+  await meteredCheck(auth, plan, period, () => assertRoomForMediaIngest(plan, usedMediaIngests));
+  return { plan, ownerId, period };
 }
 
 /**
@@ -940,6 +992,196 @@ app.post("/v1/source", async (context) => {
   return context.json({ source });
 });
 
+const sourceAssetIdParamSchema = z.string().uuid();
+
+// Step 1 of multimodal upload: validate MIME + quotas and return a SigV4 PUT URL.
+app.post("/v1/sources/upload-url", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:ingest"]);
+  if (auth instanceof Response) return auth;
+  enforceRateLimit(auth, "ingest");
+  const input = await parseJsonOrThrow(context.req.json(), uploadUrlInputSchema);
+  const mimeType = normalizeMimeType(input.mimeType);
+  if (!mediaKindForMimeType(mimeType)) {
+    return context.json({
+      error: "unsupported_mime_type",
+      message: `Unsupported media type "${input.mimeType}". Upload an image (PNG/JPEG/WebP/GIF), PDF, audio, or text/JSON/CSV file.`,
+    }, 400);
+  }
+  if (!blobConfig) {
+    return context.json({
+      error: "storage_not_configured",
+      message: "Object storage (Cloudflare R2) is not configured on this server.",
+    }, 501);
+  }
+  const op = operationContextFromAuth(auth);
+  const targetOwnerId = resolveUploadOwnerId(op, input.space);
+  await assertRoomForMediaUpload(auth, { space: input.space, byteSize: input.byteSize });
+
+  const uploadId = randomUUID();
+  const objectKey = buildObjectKey(targetOwnerId, uploadId, input.filename);
+  const storageUri = formatStorageUri(blobConfig.bucket, objectKey);
+  const expiresInSeconds = 600;
+  const uploadUrl = presignPutUrl(blobConfig, {
+    key: objectKey,
+    contentType: mimeType,
+    contentLength: input.byteSize,
+    expiresSeconds: expiresInSeconds,
+  });
+
+  return context.json({
+    uploadId,
+    objectKey,
+    storageUri,
+    uploadUrl,
+    expiresInSeconds,
+    requiredHeaders: {
+      "Content-Type": mimeType,
+      "Content-Length": String(input.byteSize),
+    },
+  });
+});
+
+// Step 2 of multimodal upload: verify real bytes in R2, extract searchable text,
+// scan for secrets on team writes, and persist the Layer 1 source + text units.
+app.post("/v1/sources/finalize", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:ingest"]);
+  if (auth instanceof Response) return auth;
+  enforceRateLimit(auth, "ingest");
+  const input = await parseJsonOrThrow(context.req.json(), finalizeSourceInputSchema);
+  const mimeType = normalizeMimeType(input.mimeType);
+  const mediaKind = mediaKindForMimeType(mimeType);
+  if (!mediaKind) {
+    return context.json({
+      error: "unsupported_mime_type",
+      message: `Unsupported media type "${input.mimeType}".`,
+    }, 400);
+  }
+  if (!blobConfig) {
+    return context.json({
+      error: "storage_not_configured",
+      message: "Object storage (Cloudflare R2) is not configured on this server.",
+    }, 501);
+  }
+
+  const op = operationContextFromAuth(auth);
+  const targetOwnerId = resolveUploadOwnerId(op, input.space);
+  if (!isValidObjectKeyForOwner(input.objectKey, targetOwnerId)) {
+    return context.json({
+      error: "forbidden_object_key",
+      message: "Object key does not belong to the target space.",
+    }, 403);
+  }
+
+  const head = await headObject(blobConfig, input.objectKey);
+  if (!head.exists) {
+    return context.json({
+      error: "upload_not_found",
+      message: "Uploaded object was not found in storage. Request a new upload URL and upload the file first.",
+    }, 404);
+  }
+  const actualBytes = head.contentLength ?? 0;
+
+  let quota: Awaited<ReturnType<typeof assertRoomForMediaUpload>>;
+  try {
+    quota = await assertRoomForMediaUpload(auth, { space: input.space, byteSize: actualBytes });
+  } catch (error) {
+    await deleteObject(blobConfig, input.objectKey).catch(() => {});
+    throw error;
+  }
+
+  const signedGetUrl = mimeType.startsWith("image/") && !input.contentText
+    ? presignGetUrl(blobConfig, { key: input.objectKey, expiresSeconds: 180 })
+    : undefined;
+  const extracted = await extractMediaText({
+    title: input.title,
+    mimeType,
+    byteSize: actualBytes,
+    objectKey: input.objectKey,
+    contentText: input.contentText,
+    caption: input.caption,
+    signedGetUrl,
+  });
+
+  try {
+    assertNoSecretsInTeamMedia(input.space, input.title, extracted.text);
+    const result = await ingest(store, {
+      kind: mediaKind,
+      title: input.title,
+      ...(input.uri ? { uri: input.uri } : {}),
+      contentText: extracted.text,
+      metadata: {
+        ...input.metadata,
+        mediaExtraction: extracted.extraction,
+        ...(input.caption ? { caption: input.caption } : {}),
+      },
+      ...(input.space ? { space: input.space } : {}),
+      storageUri: formatStorageUri(blobConfig.bucket, input.objectKey),
+      mimeType,
+      byteSize: actualBytes,
+    }, op);
+
+    if (quota && billingStore && auth.identity) {
+      billingStore.noteStorageAdded(quota.ownerId, actualBytes);
+      const mediaIngests = await billingStore.recordMediaIngest(quota.ownerId, quota.period);
+      void lifecycle.usageMoved(
+        { id: auth.identity.userId, email: auth.identity.email },
+        quota.plan,
+        "media_ingests",
+        mediaIngests,
+        quota.period,
+      );
+    }
+
+    publishLiveEvent(liveOwnerForOperation(op, input.space), {
+      type: "ingest",
+      actorId: auth.actorId,
+      nodeIds: [],
+      title: result.source.title,
+      count: result.textUnits.length,
+    });
+    return context.json(result, 201);
+  } catch (error) {
+    if (error instanceof TeamSpaceError) {
+      await deleteObject(blobConfig, input.objectKey).catch(() => {});
+    }
+    throw error;
+  }
+});
+
+// Lazy signed GET delivery for binary sources (5-minute expiry).
+app.get("/v1/sources/:id/asset", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+  if (auth instanceof Response) return auth;
+  const idParsed = sourceAssetIdParamSchema.safeParse(context.req.param("id"));
+  if (!idParsed.success) {
+    return context.json({ error: "invalid_input", message: "Source id must be a valid UUID." }, 400);
+  }
+  const source = await store.readSource({ sourceId: idParsed.data }, operationContextFromAuth(auth));
+  if (!source || !source.storageUri) {
+    return context.json({ error: "asset_not_found", message: "Binary asset not found for this source." }, 404);
+  }
+  if (!blobConfig) {
+    return context.json({
+      error: "storage_not_configured",
+      message: "Object storage (Cloudflare R2) is not configured on this server.",
+    }, 501);
+  }
+  const parsed = parseStorageUri(source.storageUri);
+  if (!parsed) {
+    return context.json({ error: "asset_not_found", message: "Binary asset location is invalid." }, 404);
+  }
+  const expiresInSeconds = 300;
+  const url = presignGetUrl({ ...blobConfig, bucket: parsed.bucket }, { key: parsed.key, expiresSeconds: expiresInSeconds });
+  return context.json({
+    sourceId: source.id,
+    title: source.title,
+    mimeType: source.mimeType ?? "application/octet-stream",
+    byteSize: source.byteSize ?? null,
+    url,
+    expiresInSeconds,
+  });
+});
+
 app.post("/v1/recall", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
   if (auth instanceof Response) return auth;
@@ -1488,13 +1730,15 @@ app.get("/v1/billing", async (context) => {
   if (!billingStore) return context.json({ enabled: false, plans: Object.values(PLANS) });
   const ownerId = auth.ownerId ?? identity.userId;
   const periodYm = utcPeriodYm();
-  const [account, allPlans, notes, importedBytes, recalls, chats] = await Promise.all([
+  const [account, allPlans, notes, importedBytes, storageBytes, recalls, chats, mediaIngests] = await Promise.all([
     billingStore.account(identity.userId),
     billingStore.plans(),
     billingStore.liveNotes(ownerId, { fresh: true }),
     billingStore.importedBytes(ownerId, { fresh: true }),
+    billingStore.storageBytes(ownerId, { fresh: true }),
     billingStore.monthlyRecalls(ownerId, periodYm),
     billingStore.monthlyChats(ownerId, periodYm),
+    billingStore.monthlyMediaIngests(ownerId, periodYm),
   ]);
   const planId = effectivePlan(account);
   const resolvedPlan = resolvePlanLimits(allPlans[planId], account?.limitOverrides);
@@ -1512,10 +1756,14 @@ app.get("/v1/billing", async (context) => {
       limit: resolvedPlan.noteLimit,
       importedBytes,
       importBytesLimit: resolvedPlan.importBytesLimit,
+      storageBytes,
+      storageBytesLimit: resolvedPlan.storageBytesLimit,
       recalls,
       recallLimit: resolvedPlan.monthlyRecallLimit,
       chats,
       chatLimit: resolvedPlan.monthlyChatLimit,
+      mediaIngests,
+      mediaIngestLimit: resolvedPlan.monthlyMediaIngestLimit,
       periodYm,
       recallsResetAt: nextUtcMonthIso(),
     },
@@ -1844,6 +2092,9 @@ const updateBillingPlanInputSchema = z.object({
   importBytesLimit: z.number().int().min(0).nullable().optional(),
   monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
   monthlyChatLimit: z.number().int().min(0).nullable().optional(),
+  storageBytesLimit: z.number().int().min(0).nullable().optional(),
+  maxFileBytes: z.number().int().min(0).nullable().optional(),
+  monthlyMediaIngestLimit: z.number().int().min(0).nullable().optional(),
   priceUsdMonthly: z.number().int().min(0).optional(),
   priceUsdYearly: z.number().int().min(0).optional(),
 });
@@ -1853,6 +2104,9 @@ const setLimitOverridesInputSchema = z.object({
   importBytesLimit: z.number().int().min(0).nullable().optional(),
   monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
   monthlyChatLimit: z.number().int().min(0).nullable().optional(),
+  storageBytesLimit: z.number().int().min(0).nullable().optional(),
+  maxFileBytes: z.number().int().min(0).nullable().optional(),
+  monthlyMediaIngestLimit: z.number().int().min(0).nullable().optional(),
 });
 
 // Live-configurable plan limits & per-user overrides (no redeploy needed).

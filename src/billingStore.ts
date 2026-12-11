@@ -35,6 +35,15 @@ function parseLimitOverrides(raw: unknown): LimitOverrides {
   if (obj.monthlyChatLimit === null || (typeof obj.monthlyChatLimit === "number" && Number.isFinite(obj.monthlyChatLimit))) {
     out.monthlyChatLimit = obj.monthlyChatLimit;
   }
+  if (obj.storageBytesLimit === null || (typeof obj.storageBytesLimit === "number" && Number.isFinite(obj.storageBytesLimit))) {
+    out.storageBytesLimit = obj.storageBytesLimit;
+  }
+  if (obj.maxFileBytes === null || (typeof obj.maxFileBytes === "number" && Number.isFinite(obj.maxFileBytes))) {
+    out.maxFileBytes = obj.maxFileBytes;
+  }
+  if (obj.monthlyMediaIngestLimit === null || (typeof obj.monthlyMediaIngestLimit === "number" && Number.isFinite(obj.monthlyMediaIngestLimit))) {
+    out.monthlyMediaIngestLimit = obj.monthlyMediaIngestLimit;
+  }
   return out;
 }
 
@@ -65,6 +74,15 @@ function mapPlan(row: Record<string, unknown>): Plan {
     monthlyChatLimit: row.monthly_chat_limit === undefined
       ? fallback.monthlyChatLimit
       : (row.monthly_chat_limit == null ? null : Number(row.monthly_chat_limit)),
+    storageBytesLimit: row.storage_bytes_limit === undefined
+      ? fallback.storageBytesLimit
+      : (row.storage_bytes_limit == null ? null : Number(row.storage_bytes_limit)),
+    maxFileBytes: row.max_file_bytes === undefined
+      ? fallback.maxFileBytes
+      : (row.max_file_bytes == null ? null : Number(row.max_file_bytes)),
+    monthlyMediaIngestLimit: row.monthly_media_ingest_limit === undefined
+      ? fallback.monthlyMediaIngestLimit
+      : (row.monthly_media_ingest_limit == null ? null : Number(row.monthly_media_ingest_limit)),
     priceUsdMonthly: Number(row.price_usd_monthly ?? 0),
     priceUsdYearly: Number(row.price_usd_yearly ?? 0),
   };
@@ -76,6 +94,7 @@ export class BillingStore {
   private ownsPool: boolean;
   private noteCounts = new Map<string, { count: number; at: number }>();
   private importByteTotals = new Map<string, { bytes: number; at: number }>();
+  private storageByteTotals = new Map<string, { bytes: number; at: number }>();
   private plansCache: { value: Record<PlanId, Plan>; at: number } | null = null;
 
   constructor(options: { connectionString: string; pool?: pg.Pool }) {
@@ -128,6 +147,9 @@ export class BillingStore {
       importBytesLimit?: number | null | undefined;
       monthlyRecallLimit?: number | null | undefined;
       monthlyChatLimit?: number | null | undefined;
+      storageBytesLimit?: number | null | undefined;
+      maxFileBytes?: number | null | undefined;
+      monthlyMediaIngestLimit?: number | null | undefined;
       priceUsdMonthly?: number | undefined;
       priceUsdYearly?: number | undefined;
     },
@@ -140,20 +162,30 @@ export class BillingStore {
       importBytesLimit: patch.importBytesLimit !== undefined ? patch.importBytesLimit : current.importBytesLimit,
       monthlyRecallLimit: patch.monthlyRecallLimit !== undefined ? patch.monthlyRecallLimit : current.monthlyRecallLimit,
       monthlyChatLimit: patch.monthlyChatLimit !== undefined ? patch.monthlyChatLimit : current.monthlyChatLimit,
+      storageBytesLimit: patch.storageBytesLimit !== undefined ? patch.storageBytesLimit : current.storageBytesLimit,
+      maxFileBytes: patch.maxFileBytes !== undefined ? patch.maxFileBytes : current.maxFileBytes,
+      monthlyMediaIngestLimit: patch.monthlyMediaIngestLimit !== undefined
+        ? patch.monthlyMediaIngestLimit
+        : current.monthlyMediaIngestLimit,
       priceUsdMonthly: patch.priceUsdMonthly !== undefined ? patch.priceUsdMonthly : current.priceUsdMonthly,
       priceUsdYearly: patch.priceUsdYearly !== undefined ? patch.priceUsdYearly : current.priceUsdYearly,
     };
     await this.pool.query(
       `insert into billing_plan (
-         id, name, note_limit, import_bytes_limit, monthly_recall_limit, monthly_chat_limit, price_usd_monthly, price_usd_yearly, updated_at
+         id, name, note_limit, import_bytes_limit, monthly_recall_limit, monthly_chat_limit,
+         storage_bytes_limit, max_file_bytes, monthly_media_ingest_limit,
+         price_usd_monthly, price_usd_yearly, updated_at
        )
-       values ($1, $2, $3, $4, $5, $6, $7, $8, now())
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
        on conflict (id) do update set
          name = excluded.name,
          note_limit = excluded.note_limit,
          import_bytes_limit = excluded.import_bytes_limit,
          monthly_recall_limit = excluded.monthly_recall_limit,
          monthly_chat_limit = excluded.monthly_chat_limit,
+         storage_bytes_limit = excluded.storage_bytes_limit,
+         max_file_bytes = excluded.max_file_bytes,
+         monthly_media_ingest_limit = excluded.monthly_media_ingest_limit,
          price_usd_monthly = excluded.price_usd_monthly,
          price_usd_yearly = excluded.price_usd_yearly,
          updated_at = now()`,
@@ -164,6 +196,9 @@ export class BillingStore {
         next.importBytesLimit,
         next.monthlyRecallLimit,
         next.monthlyChatLimit,
+        next.storageBytesLimit,
+        next.maxFileBytes,
+        next.monthlyMediaIngestLimit,
         next.priceUsdMonthly,
         next.priceUsdYearly,
       ],
@@ -223,10 +258,53 @@ export class BillingStore {
     if (cached) cached.bytes += Math.max(0, addedBytes);
   }
 
-  /** Drop cached note-count and imported-byte totals so cleanup frees quota immediately. */
+  /** Drop cached note-count, imported-byte, and media-storage totals so cleanup frees quota immediately. */
   invalidateUsage(ownerId: string): void {
     this.noteCounts.delete(ownerId);
     this.importByteTotals.delete(ownerId);
+    this.storageByteTotals.delete(ownerId);
+  }
+
+  /** Total bytes of stored binary media assets (`source.byte_size` where `storage_uri is not null`). */
+  async storageBytes(ownerId: string, options: { fresh?: boolean } = {}): Promise<number> {
+    const cached = this.storageByteTotals.get(ownerId);
+    if (!options.fresh && cached && Date.now() - cached.at < USAGE_COUNT_TTL_MS) return cached.bytes;
+    const result = await this.pool.query(
+      "select coalesce(sum(byte_size), 0)::bigint as bytes from source where owner_id = $1 and storage_uri is not null",
+      [ownerId],
+    );
+    const bytes = Number(result.rows[0]?.bytes ?? 0);
+    this.storageByteTotals.set(ownerId, { bytes, at: Date.now() });
+    return bytes;
+  }
+
+  /** Reflect a newly finalized binary source in the cached media storage total immediately. */
+  noteStorageAdded(ownerId: string, addedBytes: number): void {
+    const cached = this.storageByteTotals.get(ownerId);
+    if (cached) cached.bytes += Math.max(0, addedBytes);
+  }
+
+  /** Current UTC month's finalized multimodal media ingest count for an owner space. */
+  async monthlyMediaIngests(ownerId: string, periodYm: string = utcPeriodYm()): Promise<number> {
+    const result = await this.pool.query(
+      "select media_ingests from billing_monthly_usage where owner_id = $1 and period_ym = $2",
+      [ownerId, periodYm],
+    );
+    return Number(result.rows[0]?.media_ingests ?? 0);
+  }
+
+  /** Atomically increment this UTC month's multimodal media ingest counter and return the new total. */
+  async recordMediaIngest(ownerId: string, periodYm: string = utcPeriodYm()): Promise<number> {
+    const result = await this.pool.query(
+      `insert into billing_monthly_usage (owner_id, period_ym, media_ingests, updated_at)
+       values ($1, $2, 1, now())
+       on conflict (owner_id, period_ym) do update set
+         media_ingests = billing_monthly_usage.media_ingests + 1,
+         updated_at = now()
+       returning media_ingests`,
+      [ownerId, periodYm],
+    );
+    return Number(result.rows[0]?.media_ingests ?? 1);
   }
 
   /** Current UTC month's recall count for an owner space. */

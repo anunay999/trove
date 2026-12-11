@@ -711,11 +711,19 @@ export class PgGraphStore implements GraphStore {
       const sourceId = randomUUID();
       const contentSha256 = sha256(input.contentText);
       const sourceResult = await client.query(
-        `insert into source (id, kind, uri, title, content_sha256, content_text, metadata, created_by, owner_id)
-         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+        `insert into source (
+           id, kind, uri, title, content_sha256, content_text, metadata, created_by, owner_id,
+           storage_uri, mime_type, byte_size
+         )
+         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12)
          on conflict (kind, content_sha256, coalesce(owner_id, '00000000-0000-0000-0000-000000000000'::uuid))
-         do update set title = excluded.title, metadata = excluded.metadata
-         returning id, kind, title, uri, content_sha256, created_at`,
+         do update set
+           title = excluded.title,
+           metadata = excluded.metadata,
+           storage_uri = coalesce(excluded.storage_uri, source.storage_uri),
+           mime_type = coalesce(excluded.mime_type, source.mime_type),
+           byte_size = coalesce(excluded.byte_size, source.byte_size)
+         returning id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, created_at`,
         [
           sourceId,
           input.kind,
@@ -726,6 +734,9 @@ export class PgGraphStore implements GraphStore {
           JSON.stringify(input.metadata),
           actorUuid,
           ownerId,
+          input.storageUri ?? null,
+          input.mimeType ?? null,
+          input.byteSize ?? null,
         ],
       );
       const source = mapSource(sourceResult.rows[0]);
@@ -819,7 +830,7 @@ export class PgGraphStore implements GraphStore {
   async sources(input: { limit?: number } = {}, context?: GraphOperationContext): Promise<Array<GraphSource & { metadata: Record<string, unknown> }>> {
     const scope = ownerScope(context);
     const result = await this.pool.query(
-      `select id, kind, title, uri, content_sha256, metadata, created_at
+      `select id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, metadata, created_at
        from source
        where ($2 or owner_id = $3)
        order by created_at desc
@@ -832,7 +843,7 @@ export class PgGraphStore implements GraphStore {
   async readSource(input: { sourceId: string }, context?: GraphOperationContext): Promise<(GraphSource & { metadata: Record<string, unknown>; contentText: string }) | null> {
     const scope = ownerScope(context);
     const result = await this.pool.query(
-      `select id, kind, title, uri, content_sha256, metadata, content_text, created_at
+      `select id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, metadata, content_text, created_at
        from source
        where id = $1 and ($2 or owner_id = any($3::uuid[]))`,
       [input.sourceId, !scope.scoped, scope.readOwnerIds],
@@ -4676,7 +4687,7 @@ export class PgGraphStore implements GraphStore {
   private async sourcesByIds(ids: string[], scope: OwnerScope): Promise<Map<string, GraphSource>> {
     if (ids.length === 0) return new Map();
     const result = await this.pool.query(
-      `select id, kind, title, uri, content_sha256, created_at
+      `select id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, created_at
        from source
        where id = any($1::uuid[]) and ($2 or owner_id = any($3::uuid[]))`,
       [ids, !scope.scoped, scope.readOwnerIds],
@@ -4693,6 +4704,9 @@ function mapSource(row: Record<string, unknown>): GraphSource {
     uri: row.uri === null ? null : String(row.uri),
     contentSha256: String(row.content_sha256),
     createdAt: toIso(row.created_at),
+    ...(row.storage_uri != null ? { storageUri: String(row.storage_uri) } : {}),
+    ...(row.mime_type != null ? { mimeType: String(row.mime_type) } : {}),
+    ...(row.byte_size != null ? { byteSize: Number(row.byte_size) } : {}),
   };
 }
 

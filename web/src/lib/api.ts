@@ -423,6 +423,18 @@ export type SourceDocument = {
   createdAt: string;
   contentText: string;
   metadata?: Record<string, unknown>;
+  storageUri?: string | null;
+  mimeType?: string | null;
+  byteSize?: number | null;
+};
+
+export type SourceAsset = {
+  sourceId: string;
+  title: string;
+  mimeType: string;
+  byteSize: number | null;
+  url: string;
+  expiresInSeconds: number;
 };
 
 export type LogicalDocument = {
@@ -441,6 +453,9 @@ export async function fetchSource(sourceId: string): Promise<SourceDocument> {
   const body = await sendJson<{ source: SourceDocument }>("/v1/source", { body: { sourceId } });
   return body.source;
 }
+
+export const fetchSourceAsset = (sourceId: string): Promise<SourceAsset> =>
+  getJson<SourceAsset>(`/v1/sources/${encodeURIComponent(sourceId)}/asset`);
 
 export async function fetchNode(nodeId: string): Promise<NodeDetail> {
   return sendJson<NodeDetail>("/v1/read", { body: { nodeId } });
@@ -744,6 +759,9 @@ export type PlanSummary = {
   importBytesLimit: number | null;
   monthlyRecallLimit: number | null;
   monthlyChatLimit: number | null;
+  storageBytesLimit: number | null;
+  maxFileBytes: number | null;
+  monthlyMediaIngestLimit: number | null;
   priceUsdMonthly: number;
   priceUsdYearly: number;
 };
@@ -766,10 +784,14 @@ export type BillingState =
         limit: number | null;
         importedBytes: number;
         importBytesLimit: number | null;
+        storageBytes: number;
+        storageBytesLimit: number | null;
         recalls: number;
         recallLimit: number | null;
         chats: number;
         chatLimit: number | null;
+        mediaIngests: number;
+        mediaIngestLimit: number | null;
         periodYm: string;
         recallsResetAt: string;
       };
@@ -796,6 +818,9 @@ export type PlanPatch = {
   importBytesLimit?: number | null;
   monthlyRecallLimit?: number | null;
   monthlyChatLimit?: number | null;
+  storageBytesLimit?: number | null;
+  maxFileBytes?: number | null;
+  monthlyMediaIngestLimit?: number | null;
   priceUsdMonthly?: number;
   priceUsdYearly?: number;
 };

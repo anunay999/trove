@@ -9,7 +9,9 @@ import {
   assertRoomFor,
   assertRoomForChat,
   assertRoomForImport,
+  assertRoomForMediaIngest,
   assertRoomForRecall,
+  assertRoomForStorage,
   billingConfigFromEnv,
   effectivePlan,
   isFoundingFreeActive,
@@ -183,10 +185,16 @@ describe("plan limits & overrides", () => {
     assert.equal(PLANS.free.importBytesLimit, 5 * MB);
     assert.equal(PLANS.free.monthlyRecallLimit, 1_000);
     assert.equal(PLANS.free.monthlyChatLimit, 30);
+    assert.equal(PLANS.free.storageBytesLimit, 50 * MB);
+    assert.equal(PLANS.free.maxFileBytes, 5 * MB);
+    assert.equal(PLANS.free.monthlyMediaIngestLimit, 15);
     assert.equal(PLANS.pro.noteLimit, 5_000);
     assert.equal(PLANS.pro.importBytesLimit, 250 * MB);
     assert.equal(PLANS.pro.monthlyRecallLimit, 25_000);
     assert.equal(PLANS.pro.monthlyChatLimit, 1_000);
+    assert.equal(PLANS.pro.storageBytesLimit, 500 * MB);
+    assert.equal(PLANS.pro.maxFileBytes, 15 * MB);
+    assert.equal(PLANS.pro.monthlyMediaIngestLimit, 200);
     assert.equal(PLANS.pro.priceUsdMonthly, 15);
     assert.equal(PLANS.pro.priceUsdYearly, 144);
   });
@@ -236,6 +244,29 @@ describe("plan limits & overrides", () => {
       assert.equal(error.limit, 30);
       assert.equal(error.resetsAt, "2027-01-01T00:00:00.000Z");
       assert.match(error.message, /Direct recall, grep, and notes still work/);
+      return true;
+    });
+
+    assert.doesNotThrow(() => assertRoomForStorage("free", 45 * MB, 5 * MB));
+    assert.throws(() => assertRoomForStorage("free", 46 * MB, 5 * MB), (error: unknown) => {
+      assert.ok(error instanceof PlanLimitError);
+      assert.equal(error.metric, "storage_bytes");
+      assert.equal(error.limit, 50 * MB);
+      return true;
+    });
+    assert.throws(() => assertRoomForStorage("free", 0, 6 * MB), (error: unknown) => {
+      assert.ok(error instanceof PlanLimitError);
+      assert.equal(error.metric, "storage_bytes");
+      assert.equal(error.limit, 5 * MB);
+      return true;
+    });
+
+    assert.doesNotThrow(() => assertRoomForMediaIngest("free", 14, NOW));
+    assert.throws(() => assertRoomForMediaIngest("free", 15, NOW), (error: unknown) => {
+      assert.ok(error instanceof PlanLimitError);
+      assert.equal(error.metric, "media_ingests");
+      assert.equal(error.limit, 15);
+      assert.equal(error.resetsAt, "2027-01-01T00:00:00.000Z");
       return true;
     });
 

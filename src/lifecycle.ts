@@ -323,6 +323,8 @@ function limitFor(plan: Plan, metric: LimitMetric): number | null {
     case "import_bytes": return plan.importBytesLimit;
     case "recalls": return plan.monthlyRecallLimit;
     case "chats": return plan.monthlyChatLimit;
+    case "storage_bytes": return plan.storageBytesLimit;
+    case "media_ingests": return plan.monthlyMediaIngestLimit;
   }
 }
 
@@ -332,6 +334,8 @@ function metricLabel(metric: LimitMetric): string {
     case "import_bytes": return "imported text";
     case "recalls": return "recalls this month";
     case "chats": return "graph-chat answers this month";
+    case "storage_bytes": return "media storage";
+    case "media_ingests": return "media uploads this month";
   }
 }
 

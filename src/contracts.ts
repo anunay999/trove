@@ -25,6 +25,9 @@ export const sourceKindSchema = z.enum([
   "screenshot",
   "transcript",
   "agent_note",
+  "image",
+  "pdf",
+  "audio",
 ]);
 
 export const motivationSchema = z.enum([
@@ -45,6 +48,9 @@ export const graphSourceSchema = z.object({
   uri: z.string().nullable(),
   contentSha256: z.string().min(1),
   createdAt: z.string(),
+  storageUri: z.string().nullable().optional(),
+  mimeType: z.string().nullable().optional(),
+  byteSize: z.number().int().min(0).nullable().optional(),
 });
 
 export const textUnitSchema = z.object({
@@ -237,6 +243,9 @@ export const ingestInputSchema = z.object({
   contentText: z.string().min(1),
   metadata: z.record(z.string(), z.unknown()).default({}),
   space: writeSpaceSchema.optional(),
+  storageUri: z.string().min(1).optional(),
+  mimeType: z.string().min(1).optional(),
+  byteSize: z.number().int().min(0).optional(),
 });
 
 export const evidenceRefSchema = z.object({

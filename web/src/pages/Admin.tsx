@@ -48,8 +48,11 @@ const STATUS_OPTIONS: Array<{ value: AppUser["status"]; hint: string }> = [
 type PlanDraft = {
   noteLimit: string;
   importMb: string;
+  storageMb: string;
+  maxFileMb: string;
   monthlyRecallLimit: string;
   monthlyChatLimit: string;
+  monthlyMediaIngestLimit: string;
   priceUsdMonthly: string;
   priceUsdYearly: string;
 };
@@ -58,8 +61,11 @@ function draftFromPlan(plan: PlanSummary): PlanDraft {
   return {
     noteLimit: plan.noteLimit === null ? "" : String(plan.noteLimit),
     importMb: plan.importBytesLimit === null ? "" : String(Math.round(plan.importBytesLimit / MB)),
+    storageMb: plan.storageBytesLimit === null ? "" : String(Math.round(plan.storageBytesLimit / MB)),
+    maxFileMb: plan.maxFileBytes === null ? "" : String(Math.round(plan.maxFileBytes / MB)),
     monthlyRecallLimit: plan.monthlyRecallLimit === null ? "" : String(plan.monthlyRecallLimit),
     monthlyChatLimit: plan.monthlyChatLimit === null ? "" : String(plan.monthlyChatLimit),
+    monthlyMediaIngestLimit: plan.monthlyMediaIngestLimit === null ? "" : String(plan.monthlyMediaIngestLimit),
     priceUsdMonthly: String(plan.priceUsdMonthly),
     priceUsdYearly: String(plan.priceUsdYearly),
   };
@@ -115,11 +121,16 @@ function PlanLimitsEditor() {
     setSavedId(null);
     try {
       const importMb = parseNullableInt(draft.importMb);
+      const storageMb = parseNullableInt(draft.storageMb);
+      const maxFileMb = parseNullableInt(draft.maxFileMb);
       const res = await updateAdminBillingPlan(planId, {
         noteLimit: parseNullableInt(draft.noteLimit),
         importBytesLimit: importMb === null ? null : importMb * MB,
+        storageBytesLimit: storageMb === null ? null : storageMb * MB,
+        maxFileBytes: maxFileMb === null ? null : maxFileMb * MB,
         monthlyRecallLimit: parseNullableInt(draft.monthlyRecallLimit),
         monthlyChatLimit: parseNullableInt(draft.monthlyChatLimit),
+        monthlyMediaIngestLimit: parseNullableInt(draft.monthlyMediaIngestLimit),
         priceUsdMonthly: parseNullableInt(draft.priceUsdMonthly) ?? 0,
         priceUsdYearly: parseNullableInt(draft.priceUsdYearly) ?? 0,
       });
@@ -162,13 +173,16 @@ function PlanLimitsEditor() {
                   </button>
                 </div>
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                 {(
                   [
                     ["noteLimit", "Notes"],
                     ["importMb", "Imports (MB)"],
+                    ["storageMb", "Media (MB)"],
+                    ["maxFileMb", "Max file (MB)"],
                     ["monthlyRecallLimit", "Recalls / mo"],
                     ["monthlyChatLimit", "Chat / mo"],
+                    ["monthlyMediaIngestLimit", "Media / mo"],
                     ["priceUsdMonthly", "USD / mo"],
                     ["priceUsdYearly", "USD / yr"],
                   ] as const

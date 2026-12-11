@@ -94,8 +94,10 @@ function PlanComparison({ plans, activePlanId }: { plans: PlanSummary[]; activeP
               <th className="px-4 py-2.5 font-medium">Price</th>
               <th className="px-4 py-2.5 font-medium">Notes</th>
               <th className="px-4 py-2.5 font-medium">Imported text</th>
+              <th className="px-4 py-2.5 font-medium">Media storage</th>
               <th className="px-4 py-2.5 font-medium">Recalls / mo</th>
-              <th className="py-2.5 pl-4 font-medium">Graph chat / mo</th>
+              <th className="px-4 py-2.5 font-medium">Graph chat / mo</th>
+              <th className="py-2.5 pl-4 font-medium">Media / mo</th>
             </tr>
           </thead>
           <tbody className="divide-y font-mono text-[12px] tabular-nums">
@@ -121,8 +123,10 @@ function PlanComparison({ plans, activePlanId }: { plans: PlanSummary[]; activeP
                   <td className="px-4 py-3">{price}</td>
                   <td className="px-4 py-3">{formatLimitCount(p.noteLimit)}</td>
                   <td className="px-4 py-3">{formatLimitBytes(p.importBytesLimit)}</td>
+                  <td className="px-4 py-3">{formatLimitBytes(p.storageBytesLimit)}</td>
                   <td className="px-4 py-3">{formatLimitCount(p.monthlyRecallLimit)}</td>
-                  <td className="py-3 pl-4">{formatLimitCount(p.monthlyChatLimit)}</td>
+                  <td className="px-4 py-3">{formatLimitCount(p.monthlyChatLimit)}</td>
+                  <td className="py-3 pl-4">{formatLimitCount(p.monthlyMediaIngestLimit)}</td>
                 </tr>
               );
             })}
@@ -235,17 +239,23 @@ export function PlanCard() {
     limit,
     importedBytes,
     importBytesLimit,
+    storageBytes,
+    storageBytesLimit,
     recalls,
     recallLimit,
     chats,
     chatLimit,
+    mediaIngests,
+    mediaIngestLimit,
     recallsResetAt,
   } = billing.usage;
 
   const noteShare = limit ? Math.min(1, notes / limit) : 0;
   const importShare = importBytesLimit ? Math.min(1, importedBytes / importBytesLimit) : 0;
+  const storageShare = storageBytesLimit ? Math.min(1, storageBytes / storageBytesLimit) : 0;
   const recallShare = recallLimit ? Math.min(1, recalls / recallLimit) : 0;
   const chatShare = chatLimit ? Math.min(1, chats / chatLimit) : 0;
+  const mediaIngestShare = mediaIngestLimit ? Math.min(1, mediaIngests / mediaIngestLimit) : 0;
 
   const renews = billing.currentPeriodEnd ? formatUtcDate(billing.currentPeriodEnd, true) : null;
   const foundingEnds = billing.foundingEndsAt ? formatUtcDate(billing.foundingEndsAt, true) : "Mar 31, 2027";
@@ -274,8 +284,8 @@ export function PlanCard() {
   }
 
   const canUpgrade = billing.plan === "free";
-  const hasStorageMeters = limit !== null || importBytesLimit !== null;
-  const hasMonthlyMeters = recallLimit !== null || chatLimit !== null;
+  const hasStorageMeters = limit !== null || importBytesLimit !== null || storageBytesLimit !== null;
+  const hasMonthlyMeters = recallLimit !== null || chatLimit !== null || mediaIngestLimit !== null;
   const defaultCleanupTab = importShare > noteShare ? "imports" : "notes";
 
   const openCleanup = () => {
@@ -391,6 +401,21 @@ export function PlanCard() {
                 }
               />
             ) : null}
+            {storageBytesLimit !== null ? (
+              <UsageRow
+                label="Media storage"
+                description="images, PDFs, audio & files"
+                usedText={formatMb(storageBytes)}
+                limitText={formatMb(storageBytesLimit)}
+                share={storageShare}
+                nearLimit={storageShare >= 0.8}
+                hint={
+                  storageBytes >= storageBytesLimit
+                    ? "Existing media stays readable and recall still works, but new media uploads wait until you upgrade."
+                    : undefined
+                }
+              />
+            ) : null}
           </div>
         </section>
       ) : null}
@@ -428,6 +453,21 @@ export function PlanCard() {
                 hint={
                   chats >= chatLimit
                     ? `Monthly graph-chat allowance reached; resets ${resetsOn} UTC. Direct recall, grep, and notes still work.`
+                    : undefined
+                }
+              />
+            ) : null}
+            {mediaIngestLimit !== null ? (
+              <UsageRow
+                label="Media ingests"
+                description="multimodal files processed"
+                usedText={mediaIngests.toLocaleString("en-US")}
+                limitText={mediaIngestLimit.toLocaleString("en-US")}
+                share={mediaIngestShare}
+                nearLimit={mediaIngestShare >= 0.8}
+                hint={
+                  mediaIngests >= mediaIngestLimit
+                    ? `Monthly media upload allowance reached; resets ${resetsOn} UTC. Text ingest, notes, and recall still work.`
                     : undefined
                 }
               />
