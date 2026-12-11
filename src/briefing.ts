@@ -135,12 +135,35 @@ export type TopicBriefDigestSource = {
   title: string;
 };
 
+export interface TopicBriefVisualNode {
+  nodeId: string;
+  label: string;
+  relation: string;
+  summary: string;
+  kind: "core" | "changed" | "review";
+}
+
+export interface TopicBriefChange {
+  before: string;
+  after: string;
+}
+
+export interface TopicBriefKeyPoint {
+  title: string;
+  detail: string;
+  nodeId?: string;
+}
+
 export type TopicBriefDigest = {
   tldr: string;
   current: TopicBriefDigestCurrent[];
   changed: TopicBriefDigestChanged[];
   issues: TopicBriefDigestIssue[];
   sources: TopicBriefDigestSource[];
+  simpleSummary?: string;
+  keyPoints?: TopicBriefKeyPoint[];
+  visualNodes?: TopicBriefVisualNode[];
+  beforeAfter?: TopicBriefChange[];
 };
 
 export type TopicBrief = {
@@ -479,6 +502,385 @@ function truncateAtWord(text: string, maxLen: number): string {
   return `${cut.replace(/[,;:\-\s]+$/, "")}…`;
 }
 
+const GENERIC_HEADING_RE = /^(?:summary|overview|tl;?dr|notes?|context|details?|background|description|heading\s*\d+)$/i;
+const INLINE_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const DANGLING_LABEL_WORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "at",
+  "by",
+  "for",
+  "from",
+  "in",
+  "of",
+  "on",
+  "or",
+  "the",
+  "to",
+  "with",
+]);
+
+const HUMAN_NODE_TYPE: Record<GraphNode["type"], string> = {
+  entity: "topic",
+  project: "project",
+  pattern: "pattern",
+  domain: "area",
+  person: "person",
+  infrastructure: "system",
+  claim: "note",
+  decision: "decision",
+  task: "task",
+  question: "open question",
+  community: "group",
+  view: "view",
+};
+
+const OUTBOUND_RELATION_LABELS: Record<string, string> = {
+  governed_by: "governed by",
+  governs: "governs",
+  backed_by: "powered by",
+  powered_by: "powered by",
+  dispatches_to: "sends to",
+  emits_metrics_to: "reports to",
+  reports_to: "reports to",
+  enforces: "enforces",
+  enforced_by: "enforced by",
+  depends_on: "depends on",
+  requires: "needs",
+  uses: "uses",
+  used_by: "used by",
+  consumes: "uses",
+  produces: "creates",
+  emits: "sends",
+  part_of: "part of",
+  belongs_to: "part of",
+  contains: "includes",
+  includes: "includes",
+  has_part: "includes",
+  supports: "supports",
+  supported_by: "backed by",
+  supersedes: "replaces",
+  replaces: "replaces",
+  superseded_by: "replaced by",
+  replaced_by: "replaced by",
+  contradicts: "conflicts with",
+  conflicts_with: "conflicts with",
+  relates_to: "connects to",
+  related_to: "connects to",
+  links_to: "connects to",
+  connected_to: "connects to",
+  connects_to: "connects to",
+  documented_by: "explained by",
+  documents: "explains",
+  explains: "explains",
+  summarizes: "summarizes",
+  cites: "backed by",
+  cited_by: "cited by",
+  mentions: "mentions",
+  triggers: "triggers",
+  triggered_by: "triggered by",
+  reads_from: "reads from",
+  writes_to: "writes to",
+  owned_by: "owned by",
+  owns: "owns",
+  built_with: "built with",
+  built_on: "built on",
+  implements: "implements",
+  extends: "builds on",
+  derived_from: "comes from",
+  blocks: "blocks",
+  blocked_by: "blocked by",
+  follows: "follows",
+  precedes: "leads to",
+  causes: "causes",
+  caused_by: "caused by",
+  mitigates: "prevents",
+  solves: "solves",
+  answers: "answers",
+  asks: "asks about",
+};
+
+const INBOUND_RELATION_LABELS: Record<string, string> = {
+  part_of: "includes",
+  belongs_to: "includes",
+  contains: "part of",
+  includes: "part of",
+  has_part: "part of",
+  depends_on: "powers",
+  requires: "needed by",
+  uses: "used by",
+  used_by: "uses",
+  consumes: "feeds",
+  produces: "created by",
+  emits: "receives from",
+  backed_by: "powers",
+  powered_by: "powers",
+  governed_by: "governs",
+  governs: "governed by",
+  enforces: "enforced by",
+  enforced_by: "enforces",
+  dispatches_to: "receives from",
+  emits_metrics_to: "tracks",
+  reports_to: "receives from",
+  supersedes: "replaced by",
+  replaces: "replaced by",
+  superseded_by: "replaces",
+  replaced_by: "replaces",
+  supports: "backed by",
+  supported_by: "supports",
+  contradicts: "conflicts with",
+  conflicts_with: "conflicts with",
+  relates_to: "connects to",
+  related_to: "connects to",
+  links_to: "connects to",
+  connected_to: "connects to",
+  connects_to: "connects to",
+  documents: "explained by",
+  documented_by: "explains",
+  explains: "explained by",
+  summarizes: "summarized by",
+  cites: "cited by",
+  cited_by: "backed by",
+  mentions: "mentioned in",
+  triggers: "triggered by",
+  triggered_by: "triggers",
+  reads_from: "read by",
+  writes_to: "updated by",
+  owns: "owned by",
+  owned_by: "owns",
+  built_with: "powers",
+  built_on: "powers",
+  implements: "implemented by",
+  extends: "extended by",
+  derived_from: "feeds",
+  blocks: "blocked by",
+  blocked_by: "blocks",
+  follows: "leads to",
+  precedes: "follows",
+  causes: "caused by",
+  caused_by: "causes",
+  mitigates: "protected by",
+  solves: "solved by",
+  answers: "answered by",
+  asks: "asked by",
+};
+
+/**
+ * Convert a raw graph edge predicate into a short, plain-English verb phrase
+ * reading from the hub toward its connected node (`[Hub] --relation--> [Node]`).
+ */
+export function humanizeRelation(
+  predicate: string | null | undefined,
+  direction: "outbound" | "inbound" = "outbound",
+): string {
+  const raw = (predicate ?? "").trim();
+  if (!raw) return "connects to";
+  const key = raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[\s-]+/g, "_")
+    .replace(/[^a-z0-9_]/gi, "")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "")
+    .toLowerCase();
+  if (!key) return "connects to";
+
+  const table = direction === "inbound" ? INBOUND_RELATION_LABELS : OUTBOUND_RELATION_LABELS;
+  const mapped = table[key];
+  if (mapped) return mapped;
+
+  const words = key
+    .split("_")
+    .filter((token) => token.length > 0)
+    .slice(0, 3);
+  if (words.length === 0) return "connects to";
+  return truncateAtWord(words.join(" "), 24);
+}
+
+function normalizeForComparison(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isRedundantTitleText(candidate: string, title: string): boolean {
+  const normCandidate = normalizeForComparison(candidate);
+  const normTitle = normalizeForComparison(title);
+  if (!normCandidate) return true;
+  if (!normTitle) return false;
+  if (normCandidate === normTitle) return true;
+  if (normCandidate.length >= 3 && normTitle.startsWith(normCandidate) && normCandidate.split(" ").length <= 5) {
+    return true;
+  }
+  return false;
+}
+
+function stripInlineMarkup(text: string): string {
+  return text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[\[[^|\]]+\|([^\]]+)\]\]/g, "$1")
+    .replace(/\[\[([^\]]+)\]\]/g, (_match, slug: string) => slug.replace(/[-_]+/g, " "))
+    .replace(/<\/?[a-zA-Z][^>]*>/g, " ")
+    .replace(/\((?:id|node|nodeId|slug)\s*:\s*[^)]+\)/gi, " ")
+    .replace(/\(https?:\/\/[^)]+\)/gi, " ")
+    .replace(INLINE_UUID_RE, " ")
+    .replace(/,\s*\)/g, ")")
+    .replace(/\(\s*,?\s*\)/g, " ")
+    .replace(/\[\d+\]/g, "")
+    .replace(/(\*\*|__|~~|`)/g, "")
+    .replace(/(^|\s)[*_]([^*_]+)[*_](?=\s|$|[.,!?;:])/g, "$1$2");
+}
+
+function ensureSentencePunctuation(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  const capitalized = /^[a-z]/.test(trimmed) ? trimmed[0]!.toUpperCase() + trimmed.slice(1) : trimmed;
+  if (/[.!?…]$/.test(capitalized)) return capitalized;
+  return `${capitalized.replace(/[,;:\-\s]+$/, "")}.`;
+}
+
+/**
+ * Normalize raw note markdown into clean, plain-English ELI5 prose: strips
+ * frontmatter, code fences, headings that duplicate the title or precede prose,
+ * wikilinks, UUIDs, and citation noise, and returns crisp complete sentences.
+ */
+export function cleanEli5Text(
+  text: string | null | undefined,
+  options: { stripTitle?: string; maxSentences?: number; maxLen?: number } = {},
+): string {
+  if (!text) return "";
+  const maxSentences = options.maxSentences ?? 2;
+  const maxLen = options.maxLen ?? 220;
+  const stripTitle = options.stripTitle?.trim() ?? "";
+
+  const withoutBlocks = text
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "\n")
+    .replace(/```[\s\S]*?```/g, "\n");
+
+  const parsedLines: Array<{ text: string; isHeading: boolean }> = [];
+  for (const rawLine of withoutBlocks.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^[-*_]{3,}$/.test(trimmed)) continue;
+    if (/^\|?[\s:-]+\|[\s|:-]*$/.test(trimmed)) continue;
+
+    const headingMatch = /^\s{0,3}#{1,6}\s+(.*)$/.exec(rawLine);
+    if (headingMatch) {
+      const headingText = stripInlineMarkup(headingMatch[1] ?? "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!headingText) continue;
+      if (GENERIC_HEADING_RE.test(headingText)) continue;
+      if (stripTitle && isRedundantTitleText(headingText, stripTitle)) continue;
+      parsedLines.push({ text: headingText, isHeading: true });
+      continue;
+    }
+
+    const bodyText = stripInlineMarkup(
+      rawLine
+        .replace(/^\s*>\s?/, "")
+        .replace(/^\s*(?:[-*+]|\d+\.)\s+/, "")
+        .replace(/^\|\s*|\s*\|$/g, ""),
+    )
+      .replace(/\s*\|\s*/g, ", ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!bodyText) continue;
+    parsedLines.push({ text: bodyText, isHeading: false });
+  }
+
+  const hasBody = parsedLines.some((line) => !line.isHeading);
+  const keptLines = (hasBody ? parsedLines.filter((line) => !line.isHeading) : parsedLines)
+    .map((line) => line.text)
+    .filter((line) => line.length > 0);
+
+  if (keptLines.length === 0) return "";
+
+  const merged = keptLines
+    .map((line, index) => {
+      if (index === keptLines.length - 1) return line;
+      if (/[.!?:;]$/.test(line)) return line;
+      return `${line}.`;
+    })
+    .join(" ")
+    .replace(/\s+([.,!?;:])/g, "$1")
+    .replace(/([.!?])\s*\./g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  let cleaned = merged.replace(/^[\s\-—–:;]+/, "").trim();
+  if (stripTitle) {
+    const escaped = stripTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const prefixMatch = new RegExp(`^${escaped}\\s*(?:[:\\-—–|]+)\\s*(.+)$`, "i").exec(cleaned);
+    if (prefixMatch?.[1] && prefixMatch[1].trim().length >= 8) {
+      cleaned = prefixMatch[1].trim();
+    }
+  }
+
+  if (!cleaned) return "";
+  if (stripTitle && isRedundantTitleText(cleaned, stripTitle)) return "";
+
+  const sentences = cleaned.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [cleaned];
+  const picked: string[] = [];
+  for (const rawSentence of sentences) {
+    const sentence = rawSentence.trim();
+    if (!sentence) continue;
+    const candidate = picked.length > 0 ? `${picked.join(" ")} ${sentence}` : sentence;
+    if (picked.length > 0 && candidate.length > maxLen) break;
+    picked.push(sentence);
+    if (picked.length >= maxSentences) break;
+  }
+
+  const joined = truncateAtWord(picked.join(" "), maxLen);
+  return ensureSentencePunctuation(joined);
+}
+
+/**
+ * Produce a clean, short 2–5 word label for visual concept-map pills.
+ */
+export function shortenVisualLabel(title: string, maxWords = 5, maxLen = 38): string {
+  const cleaned = stripInlineMarkup(title)
+    .replace(/^\s{0,3}#{1,6}\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?:;,\-\s]+$/, "");
+  if (!cleaned) return "Untitled";
+
+  const words = cleaned.split(" ").filter(Boolean);
+  if (words.length <= maxWords && cleaned.length <= maxLen) {
+    return cleaned;
+  }
+
+  const chosen: string[] = [];
+  for (const word of words) {
+    if (chosen.length >= maxWords) break;
+    const next = chosen.length > 0 ? `${chosen.join(" ")} ${word}` : word;
+    if (chosen.length > 0 && next.length > maxLen - 1) break;
+    chosen.push(word);
+  }
+
+  while (chosen.length > 2 && DANGLING_LABEL_WORDS.has(chosen[chosen.length - 1]!.toLowerCase())) {
+    chosen.pop();
+  }
+
+  const candidate = chosen.join(" ").replace(/[,;:\-\s]+$/, "");
+  if (!candidate) return truncateAtWord(cleaned, maxLen);
+  if (candidate.length >= cleaned.length) return candidate;
+  return `${truncateAtWord(candidate, maxLen - 1).replace(/…$/, "")}…`;
+}
+
+function cleanPlainTitle(title: string, maxLen = 72): string {
+  const cleaned = stripInlineMarkup(title)
+    .replace(/^\s{0,3}#{1,6}\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[:;\-\s]+$/, "");
+  return truncateAtWord(cleaned || title.trim() || "Untitled", maxLen);
+}
+
 /**
  * Strip YAML frontmatter, fenced code, headings, links, and markdown punctuation
  * so topic digests read as crisp plain English rather than raw note dumps.
@@ -490,6 +892,8 @@ function stripMarkdownNoise(text: string | null | undefined, maxLen = 200): stri
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[\[[^|\]]+\|([^\]]+)\]\]/g, "$1")
+    .replace(/\[\[([^\]]+)\]\]/g, (_match, slug: string) => slug.replace(/[-_]+/g, " "))
     .replace(/^\s{0,3}#{1,6}\s+/gm, "")
     .replace(/^\s*>\s?/gm, "")
     .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, "")
@@ -644,7 +1048,222 @@ function buildTopicDigest(input: {
     title: stripMarkdownNoise(cite.title, 80) || "Cited source",
   }));
 
-  return { tldr, current, changed, issues, sources };
+  // --- ELI5 plain-English digest fields ---
+  const hubPlainTitle = cleanPlainTitle(hub.title, 64);
+  const hubHumanType = HUMAN_NODE_TYPE[hub.type] ?? "topic";
+
+  const describeItemPlain = (item: TopicBriefItem, maxLen = 145): string => {
+    const rawNode = nodeById.get(item.nodeId);
+    const fromSummary = cleanEli5Text(item.summary, { stripTitle: item.title, maxSentences: 1, maxLen });
+    if (fromSummary) return fromSummary;
+    const fromContent = cleanEli5Text(rawNode?.content, { stripTitle: item.title, maxSentences: 1, maxLen });
+    if (fromContent) return fromContent;
+    const relation = humanizeRelation(item.predicate, item.direction);
+    const itemType = HUMAN_NODE_TYPE[item.type] ?? "note";
+    return ensureSentencePunctuation(truncateAtWord(`${hubPlainTitle} ${relation} this ${itemType}`, maxLen));
+  };
+
+  let simpleSummary =
+    cleanEli5Text(hub.summary, { stripTitle: hub.title, maxSentences: 2, maxLen: 220 }) ||
+    cleanEli5Text(hub.content, { stripTitle: hub.title, maxSentences: 2, maxLen: 220 });
+
+  if (!simpleSummary) {
+    if (rankedCurrent.length === 1) {
+      const only = rankedCurrent[0]!;
+      const onlyTitle = cleanPlainTitle(only.title, 48);
+      const onlySentence = cleanEli5Text(only.summary, { stripTitle: only.title, maxSentences: 1, maxLen: 120 });
+      const base = `${hubPlainTitle} is a ${hubHumanType} centered on ${onlyTitle}.`;
+      simpleSummary =
+        onlySentence && base.length + 1 + onlySentence.length <= 220
+          ? `${base} ${onlySentence}`
+          : truncateAtWord(base, 220);
+    } else if (rankedCurrent.length >= 2) {
+      const topLabels = rankedCurrent.slice(0, 3).map((item) => cleanPlainTitle(item.title, 42));
+      const joinedNames =
+        topLabels.length === 2
+          ? `${topLabels[0]} and ${topLabels[1]}`
+          : `${topLabels[0]}, ${topLabels[1]}, and ${topLabels[2]}`;
+      const extra = rankedCurrent.length > 3 ? ` plus ${rankedCurrent.length - 3} more` : "";
+      const leadSentence = `${hubPlainTitle} brings together ${joinedNames}${extra}.`;
+      const topDetail = cleanEli5Text(rankedCurrent[0]!.summary, {
+        stripTitle: rankedCurrent[0]!.title,
+        maxSentences: 1,
+        maxLen: 110,
+      });
+      simpleSummary =
+        topDetail && leadSentence.length + 1 + topDetail.length <= 220
+          ? `${leadSentence} ${topDetail}`
+          : truncateAtWord(leadSentence, 220);
+    } else if (supersededBeliefs.length > 0) {
+      simpleSummary = truncateAtWord(
+        `${hubPlainTitle} only has older notes that have since been replaced.`,
+        220,
+      );
+    } else {
+      simpleSummary = truncateAtWord(
+        `${hubPlainTitle} is a saved ${hubHumanType} with no connected notes yet.`,
+        220,
+      );
+    }
+  }
+
+  // Deduplicated top 3–5 highest-signal plain-English takeaways.
+  const keyPoints: TopicBriefKeyPoint[] = [];
+  const seenPointTitle = new Set<string>();
+  const seenPointDetail = new Set<string>();
+  for (const item of rankedCurrent) {
+    if (keyPoints.length >= 5) break;
+    const title = cleanPlainTitle(item.title, 68);
+    const titleKey = normalizeForComparison(title);
+    if (!titleKey || seenPointTitle.has(titleKey)) continue;
+    const detail = describeItemPlain(item, 150);
+    const detailKey = normalizeForComparison(detail);
+    if (detailKey && seenPointDetail.has(detailKey)) continue;
+    seenPointTitle.add(titleKey);
+    if (detailKey) seenPointDetail.add(detailKey);
+    keyPoints.push({
+      title,
+      detail,
+      nodeId: item.nodeId,
+    });
+  }
+
+  // Up to 5 cleanest visual concept-map connections (core + changed + review).
+  const openQuestionByNodeId = new Map<string, TopicBriefOpenQuestion>();
+  for (const q of openQuestions) {
+    if (!openQuestionByNodeId.has(q.nodeId)) {
+      openQuestionByNodeId.set(q.nodeId, q);
+    }
+  }
+  const isReviewItem = (item: TopicBriefItem): boolean =>
+    item.vitality === "contested" || item.type === "question" || openQuestionByNodeId.has(item.nodeId);
+
+  const coreActive = rankedCurrent.filter((item) => !isReviewItem(item));
+  const reviewActive = rankedCurrent.filter((item) => isReviewItem(item));
+
+  const maxVisual = 5;
+  const reserveChanged = supersededBeliefs.length > 0 ? 1 : 0;
+  const reserveReview = reviewActive.length > 0 ? 1 : 0;
+  const coreQuota = Math.max(1, maxVisual - reserveChanged - reserveReview);
+
+  const selectedCore = coreActive.slice(0, coreQuota);
+  const selectedReview = reviewActive.slice(0, reserveReview);
+  const selectedChanged = supersededBeliefs.slice(0, reserveChanged);
+
+  let remaining = maxVisual - (selectedCore.length + selectedReview.length + selectedChanged.length);
+  if (remaining > 0) {
+    const extraCore = coreActive.slice(selectedCore.length, selectedCore.length + remaining);
+    selectedCore.push(...extraCore);
+    remaining -= extraCore.length;
+  }
+  if (remaining > 0) {
+    const extraReview = reviewActive.slice(selectedReview.length, selectedReview.length + remaining);
+    selectedReview.push(...extraReview);
+    remaining -= extraReview.length;
+  }
+  if (remaining > 0) {
+    const extraChanged = supersededBeliefs.slice(selectedChanged.length, selectedChanged.length + remaining);
+    selectedChanged.push(...extraChanged);
+  }
+
+  const visualNodes: TopicBriefVisualNode[] = [];
+  const seenVisualIds = new Set<string>();
+
+  for (const item of selectedCore) {
+    if (seenVisualIds.has(item.nodeId)) continue;
+    seenVisualIds.add(item.nodeId);
+    visualNodes.push({
+      nodeId: item.nodeId,
+      label: shortenVisualLabel(item.title),
+      relation: humanizeRelation(item.predicate, item.direction),
+      summary: describeItemPlain(item, 140),
+      kind: "core",
+    });
+  }
+
+  for (const item of selectedChanged) {
+    if (seenVisualIds.has(item.nodeId)) continue;
+    seenVisualIds.add(item.nodeId);
+    const replacementTitle = item.supersededBy ? cleanPlainTitle(item.supersededBy.title, 54) : null;
+    const summary = replacementTitle
+      ? ensureSentencePunctuation(truncateAtWord(`Replaced by ${replacementTitle}`, 140))
+      : "This older note is no longer active.";
+    visualNodes.push({
+      nodeId: item.nodeId,
+      label: shortenVisualLabel(item.title),
+      relation: replacementTitle ? "replaced" : "formerly",
+      summary,
+      kind: "changed",
+    });
+  }
+
+  for (const item of selectedReview) {
+    if (seenVisualIds.has(item.nodeId)) continue;
+    seenVisualIds.add(item.nodeId);
+    const q = openQuestionByNodeId.get(item.nodeId);
+    const rawRelation = humanizeRelation(item.predicate, item.direction);
+    const relation =
+      item.type === "question" && rawRelation === "connects to" ? "asks about" : rawRelation;
+    const rawNode = nodeById.get(item.nodeId);
+    const itemPlain =
+      cleanEli5Text(item.summary, { stripTitle: item.title, maxSentences: 1, maxLen: 140 }) ||
+      cleanEli5Text(rawNode?.content, { stripTitle: item.title, maxSentences: 1, maxLen: 140 });
+    const fallbackReview = q
+      ? ensureSentencePunctuation(plainIssueLabel(q.kind))
+      : describeItemPlain(item, 140);
+    visualNodes.push({
+      nodeId: item.nodeId,
+      label: shortenVisualLabel(item.title),
+      relation,
+      summary: itemPlain || fallbackReview,
+      kind: "review",
+    });
+  }
+
+  // Clean before -> after pairs for superseded beliefs.
+  const beforeAfter: TopicBriefChange[] = [];
+  const seenChangePair = new Set<string>();
+  for (const item of supersededBeliefs) {
+    if (beforeAfter.length >= 3) break;
+    const rawOld = nodeById.get(item.nodeId);
+    const oldCleanTitle = cleanPlainTitle(item.title, 90);
+    const oldSummary =
+      cleanEli5Text(item.summary, { stripTitle: item.title, maxSentences: 1, maxLen: 110 }) ||
+      cleanEli5Text(rawOld?.content, { stripTitle: item.title, maxSentences: 1, maxLen: 110 });
+    let before = oldSummary || oldCleanTitle;
+
+    let after = "No longer active";
+    if (item.supersededBy) {
+      const successorNode = nodeById.get(item.supersededBy.nodeId);
+      const newCleanTitle = cleanPlainTitle(item.supersededBy.title, 90);
+      const newSummary = successorNode
+        ? cleanEli5Text(successorNode.summary, { stripTitle: successorNode.title, maxSentences: 1, maxLen: 110 }) ||
+          cleanEli5Text(successorNode.content, { stripTitle: successorNode.title, maxSentences: 1, maxLen: 110 })
+        : "";
+      after = newSummary || newCleanTitle;
+      if (normalizeForComparison(before) === normalizeForComparison(after)) {
+        before = oldCleanTitle;
+        after = newCleanTitle;
+      }
+    }
+
+    const pairKey = `${normalizeForComparison(before)}->${normalizeForComparison(after)}`;
+    if (!before || seenChangePair.has(pairKey)) continue;
+    seenChangePair.add(pairKey);
+    beforeAfter.push({ before, after });
+  }
+
+  return {
+    tldr,
+    current,
+    changed,
+    issues,
+    sources,
+    simpleSummary,
+    keyPoints,
+    visualNodes,
+    beforeAfter,
+  };
 }
 
 function computeTopicBriefFingerprint(input: {

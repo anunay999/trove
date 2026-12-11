@@ -287,6 +287,25 @@ export type MorningBriefing = {
   }>;
 };
 
+export interface TopicBriefVisualNode {
+  nodeId: string;
+  label: string;
+  relation: string;
+  summary: string;
+  kind: "core" | "changed" | "review";
+}
+
+export interface TopicBriefChange {
+  before: string;
+  after: string;
+}
+
+export interface TopicBriefKeyPoint {
+  title: string;
+  detail: string;
+  nodeId?: string;
+}
+
 export type TopicBriefDigest = {
   tldr: string;
   current: Array<{
@@ -309,6 +328,10 @@ export type TopicBriefDigest = {
     sourceId: string;
     title: string;
   }>;
+  simpleSummary?: string;
+  keyPoints?: TopicBriefKeyPoint[];
+  visualNodes?: TopicBriefVisualNode[];
+  beforeAfter?: TopicBriefChange[];
 };
 
 export type TopicBrief = {
