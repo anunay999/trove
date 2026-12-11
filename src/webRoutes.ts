@@ -13,7 +13,7 @@
  * fails if the two drift, or if one of these paths ever collides with a route
  * the server registers itself.
  */
-export const DASHBOARD_PATHS = ["/", "/overview", "/graph", "/agents", "/keys", "/admin"] as const;
+export const DASHBOARD_PATHS = ["/", "/overview", "/graph", "/agents", "/usage", "/keys", "/settings", "/admin"] as const;
 
 const dashboardPaths = new Set<string>(DASHBOARD_PATHS);
 

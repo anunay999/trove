@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { fetchSkillBody, type Stats } from "@/lib/api";
+import { fetchKeys, fetchSkillBody, type Stats } from "@/lib/api";
 import { STATUS } from "@/lib/viz";
 
-// Where agents live, read top to bottom in the order a person actually does
-// things: connect an agent, teach it the discipline, then keep the graph
-// healthy. The cleanup prompt is what returning visitors come for, so the
-// tailored version is short and the full procedure (skills/trove-curate/
-// SKILL.md, served by the API) sits behind an expander. The slash command,
-// the installed skill, and this page all read the same file, so they never
-// disagree.
+// Single authoritative home for connecting, teaching, and maintaining agents.
+// Reads top to bottom in the order a person acts: connect an MCP client (auto-
+// filled with an active API key when available), optionally install companion
+// skills, and run graph maintenance from live lint findings.
 
 const MCP_URL = `${window.location.protocol}//${window.location.host.replace(/^app\./, "")}/mcp`;
 const SKILLS_URL = `${window.location.protocol}//${window.location.host.replace(/^app\./, "")}/skills.md`;
@@ -27,11 +24,39 @@ const LINT_LABEL: Record<string, string> = {
   reconcile_contradiction: "judged contradictions",
 };
 
-const CLIENTS = ["Claude Code", "Any MCP client"] as const;
+const CLIENTS = ["Claude Code", "Codex", "Cursor", "Any MCP client"] as const;
 type Client = (typeof CLIENTS)[number];
 
-function Section({ step, title, lede, meta, children }: {
-  step: string;
+function clientSnippet(client: Client, key: string): { label: string; code: string; hint: string } {
+  if (client === "Claude Code") {
+    return {
+      label: "terminal",
+      code: `claude mcp add --transport http trove ${MCP_URL} --header "Authorization: Bearer ${key}"`,
+      hint: "Run in any terminal. Tools like remember, recall, and grep appear in every Claude Code session.",
+    };
+  }
+  if (client === "Codex") {
+    return {
+      label: "~/.codex/config.toml",
+      code: `[mcp_servers.trove]\ncommand = "npx"\nargs = ["-y", "mcp-remote", "${MCP_URL}", "--header", "Authorization: Bearer ${key}"]`,
+      hint: "Add to ~/.codex/config.toml. mcp-remote bridges Codex's stdio MCP to the hosted endpoint.",
+    };
+  }
+  if (client === "Cursor") {
+    return {
+      label: "~/.cursor/mcp.json",
+      code: `{\n  "mcpServers": {\n    "trove": {\n      "url": "${MCP_URL}",\n      "headers": { "Authorization": "Bearer ${key}" }\n    }\n  }\n}`,
+      hint: "Add to ~/.cursor/mcp.json (or via Cursor Settings → MCP → Add server).",
+    };
+  }
+  return {
+    label: "mcp.json",
+    code: `{\n  "mcpServers": {\n    "trove": {\n      "url": "${MCP_URL}",\n      "headers": { "Authorization": "Bearer ${key}" }\n    }\n  }\n}`,
+    hint: "Works with any Streamable HTTP MCP client.",
+  };
+}
+
+function Section({ title, lede, meta, children }: {
   title: string;
   lede: string;
   meta?: string;
@@ -41,13 +66,12 @@ function Section({ step, title, lede, meta, children }: {
     <section className="flex min-w-0 flex-col border-t py-8 first:border-t-0 first:pt-2">
       <div className="flex items-baseline justify-between gap-4">
         <div className="flex min-w-0 items-baseline gap-3">
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{step}</span>
           <h3 className="text-sm font-medium">{title}</h3>
-          <span className="hidden text-sm text-muted-foreground sm:inline">{lede}</span>
+          <span className="hidden text-[13px] text-muted-foreground sm:inline">{lede}</span>
         </div>
         {meta ? <span className="hidden min-w-0 truncate font-mono text-[11px] text-muted-foreground sm:inline">{meta}</span> : null}
       </div>
-      <p className="mt-1 text-sm text-muted-foreground sm:hidden">{lede}</p>
+      <p className="mt-1 text-[13px] text-muted-foreground sm:hidden">{lede}</p>
       <div className="mt-5 min-w-0">{children}</div>
     </section>
   );
@@ -76,8 +100,6 @@ function CopyButton({ text, label = "Copy", disabled = false }: { text: string; 
   );
 }
 
-// The dashboard's code block, as on the API keys tab: a header row carrying
-// the label and the copy button, then a pre that scrolls inside its own box.
 function CodeBlock({ label, code, copyLabel, wrap = false, children }: {
   label: string;
   code: string;
@@ -102,7 +124,6 @@ function CodeBlock({ label, code, copyLabel, wrap = false, children }: {
   );
 }
 
-// One-liners get the compact row: the command and its copy button, no header.
 function Snippet({ code }: { code: string }) {
   return (
     <div className="flex min-w-0 items-center gap-3 rounded-md border bg-card py-2 pl-4 pr-2">
@@ -140,6 +161,8 @@ function Segmented<T extends string>({ options, value, onChange, label }: {
 
 export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?: () => void }) {
   const [client, setClient] = useState<Client>("Claude Code");
+  const [activeKeySecret, setActiveKeySecret] = useState<string | null>(null);
+  const [activeKeyName, setActiveKeyName] = useState<string | null>(null);
   const [procedure, setProcedure] = useState<string | null>(null);
   const [procedureError, setProcedureError] = useState<string | null>(null);
 
@@ -149,7 +172,24 @@ export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?
       .catch((cause) => setProcedureError(cause instanceof Error ? cause.message : "Could not load the procedure."));
   }, []);
 
-  // Findings grouped by code, in a fixed order so the sentence reads the same each visit.
+  useEffect(() => {
+    if (!onOpenKeys) return;
+    let live = true;
+    fetchKeys()
+      .then((result) => {
+        if (!live) return;
+        const first = result.keys.find((key) => !key.revokedAt && key.secret);
+        if (first?.secret) {
+          setActiveKeySecret(first.secret);
+          setActiveKeyName(first.name);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [onOpenKeys]);
+
   const counts = useMemo(() => {
     const byCode = new Map<string, number>();
     for (const finding of stats?.lint.findings ?? []) {
@@ -173,54 +213,50 @@ export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?
     return `Curate my Trove graph (MCP server "trove" at ${MCP_URL}). ${report}`;
   }, [stats, counts, nodes, findings]);
 
-  // The short prompt points at the skill; the full one inlines it for clients
-  // that cannot fetch a URL.
   const shortPrompt = situation
     ? `${situation}\n\nFollow the trove-curate skill. If it is not installed, read ${CURATE_SKILL_URL} and follow it.`
     : "";
   const fullPrompt = situation && procedure ? `${situation}\n\n${procedure}` : "";
 
-  const claudeMcpAdd = `claude mcp add --transport http trove ${MCP_URL} --header "Authorization: Bearer trove_your_key_here"`;
-  const jsonConfig = `{
-  "mcpServers": {
-    "trove": {
-      "url": "${MCP_URL}",
-      "headers": { "Authorization": "Bearer trove_your_key_here" }
-    }
-  }
-}`;
+  const snippet = clientSnippet(client, activeKeySecret ?? "trove_your_key_here");
 
   return (
     <div className="flex flex-col">
-      <Section step="01" title="Connect" lede="Point an agent at your graph." meta={MCP_URL}>
+      <div className="pb-6">
+        <h1 className="font-display text-xl font-medium tracking-[-0.025em]">Agents</h1>
+        <p className="mt-1.5 max-w-[65ch] text-[13px] leading-relaxed text-muted-foreground">
+          Connect any MCP client to your shared memory, install optional companion skills, and run curation passes when lint surfaces drift.
+        </p>
+      </div>
+
+      <Section title="Connect" lede="Point an agent at your graph." meta={MCP_URL}>
         <div className="flex flex-col gap-3">
           <Segmented options={CLIENTS} value={client} onChange={setClient} label="Client" />
-          {client === "Claude Code" ? (
-            <CodeBlock label="terminal" code={claudeMcpAdd} />
-          ) : (
-            <CodeBlock label="mcp.json" code={jsonConfig} />
-          )}
+          <CodeBlock label={snippet.label} code={snippet.code} />
         </div>
         <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">
+          {snippet.hint}{" "}
+          {activeKeyName ? (
+            <>
+              Prefilled with your active <span className="font-mono text-[12px] text-foreground">{activeKeyName}</span> key.{" "}
+            </>
+          ) : null}
           {onOpenKeys ? (
             <>
-              Keys are minted on the{" "}
+              Manage or mint keys in{" "}
               <button type="button" onClick={onOpenKeys} className="text-foreground underline-offset-4 hover:underline">
-                API keys
-              </button>{" "}
-              tab.
+                Settings → API keys
+              </button>
+              .
             </>
-          ) : (
-            "Keys are minted on the API keys tab once you are signed in."
-          )}{" "}
-          One key per agent keeps the audit log honest.
+          ) : null}
         </p>
       </Section>
 
-      <Section step="02" title="Teach" lede="Give it the discipline." meta="optional">
+      <Section title="Teach" lede="Give your agent memory discipline." meta="optional">
         <p className="max-w-[65ch] text-[13px] leading-relaxed text-muted-foreground">
-          The tools work on their own. Skills teach an agent to recall before re-deriving, cite evidence,
-          supersede instead of delete, and how to curate.
+          The tools work on their own. Companion skills teach an agent to recall before re-deriving, cite evidence,
+          supersede instead of delete, and curate cleanly.
         </p>
         <div className="mt-3 max-w-2xl">
           <Snippet code={SKILLS_INSTALL} />
@@ -240,7 +276,6 @@ export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?
       </Section>
 
       <Section
-        step="03"
         title="Maintain"
         lede="Keep the graph healthy."
         meta={stats ? `lint over ${nodes} notes` : undefined}
@@ -271,7 +306,7 @@ export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?
             ) : (
               <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
                 <span className="size-1.5 shrink-0 rounded-full" style={{ background: STATUS.good }} aria-hidden />
-                The graph is clean. The prompt still runs a pass, for anything lint cannot see.
+                The graph is clean. The prompt still runs a pass for anything lint cannot see.
               </span>
             )}
           </div>

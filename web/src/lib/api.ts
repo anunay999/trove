@@ -486,3 +486,28 @@ export const fetchBilling = (): Promise<BillingState> => getJson<BillingState>("
 export const startCheckout = (interval?: BillingInterval): Promise<{ url: string }> =>
   sendJson<{ url: string }>("/v1/billing/checkout", interval ? { body: { interval } } : undefined);
 export const openBillingPortal = (): Promise<{ url: string }> => sendJson<{ url: string }>("/v1/billing/portal");
+
+export type AdminBillingPlansResponse = {
+  plans: PlanSummary[];
+  foundingEndsAt: string;
+  foundingPriceUsdMonthly: number;
+};
+
+export type PlanPatch = {
+  name?: string;
+  noteLimit?: number | null;
+  importBytesLimit?: number | null;
+  monthlyRecallLimit?: number | null;
+  monthlyChatLimit?: number | null;
+  priceUsdMonthly?: number;
+  priceUsdYearly?: number;
+};
+
+export const fetchAdminBillingPlans = (): Promise<AdminBillingPlansResponse> =>
+  getJson<AdminBillingPlansResponse>("/v1/admin/billing/plans");
+
+export const updateAdminBillingPlan = (
+  planId: "free" | "pro",
+  patch: PlanPatch,
+): Promise<{ plan: PlanSummary }> =>
+  sendJson<{ plan: PlanSummary }>(`/v1/admin/billing/plans/${planId}`, { method: "PUT", body: patch });

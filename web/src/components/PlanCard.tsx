@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   fetchBilling,
   openBillingPortal,
   startCheckout,
   type BillingInterval,
   type BillingState,
+  type PlanSummary,
 } from "@/lib/api";
 
 const MB = 1024 * 1024;
@@ -16,8 +18,26 @@ function formatMb(bytes: number): string {
   return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
 }
 
-function UsageBar({
+function formatLimitCount(value: number | null): string {
+  return value === null ? "Unlimited" : value.toLocaleString("en-US");
+}
+
+function formatLimitBytes(value: number | null): string {
+  return value === null ? "Unlimited" : formatMb(value);
+}
+
+function formatUtcDate(iso: string, includeYear: boolean): string {
+  return new Date(iso).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(includeYear ? { year: "numeric" } : {}),
+    timeZone: "UTC",
+  });
+}
+
+function UsageRow({
   label,
+  description,
   usedText,
   limitText,
   share,
@@ -25,47 +45,134 @@ function UsageBar({
   hint,
 }: {
   label: string;
+  description: string;
   usedText: string;
   limitText: string;
   share: number;
   nearLimit: boolean;
   hint?: string;
 }) {
+  const pct = Math.min(100, Math.round(Math.max(0, share) * 100));
   return (
-    <div>
-      <div className="flex justify-between text-[12px] text-muted-foreground">
-        <span>{label}</span>
-        <span className={nearLimit ? "text-foreground" : undefined}>
-          {usedText} of {limitText}
+    <div className="py-4 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <div className="min-w-0">
+          <span className="text-[13px] font-medium text-foreground">{label}</span>
+          <span className="ml-2 text-[12px] text-muted-foreground">{description}</span>
+        </div>
+        <span className={`font-mono text-[12px] tabular-nums ${nearLimit ? "text-[var(--signal)]" : "text-muted-foreground"}`}>
+          <strong className="font-medium text-foreground">{usedText}</strong> / {limitText}
+          <span className="ml-2 text-[11px] text-muted-foreground">({pct}%)</span>
         </span>
       </div>
-      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-secondary">
+      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-secondary">
         <div
-          className={`h-full rounded-full ${nearLimit ? "bg-amber-500" : "bg-primary"}`}
+          className={`h-full rounded-full transition-[width] duration-300 ${nearLimit ? "bg-[var(--signal)]" : "bg-[var(--cta-bg)]"}`}
           style={{ width: `${Math.min(1, Math.max(0, share)) * 100}%` }}
         />
       </div>
-      {hint ? <p className="mt-1.5 text-[12px] text-muted-foreground">{hint}</p> : null}
+      {hint ? <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
 
+function PlanComparison({ plans, activePlanId }: { plans: PlanSummary[]; activePlanId: "free" | "pro" }) {
+  if (plans.length === 0) return null;
+  return (
+    <section className="mt-10 border-t pt-8">
+      <div className="flex items-baseline justify-between gap-4">
+        <h3 className="text-sm font-medium">Plans</h3>
+        <span className="font-mono text-[11px] text-muted-foreground">USD · tax calculated at checkout</span>
+      </div>
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full text-left text-[13px]">
+          <thead>
+            <tr className="border-b font-mono text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
+              <th className="py-2.5 pr-4 font-medium">Plan</th>
+              <th className="px-4 py-2.5 font-medium">Price</th>
+              <th className="px-4 py-2.5 font-medium">Notes</th>
+              <th className="px-4 py-2.5 font-medium">Imported text</th>
+              <th className="px-4 py-2.5 font-medium">Recalls / mo</th>
+              <th className="py-2.5 pl-4 font-medium">Graph chat / mo</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y font-mono text-[12px] tabular-nums">
+            {plans.map((p) => {
+              const isCurrent = p.id === activePlanId;
+              const price = p.priceUsdMonthly === 0
+                ? "$0"
+                : p.priceUsdYearly > 0
+                  ? `$${p.priceUsdMonthly}/mo · $${p.priceUsdYearly}/yr`
+                  : `$${p.priceUsdMonthly}/mo`;
+              return (
+                <tr key={p.id} className={isCurrent ? "text-foreground" : "text-muted-foreground"}>
+                  <td className="py-3 pr-4 font-sans text-[13px] font-medium">
+                    <span className="inline-flex items-center gap-2">
+                      {p.name}
+                      {isCurrent ? (
+                        <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-normal text-emerald-400">
+                          current
+                        </span>
+                      ) : null}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">{price}</td>
+                  <td className="px-4 py-3">{formatLimitCount(p.noteLimit)}</td>
+                  <td className="px-4 py-3">{formatLimitBytes(p.importBytesLimit)}</td>
+                  <td className="px-4 py-3">{formatLimitCount(p.monthlyRecallLimit)}</td>
+                  <td className="py-3 pl-4">{formatLimitCount(p.monthlyChatLimit)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 /**
- * The account's plan, how much of it is used, and the way to change it.
- * Renders nothing on a self-hosted instance, where billing is off.
+ * Usage & billing view inside Settings (/usage). Groups persistent storage
+ * quotas separately from monthly-resetting allowances, alongside plan status
+ * and Dodo checkout/portal actions.
  */
 export function PlanCard() {
-  const [billing, setBilling] = useState<BillingState | null>(null);
+  const [billing, setBilling] = useState<BillingState | null | "loading">("loading");
   const [interval, setInterval] = useState<BillingInterval>("monthly");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const justPaid = new URLSearchParams(window.location.search).get("billing") === "done";
 
   useEffect(() => {
-    fetchBilling().then(setBilling).catch(() => setBilling(null));
+    fetchBilling()
+      .then(setBilling)
+      .catch(() => setBilling(null));
   }, []);
 
-  if (!billing?.enabled) return null;
+  if (billing === "loading") {
+    return (
+      <div className="flex flex-col gap-6">
+        <Skeleton className="h-14 w-72" />
+        <div className="flex flex-col gap-4 border-t pt-6">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!billing || !billing.enabled) {
+    return (
+      <div>
+        <h2 className="font-display text-xl font-medium tracking-[-0.025em]">Usage &amp; billing</h2>
+        <p className="mt-2 max-w-[65ch] text-[13px] leading-relaxed text-muted-foreground">
+          Billing is off on this deployment. Self-hosted instances run with unlimited notes, imported text, recalls, and graph chat.
+        </p>
+      </div>
+    );
+  }
 
   const go = async (action: () => Promise<{ url: string }>) => {
     setBusy(true);
@@ -97,18 +204,16 @@ export function PlanCard() {
   const recallShare = recallLimit ? Math.min(1, recalls / recallLimit) : 0;
   const chatShare = chatLimit ? Math.min(1, chats / chatLimit) : 0;
 
-  const renews = billing.currentPeriodEnd ? new Date(billing.currentPeriodEnd).toLocaleDateString() : null;
-  const foundingEnds = billing.foundingEndsAt
-    ? new Date(billing.foundingEndsAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })
-    : "31 Mar 2027";
-  const recallsReset = new Date(recallsResetAt).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const renews = billing.currentPeriodEnd ? formatUtcDate(billing.currentPeriodEnd, true) : null;
+  const foundingEnds = billing.foundingEndsAt ? formatUtcDate(billing.foundingEndsAt, true) : "Mar 31, 2027";
+  const resetsOn = formatUtcDate(recallsResetAt, false);
 
   const proMonthly = pro?.priceUsdMonthly ?? 15;
   const proYearly = pro?.priceUsdYearly ?? 144;
 
   let detail: string;
   if (billing.foundingFreeActive) {
-    detail = `Founding member: Pro is free until ${foundingEnds}, then US$${billing.foundingPriceUsdMonthly}/month.`;
+    detail = `Pro is free until ${foundingEnds}, then US$${billing.foundingPriceUsdMonthly}/month.`;
   } else if (billing.plan === "pro") {
     detail = renews
       ? (billing.cancelAtPeriodEnd ? `Ends on ${renews}.` : `Renews on ${renews}.`)
@@ -119,40 +224,47 @@ export function PlanCard() {
     detail = `Founding member rate: keep Pro for US$${billing.foundingPriceUsdMonthly}/month.`;
   } else {
     detail =
-      `Pro includes ${pro?.noteLimit?.toLocaleString() ?? "5,000"} notes, `
-      + `${pro?.importBytesLimit ? formatMb(pro.importBytesLimit) : "250 MB"} imported text, and `
-      + `${pro?.monthlyRecallLimit?.toLocaleString() ?? "25,000"} recalls/month for `
-      + `US$${proMonthly}/mo`
-      + (proYearly > 0 ? ` or US$${proYearly}/yr.` : ".");
+      `Upgrade to Pro for ${formatLimitCount(pro?.noteLimit ?? 5_000)} notes, `
+      + `${formatLimitBytes(pro?.importBytesLimit ?? 250 * MB)} imported text, `
+      + `${formatLimitCount(pro?.monthlyRecallLimit ?? 25_000)} recalls/month, and `
+      + `${formatLimitCount(pro?.monthlyChatLimit ?? 1_000)} graph-chat answers/month.`;
   }
 
   const canUpgrade = billing.plan === "free";
+  const hasStorageMeters = limit !== null || importBytesLimit !== null;
+  const hasMonthlyMeters = recallLimit !== null || chatLimit !== null;
 
   return (
-    <section className="mb-10 rounded-lg border bg-card p-5">
+    <div>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Plan</p>
-          <h3 className="mt-1 text-lg font-medium">
-            {plan?.name ?? billing.plan}
-            {billing.founding ? <span className="ml-2 text-[13px] font-normal text-muted-foreground">Founding member</span> : null}
-          </h3>
-          <p className="mt-1 text-[13px] text-muted-foreground">{detail}</p>
+          <div className="flex items-center gap-2.5">
+            <h2 className="font-display text-xl font-medium tracking-[-0.025em]">
+              {plan?.name ?? billing.plan} plan
+            </h2>
+            {billing.founding ? (
+              <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-400">
+                Founding member
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1.5 max-w-[65ch] text-[13px] leading-relaxed text-muted-foreground">{detail}</p>
         </div>
+
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {canUpgrade && billing.hasAnnualCheckout && !billing.founding ? (
-            <div className="inline-flex rounded-md border p-0.5 text-[12px]">
+            <div className="inline-flex rounded-md border p-0.5 font-mono text-[12px] tabular-nums">
               <button
                 type="button"
                 onClick={() => setInterval("monthly")}
-                className={`rounded px-2.5 py-1 transition-colors ${interval === "monthly" ? "bg-secondary text-foreground" : "text-muted-foreground"}`}
+                className={`rounded px-2.5 py-1 transition-colors ${interval === "monthly" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"}`}
               >
                 ${proMonthly}/mo
               </button>
               <button
                 type="button"
                 onClick={() => setInterval("yearly")}
-                className={`rounded px-2.5 py-1 transition-colors ${interval === "yearly" ? "bg-secondary text-foreground" : "text-muted-foreground"}`}
+                className={`rounded px-2.5 py-1 transition-colors ${interval === "yearly" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"}`}
               >
                 ${proYearly}/yr
               </button>
@@ -163,7 +275,7 @@ export function PlanCard() {
               type="button"
               disabled={busy}
               onClick={() => void go(() => startCheckout(billing.founding ? "monthly" : interval))}
-              className="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-transform active:scale-[0.98] disabled:opacity-50"
+              className="h-9 rounded-md bg-[var(--cta-bg)] px-4 text-sm font-medium text-[var(--cta-fg)] transition-opacity hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
             >
               {busy ? "Opening…" : "Upgrade to Pro"}
             </button>
@@ -180,65 +292,92 @@ export function PlanCard() {
           ) : null}
         </div>
       </div>
-      <div className="mt-5 flex flex-col gap-3.5">
-        {limit !== null ? (
-          <UsageBar
-            label="Notes"
-            usedText={notes.toLocaleString()}
-            limitText={limit.toLocaleString()}
-            share={noteShare}
-            nearLimit={noteShare >= 0.8}
-            hint={
-              notes >= limit
-                ? "Your agents can still read and recall, but new notes wait until you upgrade or retire old ones."
-                : undefined
-            }
-          />
-        ) : null}
-        {importBytesLimit !== null ? (
-          <UsageBar
-            label="Imported text"
-            usedText={formatMb(importedBytes)}
-            limitText={formatMb(importBytesLimit)}
-            share={importShare}
-            nearLimit={importShare >= 0.8}
-            hint={
-              importedBytes >= importBytesLimit
-                ? "Existing sources stay readable, but new document imports wait until you upgrade."
-                : undefined
-            }
-          />
-        ) : null}
-        {recallLimit !== null ? (
-          <UsageBar
-            label={`Recalls (resets ${recallsReset})`}
-            usedText={recalls.toLocaleString()}
-            limitText={recallLimit.toLocaleString()}
-            share={recallShare}
-            nearLimit={recallShare >= 0.8}
-            hint={
-              recalls >= recallLimit
-                ? `Monthly recall limit reached; resets ${recallsReset}. Direct reads, grep, and exports still work.`
-                : undefined
-            }
-          />
-        ) : null}
-        {chatLimit !== null ? (
-          <UsageBar
-            label={`Graph chat (resets ${recallsReset})`}
-            usedText={chats.toLocaleString()}
-            limitText={chatLimit.toLocaleString()}
-            share={chatShare}
-            nearLimit={chatShare >= 0.8}
-            hint={
-              chats >= chatLimit
-                ? `Monthly AI graph-chat limit reached; resets ${recallsReset}. Direct recall, grep, and notes still work.`
-                : undefined
-            }
-          />
-        ) : null}
-      </div>
-      {error ? <p className="mt-3 text-[12px] text-destructive">{error}</p> : null}
-    </section>
+
+      {error ? <p className="mt-4 text-[13px] text-destructive">{error}</p> : null}
+
+      {hasStorageMeters ? (
+        <section className="mt-8 border-t pt-6">
+          <div className="flex items-baseline justify-between gap-4">
+            <h3 className="text-sm font-medium">Storage</h3>
+            <span className="font-mono text-[11px] text-muted-foreground">Live in your personal space</span>
+          </div>
+          <div className="mt-4 divide-y">
+            {limit !== null ? (
+              <UsageRow
+                label="Notes"
+                description="active memories"
+                usedText={notes.toLocaleString("en-US")}
+                limitText={limit.toLocaleString("en-US")}
+                share={noteShare}
+                nearLimit={noteShare >= 0.8}
+                hint={
+                  notes >= limit
+                    ? "Your agents can still read and recall, but new notes wait until you upgrade or retire old ones with forget."
+                    : undefined
+                }
+              />
+            ) : null}
+            {importBytesLimit !== null ? (
+              <UsageRow
+                label="Imported text"
+                description="ingested documents & vaults"
+                usedText={formatMb(importedBytes)}
+                limitText={formatMb(importBytesLimit)}
+                share={importShare}
+                nearLimit={importShare >= 0.8}
+                hint={
+                  importedBytes >= importBytesLimit
+                    ? "Existing sources stay readable, but new document imports wait until you upgrade."
+                    : undefined
+                }
+              />
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {hasMonthlyMeters ? (
+        <section className="mt-8 border-t pt-6">
+          <div className="flex items-baseline justify-between gap-4">
+            <h3 className="text-sm font-medium">Monthly allowance</h3>
+            <span className="font-mono text-[11px] text-muted-foreground">Resets {resetsOn} UTC</span>
+          </div>
+          <div className="mt-4 divide-y">
+            {recallLimit !== null ? (
+              <UsageRow
+                label="Recalls"
+                description="semantic + graph retrieval calls"
+                usedText={recalls.toLocaleString("en-US")}
+                limitText={recallLimit.toLocaleString("en-US")}
+                share={recallShare}
+                nearLimit={recallShare >= 0.8}
+                hint={
+                  recalls >= recallLimit
+                    ? `Monthly recall allowance reached; resets ${resetsOn} UTC. Direct reads, grep, and exports still work.`
+                    : undefined
+                }
+              />
+            ) : null}
+            {chatLimit !== null ? (
+              <UsageRow
+                label="AI graph chat"
+                description="narrated answers in the explorer"
+                usedText={chats.toLocaleString("en-US")}
+                limitText={chatLimit.toLocaleString("en-US")}
+                share={chatShare}
+                nearLimit={chatShare >= 0.8}
+                hint={
+                  chats >= chatLimit
+                    ? `Monthly graph-chat allowance reached; resets ${resetsOn} UTC. Direct recall, grep, and notes still work.`
+                    : undefined
+                }
+              />
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      <PlanComparison plans={billing.plans} activePlanId={billing.plan} />
+    </div>
   );
 }

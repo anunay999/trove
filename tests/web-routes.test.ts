@@ -22,7 +22,7 @@ describe("web routes: dashboard caching", () => {
 
 describe("web routes: the dashboard's own paths", () => {
   it("answers for every tab path and for nothing else", () => {
-    for (const path of ["/", "/overview", "/graph", "/agents", "/keys", "/admin"]) {
+    for (const path of ["/", "/overview", "/graph", "/agents", "/usage", "/keys", "/settings", "/admin"]) {
       assert.ok(isDashboardPath(path), `${path} should be served the dashboard`);
     }
     for (const path of [
