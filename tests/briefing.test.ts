@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { ingest, remember } from "../src/agentOps.js";
-import { buildMorningBriefing, buildTopicBrief } from "../src/briefing.js";
+import {
+  buildMorningBriefing,
+  buildTopicBrief,
+  cleanEli5Text,
+  humanizeRelation,
+  shortenVisualLabel,
+} from "../src/briefing.js";
 import type { GraphEdge, GraphNode } from "../src/contracts.js";
 import { createTroveMcpServer } from "../src/mcpTools.js";
 import { buildMemoryIndex, renderMemoryIndex } from "../src/memoryIndex.js";
@@ -157,6 +163,22 @@ describe("morning briefing and living topic briefs", () => {
     assert.ok(first.digest.sources.length >= 1 && first.digest.sources.length <= 4);
     assert.equal(first.digest.sources[0]?.title, `Billing Architecture ${tag}`);
 
+    // ELI5 plain-English digest fields (always populated deterministically).
+    assert.ok(first.digest.simpleSummary && first.digest.simpleSummary.length > 0 && first.digest.simpleSummary.length <= 220);
+    assert.ok(Array.isArray(first.digest.keyPoints) && first.digest.keyPoints.length >= 1 && first.digest.keyPoints.length <= 5);
+    assert.ok(first.digest.keyPoints.some((kp) => kp.nodeId === activeClaim.node.id && /30-day refund window/i.test(kp.detail)));
+    assert.ok(Array.isArray(first.digest.visualNodes) && first.digest.visualNodes.length >= 2 && first.digest.visualNodes.length <= 5);
+    assert.ok(first.digest.visualNodes.some((vn) => vn.nodeId === activeClaim.node.id && vn.kind === "core" && vn.relation === "includes"));
+    assert.ok(first.digest.visualNodes.some((vn) => vn.nodeId === oldClaim.node.id && vn.kind === "changed" && vn.relation === "replaced"));
+    assert.ok(first.digest.visualNodes.some((vn) => vn.nodeId === openQuestion.node.id && vn.kind === "review"));
+    assert.ok(
+      first.digest.visualNodes.every((vn) => !vn.relation.includes("_") && !/Reconciliation judged/i.test(vn.summary)),
+      `expected humanized relations and plain summaries, got ${JSON.stringify(first.digest.visualNodes)}`,
+    );
+    assert.ok(Array.isArray(first.digest.beforeAfter) && first.digest.beforeAfter.length === 1);
+    assert.match(first.digest.beforeAfter[0]!.before, /7-day refund window/i);
+    assert.match(first.digest.beforeAfter[0]!.after, /30-day refund window/i);
+
     const second = await buildTopicBrief(store, hub.node.id, context);
     assert.ok(second);
     assert.equal(second.cached, true);
@@ -296,5 +318,114 @@ describe("morning briefing and living topic briefs", () => {
       assert.ok(item.takeaway.length <= 120, `takeaway too long: ${item.takeaway}`);
       assert.doesNotMatch(item.takeaway, /\*\*|`|##/);
     }
+    assert.ok(brief.digest.simpleSummary);
+    assert.doesNotMatch(brief.digest.simpleSummary, /^Deploy Pipeline\b/i, "simpleSummary should not repeat title heading as a fragment");
+    assert.match(brief.digest.simpleSummary, /^Zero-downtime rollouts use blue-green switches\./);
+    assert.equal(brief.digest.keyPoints?.length, 5);
+    assert.equal(brief.digest.visualNodes?.length, 5);
+    for (const kp of brief.digest.keyPoints ?? []) {
+      assert.doesNotMatch(kp.detail, /Heading \d|\*\*|`|##/);
+    }
+  });
+
+  it("synthesizes clear ELI5 fields when hub summary is missing or repeats the title, with humanized outbound relations", async () => {
+    const tag = `eli5${stamp}`;
+    const hub = await remember(
+      store,
+      {
+        title: `Event Router ${tag}`,
+        type: "infrastructure",
+        summary: `Event Router ${tag}`,
+      },
+      context,
+    );
+    const policy = await remember(
+      store,
+      {
+        title: `Rate Limits`,
+        type: "decision",
+        summary: "Caps burst traffic at 500 requests per second per tenant (id: 00000000-0000-4000-8000-000000000999).",
+      },
+      context,
+    );
+    const queue = await remember(
+      store,
+      {
+        title: `Redis Stream Cluster`,
+        type: "infrastructure",
+        summary: "Stores pending jobs in memory using [[redis-cluster|Redis streams]] [1][2].",
+      },
+      context,
+    );
+    const worker = await remember(
+      store,
+      {
+        title: `Async Worker Pool`,
+        type: "infrastructure",
+        summary: "Processes queued webhooks with automatic retries.",
+      },
+      context,
+    );
+    const telemetry = await remember(
+      store,
+      {
+        title: `Datadog Pipeline`,
+        type: "infrastructure",
+        summary: "Tracks delivery latency and failure rates in real time.",
+      },
+      context,
+    );
+
+    await store.link({ fromNodeId: hub.node.id, toNodeId: policy.node.id, predicate: "governed_by", weight: 1 }, context);
+    await store.link({ fromNodeId: hub.node.id, toNodeId: queue.node.id, predicate: "backed_by", weight: 1 }, context);
+    await store.link({ fromNodeId: hub.node.id, toNodeId: worker.node.id, predicate: "dispatches_to", weight: 1 }, context);
+    await store.link({ fromNodeId: hub.node.id, toNodeId: telemetry.node.id, predicate: "emits_metrics_to", weight: 1 }, context);
+
+    const brief = await buildTopicBrief(store, hub.node.slug, context);
+    assert.ok(brief);
+    assert.ok(brief.digest.simpleSummary, "expected synthesized simpleSummary");
+    assert.notEqual(brief.digest.simpleSummary.toLowerCase(), `event router ${tag}.`);
+    assert.match(brief.digest.simpleSummary, /Event Router/i);
+
+    const byNodeId = new Map((brief.digest.visualNodes ?? []).map((n) => [n.nodeId, n]));
+    assert.equal(byNodeId.get(policy.node.id)?.relation, "governed by");
+    assert.equal(byNodeId.get(queue.node.id)?.relation, "powered by");
+    assert.equal(byNodeId.get(worker.node.id)?.relation, "sends to");
+    assert.equal(byNodeId.get(telemetry.node.id)?.relation, "reports to");
+
+    // UUIDs, wikilink syntax, and inline [1] citation noise are stripped from ELI5 prose.
+    assert.doesNotMatch(byNodeId.get(policy.node.id)?.summary ?? "", /00000000-0000|id:/i);
+    assert.match(byNodeId.get(queue.node.id)?.summary ?? "", /Redis streams/);
+    assert.doesNotMatch(byNodeId.get(queue.node.id)?.summary ?? "", /\[\[|\]\]|\[1\]/);
+  });
+
+  it("humanizes graph predicates and normalizes ELI5 text and visual labels cleanly", () => {
+    assert.equal(humanizeRelation("governed_by"), "governed by");
+    assert.equal(humanizeRelation("backed_by"), "powered by");
+    assert.equal(humanizeRelation("dispatches_to"), "sends to");
+    assert.equal(humanizeRelation("emits_metrics_to"), "reports to");
+    assert.equal(humanizeRelation("relates_to"), "connects to");
+    assert.equal(humanizeRelation("supersedes"), "replaces");
+    assert.equal(humanizeRelation("part_of", "inbound"), "includes");
+    assert.equal(humanizeRelation("depends_on", "inbound"), "powers");
+    assert.equal(humanizeRelation("syncsWith"), "syncs with");
+    assert.equal(humanizeRelation("custom-bridge"), "custom bridge");
+    assert.equal(humanizeRelation(""), "connects to");
+
+    const cleaned = cleanEli5Text(
+      "---\nowner: team\n---\n# Auth Flow\nAuth Flow: Users sign in via [[sso-okta|Okta SSO]] and receive short-lived tokens (00000000-0000-4000-8000-000000000123) [1].\n```ts\nconst x = 1;\n```\nSessions refresh quietly in the background.",
+      { stripTitle: "Auth Flow", maxSentences: 2, maxLen: 220 },
+    );
+    assert.equal(
+      cleaned,
+      "Users sign in via Okta SSO and receive short-lived tokens. Sessions refresh quietly in the background.",
+    );
+    assert.equal(cleanEli5Text("Auth Flow", { stripTitle: "Auth Flow" }), "");
+
+    assert.equal(shortenVisualLabel("Annual refund window"), "Annual refund window");
+    const shortened = shortenVisualLabel("Automatic zero downtime canary deployment verification across regions");
+    assert.ok(shortened.length <= 38, `label too long: ${shortened}`);
+    assert.ok(shortened.split(" ").length <= 5, `too many words: ${shortened}`);
+    assert.doesNotMatch(shortened, /\b(?:of|the|for|and|with|in|to)…$/i);
   });
 });

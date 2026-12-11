@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownRight } from "lucide-react";
+import { AlertCircle, ArrowDownRight, CircleCheck, Clock, Zap } from "lucide-react";
 import { StackedMemoryChart } from "@/components/bencho/StackedMemoryChart";
 import { StandingActivityCalendar } from "@/components/bencho/StandingActivityCalendar";
 import {
-  DotSwarmCard,
-  type DotSwarmData,
-  type DotSwarmSeries,
-} from "@/components/bencho/DotSwarmCard";
+  BreakdownPieCard,
+  type BreakdownPieSlice,
+} from "@/components/bencho/BreakdownPieCard";
+import {
+  CompositionBarCard,
+  type CompositionItem,
+} from "@/components/bencho/CompositionBarCard";
 import { RecentActivity } from "@/components/RecentActivity";
 import { PlanCard } from "@/components/PlanCard";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -43,17 +46,6 @@ const NODE_TYPE_LABELS: Record<string, string> = {
   view: "View",
 };
 
-const VITALITY_HINTS: Record<string, string> = {
-  thriving: "Recalled or updated recently",
-  steady: "Healthy & grounded",
-  fading: "Untouched & decaying",
-  attention: "Replaced, weak, or conflicted",
-};
-
-const DAY_MS = 86_400_000;
-const SWARM_BUCKETS = 24;
-const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
 function formatNodeTypeLabel(key: string): string {
   return (
     NODE_TYPE_LABELS[key] ??
@@ -61,190 +53,6 @@ function formatNodeTypeLabel(key: string): string {
       .replaceAll("_", " ")
       .replace(/^\w/, (c) => c.toUpperCase())
   );
-}
-
-function isoDateFromUtcMs(ms: number): string {
-  const d = new Date(ms);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-function shortDateFromUtcMs(ms: number): string {
-  const d = new Date(ms);
-  return `${SHORT_MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
-}
-
-function parseUtcDayMs(iso: string): number | null {
-  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
-  if (!y || !m || !d) return null;
-  return Date.UTC(y, m - 1, d);
-}
-
-function distributeInteger(total: number, weights: number[]): number[] {
-  const n = weights.length;
-  if (n === 0) return [];
-  const safeTotal = Math.max(0, Math.round(total));
-  if (safeTotal === 0) return Array.from({ length: n }, () => 0);
-
-  const positive = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
-  const weightSum = positive.reduce((a, b) => a + b, 0);
-  const effective = weightSum > 0 ? positive : Array.from({ length: n }, () => 1);
-  const effectiveSum = weightSum > 0 ? weightSum : n;
-
-  const raw = effective.map((w) => (w / effectiveSum) * safeTotal);
-  const floors = raw.map((v) => Math.floor(v));
-  let remainder = safeTotal - floors.reduce((a, b) => a + b, 0);
-
-  if (remainder > 0) {
-    const order = raw
-      .map((v, idx) => ({ idx, frac: v - floors[idx] }))
-      .sort((a, b) => b.frac - a.frac || b.idx - a.idx);
-    for (let i = 0; i < order.length && remainder > 0; i++) {
-      floors[order[i].idx] += 1;
-      remainder -= 1;
-    }
-  }
-  return floors;
-}
-
-function buildRecentDayWindow(stats: Stats): Array<{ iso: string; label: string }> {
-  let latestMs = 0;
-  for (const row of stats.memoriesPerDay ?? []) {
-    const ms = parseUtcDayMs(row.date);
-    if (ms && ms > latestMs) latestMs = ms;
-  }
-  for (const row of stats.eventsPerDay ?? []) {
-    const ms = parseUtcDayMs(row.date);
-    if (ms && ms > latestMs) latestMs = ms;
-  }
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const endMs = Math.max(todayUtc, latestMs || todayUtc);
-
-  return Array.from({ length: SWARM_BUCKETS }, (_, i) => {
-    const ms = endMs - (SWARM_BUCKETS - 1 - i) * DAY_MS;
-    return { iso: isoDateFromUtcMs(ms), label: shortDateFromUtcMs(ms) };
-  });
-}
-
-function buildFallbackCompositionSwarm(stats: Stats): DotSwarmData {
-  const days = buildRecentDayWindow(stats);
-  const labels = days.map((d) => d.label);
-
-  const memByDay = new Map<string, number>();
-  for (const row of stats.memoriesPerDay ?? []) {
-    const k = row.date.slice(0, 10);
-    memByDay.set(k, (memByDay.get(k) ?? 0) + Math.max(0, row.memories));
-  }
-  const writesByDay = new Map<string, number>();
-  const eventsByDay = new Map<string, number>();
-  for (const row of stats.eventsPerDay ?? []) {
-    const k = row.date.slice(0, 10);
-    writesByDay.set(k, (writesByDay.get(k) ?? 0) + Math.max(0, row.writes));
-    eventsByDay.set(k, (eventsByDay.get(k) ?? 0) + Math.max(0, row.total));
-  }
-
-  let baseWeights = days.map((d) => memByDay.get(d.iso) ?? 0);
-  if (baseWeights.every((v) => v === 0)) {
-    baseWeights = days.map((d) => writesByDay.get(d.iso) ?? 0);
-  }
-  if (baseWeights.every((v) => v === 0)) {
-    baseWeights = days.map((d) => eventsByDay.get(d.iso) ?? 0);
-  }
-  if (baseWeights.every((v) => v === 0)) {
-    baseWeights = days.map((_, i) => 0.3 + (i / (SWARM_BUCKETS - 1)) * 0.7);
-  }
-
-  const sorted = [...(stats.nodeTypes ?? [])]
-    .filter((row) => row.count > 0)
-    .sort((a, b) => b.count - a.count);
-
-  const tracks: Array<{ key: string; label: string; total: number }> = [];
-  if (sorted.length <= 4) {
-    for (const row of sorted) {
-      tracks.push({ key: row.key, label: formatNodeTypeLabel(row.key), total: row.count });
-    }
-  } else {
-    for (const row of sorted.slice(0, 3)) {
-      tracks.push({ key: row.key, label: formatNodeTypeLabel(row.key), total: row.count });
-    }
-    const otherCount = sorted.slice(3).reduce((sum, row) => sum + row.count, 0);
-    tracks.push({ key: "other", label: "Other", total: otherCount });
-  }
-
-  if (tracks.length === 0 && stats.totals.nodes > 0) {
-    tracks.push({ key: "memories", label: "Memories", total: stats.totals.nodes });
-  }
-
-  const series: DotSwarmSeries[] = tracks.map((track, idx) => {
-    const shapedWeights = baseWeights.map((w, b) => {
-      if (w <= 0) return 0;
-      const phase = 0.85 + 0.3 * Math.sin((b + 1) * 0.65 + idx * 1.4);
-      return w * phase;
-    });
-    return {
-      key: track.key,
-      label: track.label,
-      total: track.total,
-      buckets: distributeInteger(track.total, shapedWeights),
-    };
-  });
-
-  return { axisLabel: "Last 24 days", labels, series };
-}
-
-function buildFallbackVitalitySwarm(stats: Stats): DotSwarmData {
-  const labels = Array.from({ length: SWARM_BUCKETS }, (_, i) => {
-    const lo = Math.round((i / SWARM_BUCKETS) * 100);
-    const hi = Math.round(((i + 1) / SWARM_BUCKETS) * 100);
-    return `${lo}–${hi}%`;
-  });
-  const counts = stats.vitality?.counts;
-
-  const thrivingTotal = counts ? counts.thriving : stats.totals.nodes;
-  const steadyTotal = counts ? counts.steady : 0;
-  const fadingTotal = counts ? counts.fading : 0;
-  const attentionTotal = counts ? counts.contested + counts.superseded : 0;
-
-  const gaussian = (center: number, width: number) =>
-    Array.from({ length: SWARM_BUCKETS }, (_, i) =>
-      Math.exp(-(((i - center) / width) ** 2) / 2),
-    );
-
-  const series: DotSwarmSeries[] = [
-    {
-      key: "thriving",
-      label: "Thriving",
-      hint: VITALITY_HINTS.thriving,
-      total: thrivingTotal,
-      buckets: distributeInteger(thrivingTotal, gaussian(20.5, 3.2)),
-    },
-    {
-      key: "steady",
-      label: "Steady",
-      hint: VITALITY_HINTS.steady,
-      total: steadyTotal,
-      buckets: distributeInteger(steadyTotal, gaussian(12.5, 4.2)),
-    },
-    {
-      key: "fading",
-      label: "Going stale",
-      hint: VITALITY_HINTS.fading,
-      total: fadingTotal,
-      buckets: distributeInteger(fadingTotal, gaussian(4.5, 3.2)),
-    },
-    {
-      key: "attention",
-      label: "Needs review",
-      hint: VITALITY_HINTS.attention,
-      total: attentionTotal,
-      buckets: distributeInteger(attentionTotal, gaussian(8.5, 5.2)),
-    },
-  ];
-
-  return { axisLabel: "Vitality score (0% → 100%)", labels, series };
 }
 
 function ScopeSwitch({
@@ -454,37 +262,39 @@ export function UsageActivity({
     [stats?.sourcesPerDay],
   );
 
-  const compositionSwarm = useMemo<DotSwarmData | null>(() => {
-    if (!stats) return null;
-    const remote = stats.compositionSwarm;
-    if (remote && remote.series.length > 0 && remote.labels.length > 0) {
-      return {
-        ...remote,
-        series: remote.series.map((s) => ({
-          ...s,
-          label: s.label || formatNodeTypeLabel(s.key),
-        })),
-      };
+  const compositionItems = useMemo<CompositionItem[]>(() => {
+    if (!stats) return [];
+    const items = (stats.nodeTypes ?? [])
+      .filter((row) => row.count > 0)
+      .sort((a, b) => b.count - a.count)
+      .map((row) => ({
+        key: row.key,
+        label: formatNodeTypeLabel(row.key),
+        count: row.count,
+      }));
+    if (items.length === 0 && stats.totals.nodes > 0) {
+      return [{ key: "memories", label: "Memories", count: stats.totals.nodes }];
     }
-    return buildFallbackCompositionSwarm(stats);
+    return items;
   }, [stats]);
 
-  const vitalitySwarm = useMemo<DotSwarmData | null>(() => {
-    if (!stats) return null;
-    const remote = stats.vitalitySwarm;
-    if (remote && remote.series.length > 0 && remote.labels.length > 0) {
-      return {
-        ...remote,
-        series: remote.series.map((s) => ({
-          ...s,
-          hint: s.hint ?? VITALITY_HINTS[s.key],
-        })),
-      };
-    }
-    return buildFallbackVitalitySwarm(stats);
+  const healthSlices = useMemo<BreakdownPieSlice[]>(() => {
+    if (!stats) return [];
+    const counts = stats.vitality?.counts;
+    const activeCount = counts ? counts.thriving : stats.totals.nodes;
+    const steadyCount = counts ? counts.steady : 0;
+    const staleCount = counts ? counts.fading : 0;
+    const reviewCount = counts ? counts.contested + counts.superseded : 0;
+
+    return [
+      { id: "active", label: "Active", count: activeCount, color: "#10b981", Icon: Zap },
+      { id: "steady", label: "Steady", count: steadyCount, color: "#38bdf8", Icon: CircleCheck },
+      { id: "stale", label: "Stale", count: staleCount, color: "#e3a15f", Icon: Clock },
+      { id: "needs_review", label: "Needs review", count: reviewCount, color: "#fb7185", Icon: AlertCircle },
+    ];
   }, [stats]);
 
-  const vitalitySummary = useMemo<{ pill: string; tone: "neutral" | "emerald" | "amber" }>(() => {
+  const healthSummary = useMemo<{ pill: string; tone: "neutral" | "emerald" | "amber" }>(() => {
     const counts = stats?.vitality?.counts;
     if (!counts) {
       const total = stats?.totals.nodes ?? 0;
@@ -594,7 +404,7 @@ export function UsageActivity({
         />
       </div>
 
-      {/* Main 2-column responsive layout (7/5 on lg so both DotSwarm cards breathe comfortably) */}
+      {/* Main 2-column responsive layout (7/5 on lg for balanced charts and donut ring) */}
       <div className="mt-6 grid gap-6 lg:grid-cols-12">
         {/* Left column (7 cols): Stacked cadence + Standing calendar + Expanded activity log */}
         <div className="flex min-w-0 flex-col gap-6 lg:col-span-7">
@@ -631,40 +441,31 @@ export function UsageActivity({
           </CardShell>
         </div>
 
-        {/* Right column (5 cols): Memory composition + Vitality dot-swarms + Quotas/Breakdown */}
+        {/* Right column (5 cols): Memory composition bar + Memory health pie + Event breakdown / Quotas */}
         <div className="flex min-w-0 flex-col gap-6 lg:col-span-5">
-          {stats && compositionSwarm ? (
-            <DotSwarmCard
+          {stats ? (
+            <CompositionBarCard
               title="Memory composition"
-              subtitle={`By node type · ${compositionSwarm.axisLabel}`}
-              pill={`${stats.totals.nodes.toLocaleString()} memories`}
-              data={compositionSwarm}
-              palette="composition"
-              unitLabel="memories"
-              showHints
+              subtitle="By note type"
+              items={compositionItems}
             />
           ) : (
-            <Skeleton className="h-72 w-full rounded-[14px]" />
+            <Skeleton className="h-40 w-full rounded-[14px]" />
           )}
 
-          {stats && vitalitySwarm ? (
-            <DotSwarmCard
-              title="Vitality"
-              subtitle={`Graph freshness · ${vitalitySwarm.axisLabel}`}
-              pill={vitalitySummary.pill}
-              pillTone={vitalitySummary.tone}
-              data={vitalitySwarm}
-              palette="vitality"
-              unitLabel="notes"
-              showHints
+          {stats ? (
+            <BreakdownPieCard
+              title="Memory health"
+              subtitle="How fresh your notes are"
+              pill={healthSummary.pill}
+              pillTone={healthSummary.tone}
+              slices={healthSlices}
             />
           ) : (
-            <Skeleton className="h-72 w-full rounded-[14px]" />
+            <Skeleton className="h-96 w-full rounded-[14px]" />
           )}
 
-          {billingEnabled && effectiveBilling ? (
-            <CompactQuotaCard billing={effectiveBilling} />
-          ) : topActions.length > 0 ? (
+          {topActions.length > 0 ? (
             <CardShell title="Event breakdown" meta="all recorded actions">
               <ul className="divide-y divide-border/70">
                 {topActions.map((row) => (
@@ -679,6 +480,10 @@ export function UsageActivity({
                 ))}
               </ul>
             </CardShell>
+          ) : null}
+
+          {billingEnabled && effectiveBilling ? (
+            <CompactQuotaCard billing={effectiveBilling} />
           ) : null}
         </div>
       </div>

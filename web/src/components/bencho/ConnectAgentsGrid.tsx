@@ -1,6 +1,5 @@
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
-import { animate } from "motion/react";
-import { ArrowRight, Check, Copy, Plus } from "lucide-react";
+import { ArrowRight, Check, Copy, Plug } from "lucide-react";
 import type { LeaderboardEntry } from "../../lib/api";
 import { playGlint, playTick } from "./sounds";
 import "./charts.css";
@@ -14,33 +13,15 @@ export interface ConnectAgentsGridProps {
 }
 
 const INSTALL_CMD = "npx skills add anunay999/trove -g";
-const BARS = 16;
 const MAX_TILES = 6;
-
-interface KnownAgentSlot {
-  key: string;
-  label: string;
-  matchers: readonly string[];
-  peak: number;
-  width: number;
-}
-
-const KNOWN_AGENTS: readonly KnownAgentSlot[] = [
-  { key: "claude", label: "Claude Code", matchers: ["claude", "anthropic"], peak: 6.5, width: 3.3 },
-  { key: "cursor", label: "Cursor", matchers: ["cursor"], peak: 8.5, width: 4.1 },
-  { key: "codex", label: "Codex", matchers: ["codex", "openai"], peak: 10.5, width: 3.1 },
-  { key: "windsurf", label: "Windsurf", matchers: ["windsurf", "codeium"], peak: 7.5, width: 2.9 },
-  { key: "opencode", label: "OpenCode", matchers: ["opencode"], peak: 5.2, width: 2.8 },
-  { key: "mcp", label: "MCP Agent", matchers: ["mcp", "agent", "cli"], peak: 9.2, width: 3.4 },
-];
 
 interface AgentTile {
   key: string;
   name: string;
-  connected: boolean;
   memoriesSaved: number;
   recalls: number;
   sourcesAdded: number;
+  activeDays: number;
   peak: number;
   width: number;
   seed: number;
@@ -62,19 +43,15 @@ function hashSeed(input: string): number {
   return (h >>> 0) % 997;
 }
 
-function findKnownSlot(entry: LeaderboardEntry): KnownAgentSlot | undefined {
-  const hay = `${entry.id} ${entry.name}`.toLowerCase();
-  return KNOWN_AGENTS.find((slot) => slot.matchers.some((m) => hay.includes(m)));
-}
-
-function buildSparkHeights(tile: AgentTile, intensity: number): number[] {
-  const scale = tile.connected ? 0.42 + 0.58 * intensity : 0.36;
-  return Array.from({ length: BARS }, (_, i) => {
-    const bell = Math.exp(-(((i - tile.peak) / tile.width) ** 2));
-    const grain = ((Math.sin((i + 1) * 12.9898 + tile.seed * 78.233) * 43758.5453) % 1 + 1) % 1;
-    const raw = tile.connected
-      ? 4 + (17 * bell + 3 * grain) * scale
-      : 3 + (8 * bell + 2.5 * grain) * scale;
+function buildSparkHeights(tile: AgentTile, intensity: number, bars: number): number[] {
+  const scale = 0.42 + 0.58 * intensity;
+  const peak = (tile.peak / 16) * bars;
+  const width = (tile.width / 16) * bars;
+  return Array.from({ length: bars }, (_, i) => {
+    const bell = Math.exp(-(((i - peak) / width) ** 2));
+    const grain =
+      (((Math.sin((i + 1) * 12.9898 + tile.seed * 78.233) * 43758.5453) % 1) + 1) % 1;
+    const raw = 4 + (17 * bell + 3 * grain) * scale;
     return Math.max(3, Math.min(24, Math.round(raw)));
   });
 }
@@ -92,91 +69,35 @@ export function ConnectAgentsGrid({
   const copyTimer = useRef<number | undefined>(undefined);
 
   const tiles = useMemo<AgentTile[]>(() => {
-    const matchedBySlot = new Map<string, LeaderboardEntry[]>();
-    const extras: LeaderboardEntry[] = [];
+    const sorted = [...entries].sort((a, b) => {
+      const scoreDiff =
+        b.memoriesSaved * 4 + b.recalls - (a.memoriesSaved * 4 + a.recalls);
+      if (scoreDiff !== 0) return scoreDiff;
+      return b.activeDays - a.activeDays;
+    });
 
-    for (const entry of entries) {
-      if (scope === "team" && entry.kind === "member") {
-        extras.push(entry);
-        continue;
-      }
-      const slot = findKnownSlot(entry);
-      if (slot) {
-        const list = matchedBySlot.get(slot.key) ?? [];
-        list.push(entry);
-        matchedBySlot.set(slot.key, list);
-      } else {
-        extras.push(entry);
-      }
-    }
-
-    const connectedTiles: AgentTile[] = [];
-    const unconnectedTiles: AgentTile[] = [];
-
-    // Live unmatched entries (e.g. team members or custom agent handles) go first
-    for (const entry of extras) {
+    return sorted.slice(0, MAX_TILES).map((entry) => {
       const seed = hashSeed(entry.id || entry.name);
-      connectedTiles.push({
+      return {
         key: `entry-${entry.id}`,
         name: entry.name,
-        connected: true,
         memoriesSaved: entry.memoriesSaved,
         recalls: entry.recalls,
         sourcesAdded: entry.sourcesAdded,
+        activeDays: entry.activeDays,
         peak: 4.5 + (seed % 7),
         width: 2.8 + (seed % 3) * 0.55,
         seed,
-      });
-    }
+      };
+    });
+  }, [entries]);
 
-    // Merge known Trove agent slots
-    for (let idx = 0; idx < KNOWN_AGENTS.length; idx++) {
-      const slot = KNOWN_AGENTS[idx];
-      const group = matchedBySlot.get(slot.key);
-      if (group && group.length > 0) {
-        const memoriesSaved = group.reduce((s, e) => s + e.memoriesSaved, 0);
-        const recalls = group.reduce((s, e) => s + e.recalls, 0);
-        const sourcesAdded = group.reduce((s, e) => s + e.sourcesAdded, 0);
-        connectedTiles.push({
-          key: slot.key,
-          name: slot.label,
-          connected: true,
-          memoriesSaved,
-          recalls,
-          sourcesAdded,
-          peak: slot.peak,
-          width: slot.width,
-          seed: idx + 11,
-        });
-      } else {
-        unconnectedTiles.push({
-          key: slot.key,
-          name: slot.label,
-          connected: false,
-          memoriesSaved: 0,
-          recalls: 0,
-          sourcesAdded: 0,
-          peak: slot.peak,
-          width: slot.width,
-          seed: idx + 11,
-        });
-      }
-    }
+  const barCount = tiles.length === 1 ? 24 : 16;
 
-    // Sort connected tiles by combined activity (memoriesSaved + recalls) descending
-    connectedTiles.sort(
-      (a, b) => b.memoriesSaved * 4 + b.recalls - (a.memoriesSaved * 4 + a.recalls),
-    );
-
-    return [...connectedTiles, ...unconnectedTiles].slice(0, MAX_TILES);
-  }, [entries, scope]);
-
-  const connectedCount = tiles.filter((t) => t.connected).length;
   const maxActivity = useMemo(() => {
     let top = 1;
     for (const t of tiles) {
-      if (!t.connected) continue;
-      const score = t.memoriesSaved + t.recalls * 0.25 + t.sourcesAdded * 2;
+      const score = t.memoriesSaved + t.recalls;
       if (score > top) top = score;
     }
     return top;
@@ -185,16 +106,12 @@ export function ConnectAgentsGrid({
   const sparkHeights = useMemo(
     () =>
       tiles.map((t) => {
-        const score = t.memoriesSaved + t.recalls * 0.25 + t.sourcesAdded * 2;
-        const intensity = t.connected ? Math.min(1, Math.sqrt(score / maxActivity)) : 0;
-        return buildSparkHeights(t, intensity);
+        const score = t.memoriesSaved + t.recalls;
+        const intensity = score > 0 ? Math.min(1, Math.sqrt(score / maxActivity)) : 0.15;
+        return buildSparkHeights(t, intensity, barCount);
       }),
-    [tiles, maxActivity],
+    [tiles, maxActivity, barCount],
   );
-
-  const coverage = tiles.length > 0 ? Math.round((connectedCount / tiles.length) * 100) : 0;
-  const [shownPct, setShownPct] = useState(coverage);
-  const shownRef = useRef(coverage);
 
   useEffect(() => {
     const el = root.current;
@@ -212,21 +129,6 @@ export function ConnectAgentsGrid({
     return () => io.disconnect();
   }, [inView]);
 
-  useEffect(() => {
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const ctrl = animate(shownRef.current, coverage, {
-      duration: reduced ? 0.001 : 0.55,
-      ease: [0.22, 1, 0.36, 1],
-      onUpdate: (v) => {
-        shownRef.current = v;
-        setShownPct(v);
-      },
-    });
-    return () => ctrl.stop();
-  }, [coverage]);
-
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const copied = installCopied ?? localCopied;
@@ -243,8 +145,8 @@ export function ConnectAgentsGrid({
     copyTimer.current = window.setTimeout(() => setLocalCopied(false), 1800);
   };
 
-  const handleTileClick = (tile: AgentTile) => {
-    playTick(tile.connected ? 0.45 : 0.6);
+  const handleOpenAgents = () => {
+    playTick(0.45);
     onOpenAgents?.();
   };
 
@@ -263,98 +165,129 @@ export function ConnectAgentsGrid({
           <span className="cns-sub">
             {scope === "team"
               ? "Members and coding clients syncing to shared memory"
-              : "Coding clients connected to your graph"}
+              : "Active clients syncing to your graph"}
           </span>
         </div>
         <span className="cns-pill">
-          <span key={connectedCount} className="cns-count">
-            {connectedCount}
-          </span>
-          &nbsp;of {tiles.length}
+          {entries.length > 0 ? (
+            <>
+              <span key={entries.length} className="cns-count">
+                {entries.length}
+              </span>
+              &nbsp;active
+            </>
+          ) : (
+            "No clients yet"
+          )}
         </span>
       </div>
 
-      <div className="cns-grid">
-        {tiles.map((tile, idx) => {
-          const state = tile.connected ? "on" : "off";
-          const hasCounts = tile.memoriesSaved > 0 || tile.recalls > 0;
-          return (
-            <button
-              key={tile.key}
-              type="button"
-              className="cns-tile"
-              data-state={state}
-              style={{ "--t": idx } as CSSProperties}
-              onClick={() => handleTileClick(tile)}
-              aria-label={
-                tile.connected
-                  ? `${tile.name}: connected, ${tile.memoriesSaved} saved, ${tile.recalls} recalls`
-                  : `${tile.name}: not connected, open setup`
-              }
-            >
-              <span className="cns-top">
-                <span className="cns-swatch" aria-hidden="true" />
-                <span className="cns-name">{tile.name}</span>
-                <span className="cns-btn" aria-hidden="true">
-                  {tile.connected ? (
+      {tiles.length > 0 ? (
+        <div
+          className="cns-grid"
+          style={
+            tiles.length === 1
+              ? { gridTemplateColumns: "minmax(0, 1fr)" }
+              : undefined
+          }
+        >
+          {tiles.map((tile, idx) => {
+            const hasCounts = tile.memoriesSaved > 0 || tile.recalls > 0;
+            const fallbackLabel =
+              tile.activeDays > 0 ? `Active · ${tile.activeDays}d` : "Connected";
+            return (
+              <button
+                key={tile.key}
+                type="button"
+                className="cns-tile"
+                data-state="on"
+                style={{ "--t": idx } as CSSProperties}
+                onClick={handleOpenAgents}
+                aria-label={
+                  hasCounts
+                    ? `${tile.name}: ${tile.memoriesSaved} saved, ${tile.recalls} recalls`
+                    : `${tile.name}: ${fallbackLabel}`
+                }
+              >
+                <span className="cns-top">
+                  <span className="cns-swatch" aria-hidden="true" />
+                  <span className="cns-name">{tile.name}</span>
+                  <span className="cns-btn" aria-hidden="true">
                     <Check size={12} strokeWidth={2.4} />
-                  ) : (
-                    <Plus size={13} strokeWidth={2} />
-                  )}
+                  </span>
                 </span>
-              </span>
 
-              <span className="cns-spark" aria-hidden="true">
-                {sparkHeights[idx].map((h, barIdx) => (
-                  <span
-                    key={barIdx}
-                    className="cns-bar"
-                    style={
-                      {
-                        height: h,
-                        "--b": barIdx,
-                        "--d": `${tile.connected ? barIdx * 18 : 0}ms`,
-                      } as CSSProperties
-                    }
-                  />
-                ))}
-              </span>
+                <span className="cns-spark" aria-hidden="true">
+                  {sparkHeights[idx].map((h, barIdx) => (
+                    <span
+                      key={barIdx}
+                      className="cns-bar"
+                      style={
+                        {
+                          height: h,
+                          "--b": barIdx,
+                          "--d": `${barIdx * 14}ms`,
+                        } as CSSProperties
+                      }
+                    />
+                  ))}
+                </span>
 
-              <span className="cns-cap">
-                {tile.connected ? (
-                  hasCounts ? (
+                <span className="cns-cap">
+                  {hasCounts ? (
                     <>
-                      <span className="cns-num">{formatCompact(tile.memoriesSaved)}</span> saved
+                      <span className="cns-num">
+                        {formatCompact(tile.memoriesSaved)}
+                      </span>{" "}
+                      saved
                       {" · "}
-                      <span className="cns-num">{formatCompact(tile.recalls)}</span> recalls
+                      <span className="cns-num">
+                        {formatCompact(tile.recalls)}
+                      </span>{" "}
+                      recalls
                     </>
                   ) : (
-                    "Connected"
-                  )
-                ) : (
-                  "Click to connect"
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="cns-foot">
-        <span className="cns-label">Setup</span>
-        <span className="cns-segs" aria-hidden="true">
-          {tiles.map((tile) => (
-            <span
-              key={tile.key}
-              className="cns-seg"
-              data-state={tile.connected ? "on" : "off"}
-            >
-              <span className="cns-seg-fill" />
+                    fallbackLabel
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={handleOpenAgents}
+          disabled={!onOpenAgents}
+          className="flex w-full items-center justify-between gap-3 rounded-[10px] border border-dashed border-border bg-background/40 px-3.5 py-4 text-left transition-colors hover:border-foreground/25 hover:bg-card disabled:cursor-default disabled:hover:border-border"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">
+              <Plug size={14} strokeWidth={1.8} aria-hidden="true" />
             </span>
-          ))}
-        </span>
-        <span className="cns-pct">{Math.round(shownPct)}%</span>
-      </div>
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium text-foreground">
+                {scope === "team"
+                  ? "No active contributors yet"
+                  : "Connect your first client"}
+              </p>
+              <p className="mt-0.5 text-[12px] text-muted-foreground">
+                {scope === "team"
+                  ? "Connect a client or save a shared memory to appear here."
+                  : "Link Claude Code, Cursor, or any MCP client to sync memory."}
+              </p>
+            </div>
+          </div>
+          {onOpenAgents ? (
+            <ArrowRight
+              size={14}
+              strokeWidth={2}
+              className="shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+          ) : null}
+        </button>
+      )}
 
       <div className="cns-cmd-bar">
         <code className="cns-cmd-code" title={INSTALL_CMD}>
@@ -384,12 +317,9 @@ export function ConnectAgentsGrid({
             <button
               type="button"
               className="cns-setup-link"
-              onClick={() => {
-                playTick(0.45);
-                onOpenAgents();
-              }}
+              onClick={handleOpenAgents}
             >
-              Setup
+              Manage
               <ArrowRight size={12} strokeWidth={2} aria-hidden="true" />
             </button>
           )}
