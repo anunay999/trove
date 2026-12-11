@@ -87,12 +87,15 @@ export function PlanCard() {
     importBytesLimit,
     recalls,
     recallLimit,
+    chats,
+    chatLimit,
     recallsResetAt,
   } = billing.usage;
 
   const noteShare = limit ? Math.min(1, notes / limit) : 0;
   const importShare = importBytesLimit ? Math.min(1, importedBytes / importBytesLimit) : 0;
   const recallShare = recallLimit ? Math.min(1, recalls / recallLimit) : 0;
+  const chatShare = chatLimit ? Math.min(1, chats / chatLimit) : 0;
 
   const renews = billing.currentPeriodEnd ? new Date(billing.currentPeriodEnd).toLocaleDateString() : null;
   const foundingEnds = billing.foundingEndsAt
@@ -216,6 +219,20 @@ export function PlanCard() {
             hint={
               recalls >= recallLimit
                 ? `Monthly recall limit reached; resets ${recallsReset}. Direct reads, grep, and exports still work.`
+                : undefined
+            }
+          />
+        ) : null}
+        {chatLimit !== null ? (
+          <UsageBar
+            label={`Graph chat (resets ${recallsReset})`}
+            usedText={chats.toLocaleString()}
+            limitText={chatLimit.toLocaleString()}
+            share={chatShare}
+            nearLimit={chatShare >= 0.8}
+            hint={
+              chats >= chatLimit
+                ? `Monthly AI graph-chat limit reached; resets ${recallsReset}. Direct recall, grep, and notes still work.`
                 : undefined
             }
           />

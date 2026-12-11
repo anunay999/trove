@@ -21,7 +21,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export type PlanId = "free" | "pro";
 export type BillingInterval = "monthly" | "yearly";
-export type LimitMetric = "notes" | "import_bytes" | "recalls";
+export type LimitMetric = "notes" | "import_bytes" | "recalls" | "chats";
 
 export const MB = 1024 * 1024;
 
@@ -36,6 +36,8 @@ export type PlanLimits = {
   importBytesLimit: number | null;
   /** Monthly recall calls in UTC calendar month. null = unlimited. */
   monthlyRecallLimit: number | null;
+  /** Monthly narrated graph-chat LLM calls in UTC calendar month. null = unlimited. */
+  monthlyChatLimit: number | null;
 };
 
 export type Plan = PlanLimits & {
@@ -51,6 +53,7 @@ export type LimitOverrides = {
   noteLimit?: number | null | undefined;
   importBytesLimit?: number | null | undefined;
   monthlyRecallLimit?: number | null | undefined;
+  monthlyChatLimit?: number | null | undefined;
 };
 
 /**
@@ -65,6 +68,7 @@ export const PLANS: Record<PlanId, Plan> = {
     noteLimit: 250,
     importBytesLimit: 5 * MB,
     monthlyRecallLimit: 1_000,
+    monthlyChatLimit: 30,
     priceUsdMonthly: 0,
     priceUsdYearly: 0,
   },
@@ -74,6 +78,7 @@ export const PLANS: Record<PlanId, Plan> = {
     noteLimit: 5_000,
     importBytesLimit: 250 * MB,
     monthlyRecallLimit: 25_000,
+    monthlyChatLimit: 1_000,
     priceUsdMonthly: 15,
     priceUsdYearly: 144,
   },
@@ -133,6 +138,7 @@ export function resolvePlanLimits(plan: Plan, overrides?: LimitOverrides | null)
     noteLimit: overrides.noteLimit !== undefined ? overrides.noteLimit : plan.noteLimit,
     importBytesLimit: overrides.importBytesLimit !== undefined ? overrides.importBytesLimit : plan.importBytesLimit,
     monthlyRecallLimit: overrides.monthlyRecallLimit !== undefined ? overrides.monthlyRecallLimit : plan.monthlyRecallLimit,
+    monthlyChatLimit: overrides.monthlyChatLimit !== undefined ? overrides.monthlyChatLimit : plan.monthlyChatLimit,
   };
 }
 
@@ -424,7 +430,9 @@ export class PlanLimitError extends Error {
         ? (plan.noteLimit ?? 0)
         : metric === "import_bytes"
           ? (plan.importBytesLimit ?? 0)
-          : (plan.monthlyRecallLimit ?? 0)
+          : metric === "chats"
+            ? (plan.monthlyChatLimit ?? 0)
+            : (plan.monthlyRecallLimit ?? 0)
     );
     let message: string;
     if (metric === "import_bytes") {
@@ -432,6 +440,12 @@ export class PlanLimitError extends Error {
         `This Trove account is on the ${plan.name} plan, which includes ${formatMb(limit)} of imported text, `
         + `and it currently holds ${formatMb(used)}. Reading and recall still work. `
         + "Upgrade to Pro at https://mytrove.in/keys for 250 MB of imports.";
+    } else if (metric === "chats") {
+      const resetNote = options.resetsAt ? ` Your counter resets on ${options.resetsAt.slice(0, 10)}.` : "";
+      message =
+        `This Trove account is on the ${plan.name} plan, which includes ${limit.toLocaleString("en-US")} AI graph-chat answers a month, `
+        + `and has used ${used.toLocaleString("en-US")}.${resetNote} Direct recall, grep, and notes still work. `
+        + "Upgrade to Pro at https://mytrove.in/keys for 1,000 monthly graph-chat answers.";
     } else if (metric === "recalls") {
       const resetNote = options.resetsAt ? ` Your counter resets on ${options.resetsAt.slice(0, 10)}.` : "";
       message =
@@ -476,6 +490,19 @@ export function assertRoomForRecall(planOrId: PlanId | Plan, monthlyRecalls: num
   if (limit !== null && monthlyRecalls >= limit) {
     throw new PlanLimitError(plan, monthlyRecalls, {
       metric: "recalls",
+      limit,
+      resetsAt: nextUtcMonthIso(now),
+    });
+  }
+}
+
+/** Throws PlanLimitError when the caller has reached the plan's monthly AI graph-chat limit. */
+export function assertRoomForChat(planOrId: PlanId | Plan, monthlyChats: number, now: Date = new Date()): void {
+  const plan = typeof planOrId === "string" ? PLANS[planOrId] : planOrId;
+  const limit = plan.monthlyChatLimit;
+  if (limit !== null && monthlyChats >= limit) {
+    throw new PlanLimitError(plan, monthlyChats, {
+      metric: "chats",
       limit,
       resetsAt: nextUtcMonthIso(now),
     });

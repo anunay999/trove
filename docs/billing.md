@@ -6,11 +6,11 @@ operator of a hosted deployment, such as mytrove.in.
 
 ## The plans
 
-| Plan | Price | Notes kept | Imported text | Monthly recalls | Who it is for |
-|---|---|---|---|---|---|
-| Free | $0 | 250 | 5 MB | 1,000 | Trying Trove with your agents |
-| Pro | US$15/mo or US$144/yr | 5,000 | 250 MB | 25,000 | A working graph every agent reads and writes |
-| Founding | Free until 31 Mar 2027, then US$10/mo | as Pro | as Pro | as Pro | Everyone who joined before paid plans existed |
+| Plan | Price | Notes kept | Imported text | Monthly recalls | Monthly AI graph-chat | Who it is for |
+|---|---|---|---|---|---|---|
+| Free | $0 | 250 | 5 MB | 1,000 | 30 | Trying Trove with your agents |
+| Pro | US$15/mo or US$144/yr | 5,000 | 250 MB | 25,000 | 1,000 | A working graph every agent reads and writes |
+| Founding | Free until 31 Mar 2027, then US$10/mo | as Pro | as Pro | as Pro | as Pro | Everyone who joined before paid plans existed |
 
 Defaults live in `src/billing.ts` (`PLANS`) and are seeded into `billing_plan`
 by migration `039_billing.sql`. An admin can adjust plan limits or per-user

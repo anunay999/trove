@@ -10,6 +10,7 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import { Hono, type Context as HonoContext } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { getSkill, llmsTxt, loadMcpSkillCatalog, skillsIndexMarkdown } from "./skills.js";
@@ -105,6 +106,7 @@ import {
   PlanLimitError,
   WebhookSignatureError,
   assertRoomFor,
+  assertRoomForChat,
   assertRoomForImport,
   assertRoomForRecall,
   billingConfigFromEnv,
@@ -122,18 +124,50 @@ import {
   type PlanId,
 } from "./billing.js";
 import { BillingStore } from "./billingStore.js";
+import { RateLimitError, RateLimiter, clientIpFromHeaders, type RateLimitBucket } from "./rateLimit.js";
 import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
 
 const app = new Hono();
 const compressMiddleware = compress();
-// Compress JSON API responses and static assets (skips SSE streams like /v1/chat and /mcp).
+// Compress JSON API responses and static assets (skips SSE streams like /v1/graph-chat and /mcp).
 app.use("*", async (context, next) => {
   const path = context.req.path;
-  if (path === "/v1/chat" || path === "/mcp") {
+  if (path === "/v1/graph-chat" || path === "/v1/chat" || path === "/mcp") {
     return next();
   }
   return compressMiddleware(context, next);
 });
+
+const KB = 1024;
+const MB = 1024 * 1024;
+const onPayloadTooLarge = (context: HonoContext) =>
+  context.json({ error: "payload_too_large", message: "Request body exceeds the maximum allowed size." }, 413);
+
+app.use("/v1/billing/webhook", bodyLimit({ maxSize: 256 * KB, onError: onPayloadTooLarge }));
+app.use("/v1/ingest", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
+app.use("/mcp", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
+const defaultApiBodyLimit = bodyLimit({ maxSize: 2 * MB, onError: onPayloadTooLarge });
+app.use("/v1/*", async (context, next) => {
+  const path = context.req.path;
+  if (path === "/v1/ingest" || path === "/v1/billing/webhook") return next();
+  return defaultApiBodyLimit(context, next);
+});
+
+const rateLimiter = new RateLimiter();
+
+function enforceRateLimit(
+  auth: AuthContext | undefined,
+  bucket: RateLimitBucket,
+  headers?: Headers,
+): void {
+  if (bucket === "webhook") {
+    rateLimiter.assertAllowed(bucket, `ip:${headers ? clientIpFromHeaders(headers) : "unknown"}`);
+    return;
+  }
+  // Only rate-limit signed-in hosted accounts; admins and self-hosted/service callers pass.
+  if (!auth?.identity || auth.identity.role === "admin") return;
+  rateLimiter.assertAllowed(bucket, `user:${auth.identity.userId}`);
+}
 const { store, driver } = createGraphStore();
 const chatModel = createGraphChatModelFromEnv();
 
@@ -178,6 +212,7 @@ async function assertRoomToWrite(
   auth: AuthContext | undefined,
   write: { space?: string | undefined; revises: boolean; importBytes?: number },
 ): Promise<void> {
+  enforceRateLimit(auth, write.importBytes !== undefined ? "ingest" : "write");
   if (!billingStore || !auth?.identity || auth.impersonating) return;
   if (auth.identity.role === "admin" || write.space === "team") return;
   if (write.importBytes !== undefined) {
@@ -203,6 +238,7 @@ function recordImportAdded(auth: AuthContext | undefined, space: string | undefi
  * never metered.
  */
 async function assertRoomToRecall(auth: AuthContext | undefined): Promise<void> {
+  enforceRateLimit(auth, "recall");
   if (!billingStore || !auth?.identity || auth.impersonating) return;
   if (auth.identity.role === "admin") return;
   const { plan, ownerId } = await resolveCallerBilling(auth);
@@ -211,6 +247,22 @@ async function assertRoomToRecall(auth: AuthContext | undefined): Promise<void> 
     assertRoomForRecall(plan, used);
   }
   await billingStore.recordRecall(ownerId);
+}
+
+/**
+ * Throws PlanLimitError when this caller has exhausted their monthly AI
+ * graph-chat (LLM prose) allowance, and records the call when allowed.
+ */
+async function assertRoomToChat(auth: AuthContext | undefined): Promise<void> {
+  enforceRateLimit(auth, "graph_chat");
+  if (!billingStore || !auth?.identity || auth.impersonating) return;
+  if (auth.identity.role === "admin") return;
+  const { plan, ownerId } = await resolveCallerBilling(auth);
+  if (plan.monthlyChatLimit !== null) {
+    const used = await billingStore.monthlyChats(ownerId);
+    assertRoomForChat(plan, used);
+  }
+  await billingStore.recordChat(ownerId);
 }
 
 const authResolvers: AuthResolvers = {};
@@ -491,6 +543,19 @@ app.all("/mcp", async (context) => {
 // which field was wrong. Auth errors keep their own status codes above.
 app.onError((error, context) => {
   if (error instanceof TeamSpaceError) return context.json({ error: error.code, message: error.message }, 400);
+  if (error instanceof RateLimitError) {
+    const { result } = error;
+    context.header("Retry-After", String(result.retryAfterSeconds));
+    context.header("RateLimit-Limit", String(result.limit));
+    context.header("RateLimit-Remaining", "0");
+    context.header("RateLimit-Reset", String(Math.ceil(result.resetAtMs / 1000)));
+    return context.json({
+      error: error.code,
+      message: error.message,
+      bucket: result.bucket,
+      retryAfterSeconds: result.retryAfterSeconds,
+    }, 429);
+  }
   if (error instanceof PlanLimitError) {
     return context.json({
       error: error.code,
@@ -736,6 +801,7 @@ app.post("/v1/graph-chat", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), graphChatInputSchema);
+  if (chatModel) await assertRoomToChat(auth);
   await assertRoomToRecall(auth);
   return graphChatResponse(store, input, operationContextFromAuth(auth), {
     model: chatModel,
@@ -1073,6 +1139,7 @@ app.post("/v1/keys", async (context) => {
   if (auth instanceof Response) return auth;
   const identity = requireIdentity(auth);
   if (identity instanceof Response) return identity;
+  enforceRateLimit(auth, "keys");
   if (identity.status !== "active") {
     return context.json({ error: "waitlisted", message: "Your account is on the waitlist." }, 403);
   }
@@ -1102,12 +1169,13 @@ app.get("/v1/billing", async (context) => {
   if (!billingStore) return context.json({ enabled: false, plans: Object.values(PLANS) });
   const ownerId = auth.ownerId ?? identity.userId;
   const periodYm = utcPeriodYm();
-  const [account, allPlans, notes, importedBytes, recalls] = await Promise.all([
+  const [account, allPlans, notes, importedBytes, recalls, chats] = await Promise.all([
     billingStore.account(identity.userId),
     billingStore.plans(),
     billingStore.liveNotes(ownerId, { fresh: true }),
     billingStore.importedBytes(ownerId, { fresh: true }),
     billingStore.monthlyRecalls(ownerId, periodYm),
+    billingStore.monthlyChats(ownerId, periodYm),
   ]);
   const planId = effectivePlan(account);
   const resolvedPlan = resolvePlanLimits(allPlans[planId], account?.limitOverrides);
@@ -1127,6 +1195,8 @@ app.get("/v1/billing", async (context) => {
       importBytesLimit: resolvedPlan.importBytesLimit,
       recalls,
       recallLimit: resolvedPlan.monthlyRecallLimit,
+      chats,
+      chatLimit: resolvedPlan.monthlyChatLimit,
       periodYm,
       recallsResetAt: nextUtcMonthIso(),
     },
@@ -1155,6 +1225,7 @@ app.post("/v1/billing/checkout", async (context) => {
   if (auth instanceof Response) return auth;
   const identity = requireIdentity(auth);
   if (identity instanceof Response) return identity;
+  enforceRateLimit(auth, "billing");
   if (!billing || !billingStore) return context.json({ error: "billing_disabled" }, 404);
   if (auth.impersonating) return context.json({ error: "impersonating", message: "Stop viewing as another account first." }, 400);
   const rawBody = await context.req.text();
@@ -1195,6 +1266,7 @@ app.post("/v1/billing/portal", async (context) => {
   if (auth instanceof Response) return auth;
   const identity = requireIdentity(auth);
   if (identity instanceof Response) return identity;
+  enforceRateLimit(auth, "billing");
   if (!billing || !billingStore) return context.json({ error: "billing_disabled" }, 404);
   const account = await billingStore.account(identity.userId);
   if (!account?.providerCustomerId) {
@@ -1212,6 +1284,7 @@ app.post("/v1/billing/portal", async (context) => {
 // the credential, checked against the raw body before anything is parsed.
 app.post("/v1/billing/webhook", async (context) => {
   if (!billing || !billingStore) return context.json({ error: "billing_disabled" }, 404);
+  enforceRateLimit(undefined, "webhook", context.req.raw.headers);
   const rawBody = await context.req.text();
   const headers = context.req.raw.headers;
   let payload: unknown;
@@ -1293,6 +1366,7 @@ const updateBillingPlanInputSchema = z.object({
   noteLimit: z.number().int().min(0).nullable().optional(),
   importBytesLimit: z.number().int().min(0).nullable().optional(),
   monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
+  monthlyChatLimit: z.number().int().min(0).nullable().optional(),
   priceUsdMonthly: z.number().int().min(0).optional(),
   priceUsdYearly: z.number().int().min(0).optional(),
 });
@@ -1301,6 +1375,7 @@ const setLimitOverridesInputSchema = z.object({
   noteLimit: z.number().int().min(0).nullable().optional(),
   importBytesLimit: z.number().int().min(0).nullable().optional(),
   monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
+  monthlyChatLimit: z.number().int().min(0).nullable().optional(),
 });
 
 // Live-configurable plan limits & per-user overrides (no redeploy needed).
