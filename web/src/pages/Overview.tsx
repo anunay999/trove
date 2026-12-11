@@ -3,6 +3,7 @@ import { ArrowRight, Check, Copy, GitFork, Plug, Sparkles, X } from "lucide-reac
 import { Skeleton } from "@/components/ui/skeleton";
 import { WritesChart } from "@/components/WritesChart";
 import { RecentActivity } from "@/components/RecentActivity";
+import { RollingNumber } from "@/components/StatTile";
 import { formatWhen } from "@/lib/viz";
 import {
   fetchBriefing,
@@ -14,6 +15,7 @@ import {
   type TopicBrief,
   type TopicBriefDigest,
   type VitalityAttentionKind,
+  type VitalityCounts,
   type VitalityState,
 } from "@/lib/api";
 
@@ -251,7 +253,7 @@ function MetricTile({
   className = "",
 }: {
   label: string;
-  value: string;
+  value: number | string;
   meta: string;
   accent?: "emerald" | "amber";
   onClick?: () => void;
@@ -270,7 +272,7 @@ function MetricTile({
       <p
         className={`mt-1.5 font-display text-[26px] font-medium leading-none tracking-[-0.03em] tabular-nums ${valueClass}`}
       >
-        {value}
+        {typeof value === "number" ? <RollingNumber value={value} /> : value}
       </p>
       <p className="mt-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">
         {accent ? (
@@ -299,6 +301,120 @@ function MetricTile({
   }
 
   return <div className={className}>{content}</div>;
+}
+
+const VITALITY_SEGMENTS: ReadonlyArray<{
+  key: VitalityState;
+  label: string;
+  color: string;
+}> = [
+  { key: "thriving", label: "Active", color: "var(--cta-bg)" },
+  { key: "steady", label: "Steady", color: "color-mix(in srgb, var(--foreground) 52%, var(--card))" },
+  { key: "fading", label: "Going stale", color: "color-mix(in srgb, var(--signal) 56%, var(--card))" },
+  { key: "contested", label: "Needs review", color: "var(--signal)" },
+  { key: "superseded", label: "Replaced", color: "color-mix(in srgb, var(--muted-foreground) 34%, var(--card))" },
+];
+
+function VitalityStrip({ counts }: { counts: VitalityCounts }) {
+  const [hot, setHot] = useState<VitalityState | null>(null);
+
+  const items = VITALITY_SEGMENTS.map((seg) => ({
+    ...seg,
+    count: counts[seg.key] ?? 0,
+  }));
+  const total = items.reduce((sum, item) => sum + item.count, 0);
+  if (total === 0) return null;
+
+  const nonZero = items.filter((item) => item.count > 0);
+  const focused = hot ? items.find((item) => item.key === hot) ?? null : null;
+
+  return (
+    <section
+      aria-label="Memory vitality breakdown"
+      className="vit-wrap border-b py-4"
+      data-lit={hot !== null || undefined}
+      onPointerLeave={() => setHot(null)}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="text-[12px] font-medium text-muted-foreground">Memory vitality</span>
+        <span className="font-mono text-[11.5px] tabular-nums text-muted-foreground">
+          {focused ? (
+            <>
+              <span className="font-medium text-foreground">{focused.label}</span>
+              {" · "}
+              <span className="text-foreground">{focused.count.toLocaleString()}</span>
+              {" "}
+              ({Math.round((focused.count / total) * 100)}%)
+            </>
+          ) : (
+            <>
+              <span className="text-foreground">
+                {Math.round(((counts.thriving + counts.steady) / total) * 100)}%
+              </span>
+              {" healthy · "}
+              {total.toLocaleString()} {total === 1 ? "memory" : "memories"}
+            </>
+          )}
+        </span>
+      </div>
+
+      <div className="vit-bar mt-2.5" role="group" aria-label="Vitality distribution">
+        {nonZero.map((seg) => {
+          const share = (seg.count / total) * 100;
+          const isHot = hot === seg.key;
+          return (
+            <button
+              key={seg.key}
+              type="button"
+              className="vit-seg"
+              data-hot={isHot || undefined}
+              style={{
+                flexGrow: seg.count,
+                flexBasis: 0,
+                background: seg.color,
+              }}
+              aria-label={`${seg.label}: ${seg.count} (${Math.round(share)}%)`}
+              onPointerEnter={() => setHot(seg.key)}
+              onFocus={() => setHot(seg.key)}
+              onBlur={() => setHot((cur) => (cur === seg.key ? null : cur))}
+            />
+          );
+        })}
+      </div>
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5">
+        {nonZero.map((seg) => {
+          const isHot = hot === seg.key;
+          const pct = Math.round((seg.count / total) * 100);
+          return (
+            <button
+              key={seg.key}
+              type="button"
+              data-hot={isHot || undefined}
+              onPointerEnter={() => setHot(seg.key)}
+              onPointerLeave={() => setHot((cur) => (cur === seg.key ? null : cur))}
+              onFocus={() => setHot(seg.key)}
+              onBlur={() => setHot((cur) => (cur === seg.key ? null : cur))}
+              className="vit-pill inline-flex items-center gap-1.5 rounded text-[11.5px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-[2px]"
+                style={{ background: seg.color }}
+              />
+              <span className={isHot ? "font-medium text-foreground" : ""}>{seg.label}</span>
+              <span className="font-mono text-[11px] tabular-nums text-foreground/85">
+                {seg.count.toLocaleString()}
+              </span>
+              <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground/80">
+                {pct}%
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 function SectionHeader({
@@ -942,20 +1058,20 @@ function OverviewBody({
       <div className="grid border-y sm:grid-cols-2 xl:grid-cols-4">
         <MetricTile
           label="Memories"
-          value={stats.totals.nodes.toLocaleString()}
+          value={stats.totals.nodes}
           meta={activeCount > 0 ? `${activeCount.toLocaleString()} active` : "saved notes"}
           accent={activeCount > 0 ? "emerald" : undefined}
           className="py-5 pr-6 sm:border-r"
         />
         <MetricTile
           label="Recalls"
-          value={stats.totals.totalRecalls.toLocaleString()}
+          value={stats.totals.totalRecalls}
           meta="used by agents"
           className="border-t py-5 sm:border-t-0 sm:pl-6 xl:border-r xl:pr-6"
         />
         <MetricTile
           label="Sources"
-          value={stats.totals.ingests.toLocaleString()}
+          value={stats.totals.ingests}
           meta="backing documents"
           className="border-t py-5 pr-6 sm:border-r xl:border-t-0 xl:pl-6"
         />
@@ -968,6 +1084,9 @@ function OverviewBody({
           className="border-t py-5 sm:pl-6 xl:border-t-0"
         />
       </div>
+
+      {/* Interactive segmented vitality bar */}
+      {vitalityCounts ? <VitalityStrip counts={vitalityCounts} /> : null}
 
       {/* Above-the-fold 2-column command grid */}
       <div className="grid border-b xl:grid-cols-5">

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, Check } from "lucide-react";
 import { playTick } from "@/components/bencho/sounds";
+import { EdgeGlowFrame } from "@/components/landing/EdgeGlowFrame";
 import "./landing.css";
 
 /**
@@ -135,8 +136,14 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
           </button>
         </div>
 
-        {/* Pro (subtly elevated) */}
-        <div className="specular-edge relative flex min-w-0 flex-col rounded-b-[14px] border border-[var(--signal)]/45 bg-[#10161e] p-7 shadow-[0_24px_70px_-34px_rgba(16,185,129,0.22)] lg:-my-3 lg:z-10 lg:rounded-[14px] lg:p-8">
+        {/* Pro (subtly elevated with pointer-tracking emerald edge light) */}
+        <EdgeGlowFrame
+          radius={14}
+          edge={32}
+          glow={68}
+          className="flex min-w-0 lg:-my-3 lg:z-10"
+        >
+          <div className="specular-edge relative flex min-w-0 flex-1 flex-col rounded-b-[14px] border border-[var(--signal)]/45 bg-[#10161e] p-7 shadow-[0_24px_70px_-34px_rgba(16,185,129,0.22)] lg:rounded-[14px] lg:p-8">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--signal-strong)]">
               Pro
@@ -209,7 +216,8 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
           >
             Start free, upgrade anytime
           </button>
-        </div>
+          </div>
+        </EdgeGlowFrame>
       </div>
 
       <p className="mx-auto mt-8 max-w-2xl text-center text-[12.5px] leading-relaxed text-muted-foreground">

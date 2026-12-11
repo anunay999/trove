@@ -3,8 +3,10 @@ import { motion, useReducedMotion } from "motion/react";
 import { ArrowUpRight, Check, Copy, Terminal } from "lucide-react";
 import { AgentLogos } from "@/components/AgentLogos";
 import { Faq } from "@/components/bencho/Faq";
-import { playGlint } from "@/components/bencho/sounds";
+import { playGlint, playTick } from "@/components/bencho/sounds";
 import { HeroStage } from "@/components/landing/HeroStage";
+import { MemorySphere, type SphereShape } from "@/components/landing/MemorySphere";
+import { MemoryPipeline } from "@/components/landing/MemoryPipeline";
 import { FeatureShowcase } from "@/components/landing/FeatureShowcase";
 import { ComparisonSection } from "@/components/landing/ComparisonSection";
 import { LoopsWaitlistForm } from "@/components/landing/LoopsWaitlistForm";
@@ -19,6 +21,12 @@ type LandingProps = {
 };
 
 const EASE = [0.22, 1, 0.36, 1] as const;
+
+const SPHERE_SHAPES: ReadonlyArray<{ id: SphereShape; label: string }> = [
+  { id: "globe", label: "Constellation" },
+  { id: "sphere", label: "Sphere" },
+  { id: "ring", label: "Ring" },
+];
 
 function McpCommandStrip() {
   const [copied, setCopied] = useState(false);
@@ -74,6 +82,9 @@ function McpCommandStrip() {
 
 export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
   const reduceMotion = useReducedMotion();
+  const heroRef = useRef<HTMLElement>(null);
+  const [sphereShape, setSphereShape] = useState<SphereShape>("globe");
+
   const enter = (i: number) => ({
     initial: reduceMotion ? false : { opacity: 0, y: 12 },
     animate: { opacity: 1, y: 0 },
@@ -83,9 +94,10 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
   return (
     <main className="landing-shell relative flex-1 overflow-x-clip">
       {/* ── Cinematic Interactive Hero ── */}
-      <section aria-labelledby="hero-title" className="relative overflow-hidden">
+      <section ref={heroRef} aria-labelledby="hero-title" className="relative overflow-hidden">
         <div aria-hidden className="hero-atmosphere pointer-events-none absolute inset-0" />
         <div aria-hidden className="hero-grid pointer-events-none absolute inset-0" />
+        <MemorySphere shape={sphereShape} listenRef={heroRef} />
 
         <div className="relative mx-auto w-full max-w-7xl px-6 pb-20 pt-16 md:pb-24 md:pt-24 2xl:max-w-[88rem]">
           <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
@@ -137,13 +149,44 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
               <McpCommandStrip />
             </motion.div>
 
-            {/* Compatibility row */}
+            {/* Compatibility row + subtle backdrop morph control */}
             <motion.div
               {...enter(4)}
-              className="mt-5 flex items-center justify-center gap-3 text-[12.5px] text-muted-foreground"
+              className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[12.5px] text-muted-foreground"
             >
-              <AgentLogos />
-              <span>Works with any MCP client</span>
+              <span className="inline-flex items-center gap-3">
+                <AgentLogos />
+                <span>Works with any MCP client</span>
+              </span>
+              <span aria-hidden className="hidden text-[var(--border)] sm:inline">|</span>
+              <div
+                role="group"
+                aria-label="Hero constellation geometry"
+                className="inline-flex items-center rounded-full border border-[var(--border)] bg-[#080a0f]/80 p-0.5 backdrop-blur-xs"
+              >
+                {SPHERE_SHAPES.map((opt) => {
+                  const active = sphereShape === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (opt.id === sphereShape) return;
+                        setSphereShape(opt.id);
+                        playTick(0.45);
+                      }}
+                      className={`rounded-full px-2.5 py-0.5 font-mono text-[10.5px] transition-colors ${
+                        active
+                          ? "bg-[var(--signal)]/16 text-[var(--signal-strong)]"
+                          : "text-muted-foreground/80 hover:text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </motion.div>
           </div>
 
@@ -153,6 +196,9 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
           </motion.div>
         </div>
       </section>
+
+      {/* ── Interactive Multi-Agent Memory Pipeline (#architecture) ── */}
+      <MemoryPipeline />
 
       {/* ── Interactive Capability Showcase (#features) ── */}
       <FeatureShowcase />
