@@ -9,7 +9,7 @@ import ForceGraph2D from "react-force-graph-2d";
 import { forceCollide, forceRadial, forceX, forceY } from "d3-force-3d";
 import { useResizable } from "@astryxdesign/core/Resizable";
 import { Skeleton } from "@/components/ui/skeleton";
-import { GraphChat, RetrievalHud, type Stage } from "@/components/GraphChat";
+import { GraphChat, RetrievalHud, type ChatTurn, type Stage } from "@/components/GraphChat";
 import { playTick } from "@/components/bencho/sounds";
 import {
   highlightInk,
@@ -217,6 +217,9 @@ export function GraphView({
   // The retrieval stages live in the chat but are drawn over the canvas, so
   // they come back up here on their way to the HUD.
   const [chatStages, setChatStages] = useState<Stage[]>([]);
+  // Keep the conversation thread across close/reopen within the current graph
+  // scope; switching scope remounts GraphView via key={snapshotScope}.
+  const [chatTurns, setChatTurns] = useState<ChatTurn[]>([]);
   const reducedMotion = usePrefersReducedMotion();
   const [liveConnected, setLiveConnected] = useState(false);
   const [liveActivity, setLiveActivity] = useState<{ label: string; at: number } | null>(null);
@@ -376,6 +379,12 @@ export function GraphView({
     return () => window.cancelAnimationFrame(raf);
   }, [livePulseVersion, mode, reducedMotion]);
 
+  const closeChat = useCallback(() => {
+    setChatOpen(false);
+    setHighlights(null);
+    setChatStages([]);
+  }, []);
+
   /**
    * Read the remembered layout ONCE per owner, not on every render: the value
    * seeds the node objects, so a fresh Map each render would rebuild the graph
@@ -411,12 +420,12 @@ export function GraphView({
       if (event.key === "Escape") {
         if (query) setQuery("");
         else if (selectedId) setSelectedId(null);
-        else if (chatOpen) setChatOpen(false);
+        else if (chatOpen) closeChat();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [query, selectedId, chatOpen]);
+  }, [query, selectedId, chatOpen, closeChat]);
 
   const data = useMemo(() => {
     if (!snapshot) return { nodes: [] as VizNode[], links: [] as VizLink[] };
@@ -789,10 +798,13 @@ export function GraphView({
             // on top of the existing type-focus and selection dimming rather
             // than replacing either.
             const lit = highlights?.get(node.id);
+            const isHovered = node.id === hoverId;
             const dimmed =
-              (focusType !== null && node.type !== focusType) ||
-              (selectedId !== null && !isSelected && !isNeighbor) ||
-              (chatting && !lit);
+              !isHovered && (
+                (focusType !== null && node.type !== focusType) ||
+                (selectedId !== null && !isSelected && !isNeighbor) ||
+                (chatting && !lit)
+              );
             ctx.globalAlpha = dimmed ? (chatting && !lit ? 0.07 : 0.12) : 1;
             ctx.beginPath();
             ctx.arc(node.x ?? 0, node.y ?? 0, radius, 0, 2 * Math.PI);
@@ -1081,6 +1093,8 @@ export function GraphView({
             narrow={narrow}
             lastWritten={lastWritten}
             resizable={rail.props}
+            turns={chatTurns}
+            onTurnsChange={setChatTurns}
             onStages={setChatStages}
             onHighlights={setHighlights}
             onHoverNode={setHoverId}
@@ -1137,11 +1151,7 @@ export function GraphView({
               graph.centerAt(median(xs), median(ys) + (hudInset * hudShare) / 2 / zoom, ms);
               graph.zoom(zoom, ms);
             }}
-            onClose={() => {
-              setChatOpen(false);
-              setHighlights(null);
-              setChatStages([]);
-            }}
+            onClose={closeChat}
           />
         </aside>
       ) : null}

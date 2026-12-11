@@ -26,17 +26,19 @@
  *   GLM speak. A provider-specific default would 404 for anyone who set only
  *   `OPENAI_API_KEY`, and a reasoning-shaped default would 400 against the very
  *   providers this feature is aimed at.
- * - BOUNDED PROMPT. The model sees the recall pack and nothing else: no graph
- *   dump, no second retrieval, no chat history. The pack is already
- *   token-budgeted by `performRecall`, and CHAT_PACK_CHARS is a backstop for a
- *   caller that raised that budget.
+ * - BOUNDED PROMPT. The model sees a bounded slice of prior conversation turns
+ *   plus the current turn's recall pack, and nothing else: no graph dump, no
+ *   second retrieval. The pack is already token-budgeted by `performRecall`,
+ *   CHAT_PACK_CHARS is a backstop for a caller that raised that budget, and
+ *   CHAT_HISTORY_CHARS caps how much prior dialogue rides into the prompt.
  */
 
+import type { GraphChatHistoryMessage } from "./contracts.js";
 import type { RecallResult } from "./graphCore.js";
 import { llmFetch, resolveLlmProvider } from "./llmProvider.js";
 import { optedIn } from "./flags.js";
 
-export type ChatMessage = { role: "system" | "user"; content: string };
+export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
 /**
  * A streaming answerer. `name` is surfaced to the viewer so the page can say
@@ -50,6 +52,8 @@ export type GraphChatModel = {
 
 /** Hard ceiling on the grounding text, whatever token budget recall was given. */
 export const CHAT_PACK_CHARS = 24_000;
+/** Hard ceiling on prior conversation history included in the prompt. */
+export const CHAT_HISTORY_CHARS = 8_000;
 /** The answer is a paragraph or two over a small pack; nothing needs more. */
 const CHAT_MAX_OUTPUT_TOKENS = 700;
 /** Whole-answer deadline. Generous next to the reranker's 2s: this one streams. */
@@ -109,10 +113,11 @@ export function emptyAnswerMessage(
 const SYSTEM_PROMPT = [
   "You answer questions from a personal memory graph.",
   "",
-  "The CONTEXT below is everything you know. It was retrieved for this question and nothing else was.",
+  "The CONTEXT in the latest user message is everything retrieved for this question.",
   "Rules:",
-  "- Answer ONLY from the context. Never add facts from your own knowledge.",
-  "- Cite every claim with the slug of the note it came from, written as [[slug]], inline.",
+  "- Answer ONLY from the context and what was already cited in prior turns of this conversation. Never add facts from your own knowledge.",
+  "- Cite every claim with the slug of the note it came from, written as [[slug]], inline, using only slugs listed under NOTES YOU MAY CITE in the latest message.",
+  "- If earlier turns are present, use them to understand follow-up questions and keep continuity.",
   "- If the context does not answer the question, say so plainly and name what it does cover.",
   "- Be brief: a short paragraph, or a few lines. No preamble, no restating the question.",
 ].join("\n");
@@ -126,12 +131,46 @@ export function citationIndex(recall: RecallResult): string {
   return recall.atoms.map((atom) => `[[${atom.node.slug}]] — ${atom.node.title}`).join("\n");
 }
 
-export function buildChatMessages(question: string, recall: RecallResult): ChatMessage[] {
+/**
+ * Keep the most recent conversation turns that fit within `maxChars`, returned
+ * in chronological order. Older turns drop first so the immediate context of a
+ * follow-up survives even in a long thread.
+ */
+export function trimChatHistory(
+  history: readonly GraphChatHistoryMessage[],
+  maxChars = CHAT_HISTORY_CHARS,
+): ChatMessage[] {
+  const kept: ChatMessage[] = [];
+  let spent = 0;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i];
+    if (!entry) continue;
+    const content = entry.content.trim();
+    if (!content) continue;
+    if (spent + content.length > maxChars) {
+      if (kept.length === 0 && maxChars > 1) {
+        kept.push({ role: entry.role, content: `${content.slice(0, maxChars - 1)}…` });
+      }
+      break;
+    }
+    spent += content.length;
+    kept.push({ role: entry.role, content });
+  }
+  return kept.reverse();
+}
+
+export function buildChatMessages(
+  question: string,
+  recall: RecallResult,
+  history: readonly GraphChatHistoryMessage[] = [],
+): ChatMessage[] {
   const pack = recall.context.length > CHAT_PACK_CHARS
     ? `${recall.context.slice(0, CHAT_PACK_CHARS)}\n…`
     : recall.context;
+  const prior = history.length > 0 ? trimChatHistory(history) : [];
   return [
     { role: "system", content: SYSTEM_PROMPT },
+    ...prior,
     {
       role: "user",
       content: [

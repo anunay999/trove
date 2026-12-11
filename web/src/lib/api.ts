@@ -453,6 +453,11 @@ export type GraphChatEvent =
     elapsedMs: number;
   };
 
+export type GraphChatHistoryMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
 /**
  * Ask the graph, and yield the retrieval as the server performs it.
  *
@@ -463,11 +468,13 @@ export type GraphChatEvent =
 export async function* streamGraphChat(
   query: string,
   signal: AbortSignal,
+  history: GraphChatHistoryMessage[] = [],
 ): AsyncGenerator<GraphChatEvent> {
+  const payload = history.length > 0 ? { query, history } : { query };
   const response = await fetch("/v1/graph-chat", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(await authHeaders()) },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify(payload),
     signal,
   });
   if (!response.ok || !response.body) {

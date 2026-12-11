@@ -199,20 +199,28 @@ export const recallInputSchema = z.object({
     .describe("Also put each atom's packed body in atoms[].node and each evidence span's text in evidence[]. Default false: bodies are in context only, and the whole response fits tokenBudget either way."),
 });
 
+export const graphChatHistoryMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string().trim().min(1).max(4000),
+});
+
 /**
  * A graph-chat turn (src/graphChat.ts): one question, answered from one recall
- * whose traversal is streamed as it happens.
+ * whose traversal is streamed as it happens, with optional prior conversation
+ * turns for follow-up continuity.
  *
  * Deliberately NOT recallInputSchema. The defaults differ because the audience
  * does: this pack is read by a cheap model and shown beside the graph, so 4k
  * tokens is the right size where an agent's recall wants 8k, and the ceiling is
  * half recall's so a browser cannot ask the graph for a 32k pack. The question
- * gets an explicit length cap for the same reason — it reaches an LLM prompt.
+ * and history get explicit length caps for the same reason — they reach an LLM
+ * prompt.
  */
 export const graphChatInputSchema = z.object({
   query: z.string().min(1).max(2000),
   tokenBudget: z.number().int().min(100).max(16000).default(4000),
   depth: z.number().int().min(0).max(2).default(1),
+  history: z.array(graphChatHistoryMessageSchema).max(20).default([]),
 });
 
 /** Where a note belongs. The tool text, the refusal and the eval all read this one sentence. */
@@ -464,6 +472,7 @@ export type InvalidateEdgeInput = z.infer<typeof invalidateEdgeInputSchema>;
 export type ReadSourceInput = z.infer<typeof readSourceInputSchema>;
 export type ReadDocumentInput = z.infer<typeof readDocumentInputSchema>;
 export type RecallInput = z.input<typeof recallInputSchema>;
+export type GraphChatHistoryMessage = z.infer<typeof graphChatHistoryMessageSchema>;
 export type GraphChatInput = z.input<typeof graphChatInputSchema>;
 export type IngestInput = z.infer<typeof ingestInputSchema>;
 export type CaptureInput = z.infer<typeof captureInputSchema>;

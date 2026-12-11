@@ -1,16 +1,32 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { ArrowUp, ChevronRight, FileText, Sparkles, Square, X } from "lucide-react";
 import { ResizeHandle, type ResizableProps } from "@astryxdesign/core/Resizable";
 import { Theme } from "@astryxdesign/core/theme";
 import { formatWhen, typeColor } from "@/lib/viz";
-import { streamGraphChat, type ChatPackAtom } from "@/lib/api";
+import {
+  streamGraphChat,
+  type ChatPackAtom,
+  type GraphChatHistoryMessage,
+} from "@/lib/api";
 import { gothicTheme } from "@/themes/gothic";
 import {
+  CHAT_STATE_RANK,
   progressPhrase,
   useRetrievalReplay,
   usePrefersReducedMotion,
+  type ChatHighlight,
   type ChatHighlights,
   type ReplayPromotion,
 } from "@/lib/graphChatState";
@@ -39,9 +55,71 @@ import "./chat.css";
 
 export type Stage = { key: string; label: string; detail: string; elapsedMs: number };
 
-type Finish = "ok" | "no_model" | "no_results" | "error" | "dropped";
+type Finish = "ok" | "no_model" | "no_results" | "error" | "dropped" | "stopped";
 
 type Notice = { code: "model_not_configured" | "no_results"; message: string };
+
+export type ChatCitation = {
+  nodeId: string | null;
+  sourceId: string | null;
+  textUnitId: string | null;
+};
+
+export type ChatTurn = {
+  id: string;
+  query: string;
+  stages: Stage[];
+  pack: ChatPackAtom[] | null;
+  answer: string;
+  citations: ChatCitation[];
+  citedNodeIds: string[];
+  highlights: Map<string, ChatHighlight> | null;
+  finish: Finish | null;
+  notice: Notice | null;
+  error: string | null;
+  model: string | null;
+  running: boolean;
+};
+
+const EMPTY_STAGES: Stage[] = [];
+const MAX_HISTORY_MESSAGES = 20;
+const MAX_HISTORY_CONTENT_CHARS = 4000;
+
+function promoteHighlight(map: Map<string, ChatHighlight>, node: ReplayPromotion): void {
+  const current = map.get(node.id);
+  if (current && CHAT_STATE_RANK[current.state] >= CHAT_STATE_RANK[node.state]) return;
+  map.set(node.id, {
+    state: node.state,
+    hops: node.hops ?? current?.hops ?? 0,
+    ...(node.arm ?? current?.arm ? { arm: node.arm ?? current?.arm } : {}),
+    at: 0,
+  });
+}
+
+function buildHistoryFromTurns(turns: readonly ChatTurn[]): GraphChatHistoryMessage[] {
+  const history: GraphChatHistoryMessage[] = [];
+  for (const turn of turns) {
+    if (turn.running) continue;
+    const query = turn.query.trim();
+    if (!query) continue;
+    const answer = turn.answer.trim();
+    if (answer.length > 0) {
+      history.push({ role: "user", content: query.slice(0, MAX_HISTORY_CONTENT_CHARS) });
+      history.push({ role: "assistant", content: answer.slice(0, MAX_HISTORY_CONTENT_CHARS) });
+    } else if (turn.pack && turn.pack.length > 0) {
+      // Even without an answering model, keeping the prior question gives
+      // follow-up contextual retrieval the topic of the thread.
+      history.push({ role: "user", content: query.slice(0, MAX_HISTORY_CONTENT_CHARS) });
+    }
+  }
+  return history.slice(-MAX_HISTORY_MESSAGES);
+}
+
+let turnSequence = 0;
+function nextTurnId(): string {
+  turnSequence += 1;
+  return `turn-${Date.now()}-${turnSequence}`;
+}
 
 const ARM_LABEL: Record<string, string> = {
   lexical: "Matched keywords",
@@ -68,11 +146,13 @@ export function RetrievalTrace({
   running,
   defaultOpen = false,
   model = null,
+  onToggle,
 }: {
   stages: Stage[];
   running: boolean;
   defaultOpen?: boolean;
   model?: string | null;
+  onToggle?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const list = useRef<HTMLOListElement>(null);
@@ -92,7 +172,12 @@ export function RetrievalTrace({
       <button
         type="button"
         className="thk-title"
-        onClick={() => !running && setOpen((o) => !o)}
+        onClick={() => {
+          if (running) return;
+          const next = !open;
+          setOpen(next);
+          onToggle?.(next);
+        }}
         aria-expanded={expanded}
         disabled={running}
       >
@@ -137,6 +222,7 @@ function Composer({
   running,
   onStop,
   autoFocus,
+  placeholder = "Ask your memory anything…",
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -144,6 +230,7 @@ function Composer({
   running: boolean;
   onStop: () => void;
   autoFocus?: boolean;
+  placeholder?: string;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -181,7 +268,7 @@ function Composer({
         ref={field}
         className="aci-field"
         rows={2}
-        placeholder="Ask your memory anything…"
+        placeholder={placeholder}
         aria-label="Ask the graph"
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -476,6 +563,8 @@ export function GraphChat({
   narrow,
   resizable,
   lastWritten,
+  turns: controlledTurns,
+  onTurnsChange,
 }: {
   onHighlights: (highlights: ChatHighlights) => void;
   onFocusNode: (nodeId: string) => void;
@@ -501,56 +590,147 @@ export function GraphChat({
   narrow: boolean;
   /** Drag state for the handle between the rail and the canvas. */
   resizable?: ResizableProps;
+  /** Optional lifted thread state so closing and reopening preserves the conversation. */
+  turns?: ChatTurn[];
+  onTurnsChange?: Dispatch<SetStateAction<ChatTurn[]>>;
 }) {
+  const [internalTurns, setInternalTurns] = useState<ChatTurn[]>([]);
+  const turns = controlledTurns ?? internalTurns;
+  const setTurns = onTurnsChange ?? setInternalTurns;
   const [question, setQuestion] = useState("");
-  const [asked, setAsked] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
-  const [stages, setStages] = useState<Stage[]>([]);
-  const [answer, setAnswer] = useState("");
-  const [model, setModel] = useState<string | null>(null);
-  const [pack, setPack] = useState<ChatPackAtom[] | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [finish, setFinish] = useState<Finish | null>(null);
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const runningTurnIdRef = useRef<string | null>(null);
+  const replayTurnIdRef = useRef<string | null>(null);
+  const turnsRef = useRef<ChatTurn[]>(turns);
+  const setTurnsRef = useRef(setTurns);
+  useLayoutEffect(() => {
+    turnsRef.current = turns;
+    setTurnsRef.current = setTurns;
+  }, [turns, setTurns]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const prevTurnCountRef = useRef(turns.length);
   const reduced = usePrefersReducedMotion();
 
-  const addStage = useCallback(
-    (stage: Stage) =>
-      setStages((current) => [...current.filter((row) => row.key !== stage.key), stage]),
+  const running = turns.some((turn) => turn.running);
+
+  const updateTurn = useCallback(
+    (turnId: string, updater: (turn: ChatTurn) => ChatTurn) => {
+      setTurnsRef.current((current) =>
+        current.map((turn) => (turn.id === turnId ? updater(turn) : turn)),
+      );
+    },
     [],
+  );
+
+  const addStage = useCallback(
+    (stage: Stage) => {
+      const turnId = replayTurnIdRef.current;
+      if (!turnId) return;
+      updateTurn(turnId, (turn) => ({
+        ...turn,
+        stages: [...turn.stages.filter((row) => row.key !== stage.key), stage],
+      }));
+    },
+    [updateTurn],
   );
 
   const replay = useRetrievalReplay<Stage>({ onHighlights, onStage: addStage, reduced });
   const { begin, push, cancel } = replay;
 
-  // The HUD lives outside this component, so it is told rather than asked.
-  useEffect(() => onStages(stages), [stages, onStages]);
-  useEffect(() => () => abortRef.current?.abort(), []);
+  const activeTurn = useMemo(
+    () => (activeTurnId ? turns.find((turn) => turn.id === activeTurnId) ?? null : null),
+    [turns, activeTurnId],
+  );
+
+  // The HUD lives outside this component, so it tracks whichever turn is driving the graph.
+  const activeStages = activeTurn?.stages ?? EMPTY_STAGES;
+  useEffect(() => onStages(activeStages), [activeStages, onStages]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      const inFlightId = runningTurnIdRef.current;
+      runningTurnIdRef.current = null;
+      if (inFlightId) {
+        setTurnsRef.current((current) =>
+          current.map((turn) =>
+            turn.id === inFlightId && turn.running
+              ? { ...turn, running: false, finish: turn.finish ?? "stopped" }
+              : turn,
+          ),
+        );
+      }
+    };
+  }, []);
+
+  // Scroll to the latest turn on mount when reopening an existing thread,
+  // scroll smoothly when a new turn is appended, and follow streaming tokens
+  // only if the reader is already near the bottom.
+  const latestTurn = turns.at(-1);
+  const latestAnswerLen = latestTurn?.answer.length ?? 0;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && turnsRef.current.length > 0) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (turns.length > prevTurnCountRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "auto" : "smooth" });
+    }
+    prevTurnCountRef.current = turns.length;
+  }, [turns.length, reduced]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !running) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 96) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+    }
+  }, [latestAnswerLen, running]);
+
+  const busy = running || replay.isReplaying;
+
+  const inspectTurn = useCallback(
+    (turn: ChatTurn) => {
+      if (busy || turn.running) return;
+      setActiveTurnId(turn.id);
+      onHighlights(turn.highlights ? new Map(turn.highlights) : null);
+    },
+    [busy, onHighlights],
+  );
 
   const reset = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    runningTurnIdRef.current = null;
+    replayTurnIdRef.current = null;
     cancel();
-    setAsked(null);
-    setRunning(false);
-    setStages([]);
-    setAnswer("");
-    setModel(null);
-    setPack(null);
-    setNotice(null);
-    setFailure(null);
-    setFinish(null);
+    setTurns([]);
+    setActiveTurnId(null);
     onHighlights(null);
-  }, [cancel, onHighlights]);
+    onStages(EMPTY_STAGES);
+  }, [cancel, onHighlights, onStages, setTurns]);
 
   /**
    * Stop reading, keep what arrived. Cancelling the reader is what tells the
    * server to abandon the model call, so this is a real cancel, not a hide.
    */
   const stop = useCallback(() => {
+    const inFlightId = runningTurnIdRef.current;
     abortRef.current?.abort();
-  }, []);
+    if (inFlightId) {
+      updateTurn(inFlightId, (turn) =>
+        turn.running ? { ...turn, running: false, finish: turn.finish ?? "stopped" } : turn,
+      );
+    }
+  }, [updateTurn]);
 
   const ask = useCallback(async () => {
     const query = question.trim();
@@ -560,29 +740,57 @@ export function GraphChat({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const history = buildHistoryFromTurns(turnsRef.current);
+    const turnId = nextTurnId();
+    runningTurnIdRef.current = turnId;
+    replayTurnIdRef.current = turnId;
+
     // Everything dims the moment the question is sent, and any replay still
     // running from the last question is dropped where it stands.
     begin();
-    setAsked(query);
     setQuestion("");
-    setRunning(true);
-    setStages([]);
-    setAnswer("");
-    setModel(null);
-    setPack(null);
-    setNotice(null);
-    setFailure(null);
-    setFinish(null);
+    setActiveTurnId(turnId);
+    setTurns((current) => [
+      ...current,
+      {
+        id: turnId,
+        query,
+        stages: [],
+        pack: null,
+        answer: "",
+        citations: [],
+        citedNodeIds: [],
+        highlights: new Map(),
+        finish: null,
+        notice: null,
+        error: null,
+        model: null,
+        running: true,
+      },
+    ]);
+
+    const turnHighlights = new Map<string, ChatHighlight>();
+    const recordPromotions = (nodes: ReplayPromotion[]) => {
+      for (const node of nodes) promoteHighlight(turnHighlights, node);
+    };
 
     let sawDone = false;
-    let expandedWalks = 0;
     let expandedNodes = 0;
     try {
-      for await (const event of streamGraphChat(query, controller.signal)) {
+      for await (const event of streamGraphChat(query, controller.signal, history)) {
         switch (event.type) {
           case "start":
             break;
           case "seeds": {
+            const nodes = event.nodes.map(
+              (node): ReplayPromotion => ({
+                id: node.id,
+                state: "seed",
+                hops: 0,
+                arm: event.arm,
+              }),
+            );
+            recordPromotions(nodes);
             push({
               stage: {
                 key: `arm:${event.arm}`,
@@ -590,18 +798,15 @@ export function GraphChat({
                 detail: n(event.nodes.length, "note"),
                 elapsedMs: event.elapsedMs,
               },
-              nodes: event.nodes.map(
-                (node): ReplayPromotion => ({
-                  id: node.id,
-                  state: "seed",
-                  hops: 0,
-                  arm: event.arm,
-                }),
-              ),
+              nodes,
             });
             break;
           }
           case "fused": {
+            const nodes = event.nodes.map(
+              (node): ReplayPromotion => ({ id: node.id, state: "seed", hops: 0 }),
+            );
+            recordPromotions(nodes);
             push({
               stage: {
                 key: "fused",
@@ -609,15 +814,16 @@ export function GraphChat({
                 detail: n(event.nodes.length, "note"),
                 elapsedMs: event.elapsedMs,
               },
-              nodes: event.nodes.map(
-                (node): ReplayPromotion => ({ id: node.id, state: "seed", hops: 0 }),
-              ),
+              nodes,
             });
             break;
           }
           case "expand": {
-            expandedWalks += 1;
             expandedNodes += event.nodes.length;
+            const nodes = event.nodes.map(
+              (node): ReplayPromotion => ({ id: node.id, state: "expanded", hops: node.hops }),
+            );
+            recordPromotions(nodes);
             push({
               stage: {
                 key: "expand",
@@ -625,9 +831,7 @@ export function GraphChat({
                 detail: expandedNodes ? `+${n(expandedNodes, "related note")}` : "No new notes",
                 elapsedMs: event.elapsedMs,
               },
-              nodes: event.nodes.map(
-                (node): ReplayPromotion => ({ id: node.id, state: "expanded", hops: node.hops }),
-              ),
+              nodes,
             });
             break;
           }
@@ -643,7 +847,12 @@ export function GraphChat({
             });
             break;
           case "pack": {
-            setPack(event.atoms);
+            const nodes = event.atoms.map(
+              (atom): ReplayPromotion => ({ id: atom.id, state: "packed", hops: atom.hops }),
+            );
+            recordPromotions(nodes);
+            const snapshot = new Map(turnHighlights);
+            updateTurn(turnId, (turn) => ({ ...turn, pack: event.atoms, highlights: snapshot }));
             onPacked(event.atoms.map((atom) => atom.id));
             push({
               stage: {
@@ -652,14 +861,12 @@ export function GraphChat({
                 detail: `${n(event.atoms.length, "note")} · ${event.spentTokens.toLocaleString()} of ${event.tokenBudget.toLocaleString()} tokens`,
                 elapsedMs: event.elapsedMs,
               },
-              nodes: event.atoms.map(
-                (atom): ReplayPromotion => ({ id: atom.id, state: "packed", hops: atom.hops }),
-              ),
+              nodes,
             });
             break;
           }
           case "answer_start":
-            setModel(event.model);
+            updateTurn(turnId, (turn) => ({ ...turn, model: event.model }));
             push({
               stage: {
                 key: "answer",
@@ -671,17 +878,29 @@ export function GraphChat({
             });
             break;
           case "token":
-            setAnswer((current) => current + event.text);
+            updateTurn(turnId, (turn) => ({ ...turn, answer: turn.answer + event.text }));
             break;
           case "notice":
-            setNotice({ code: event.code, message: event.message });
+            updateTurn(turnId, (turn) => ({
+              ...turn,
+              notice: { code: event.code, message: event.message },
+            }));
             break;
           case "error":
-            setFailure(event.message);
+            updateTurn(turnId, (turn) => ({ ...turn, error: event.message }));
             break;
           case "done": {
             sawDone = true;
-            setFinish(event.finish);
+            const nodes = event.citedNodeIds.map((id): ReplayPromotion => ({ id, state: "cited" }));
+            recordPromotions(nodes);
+            const snapshot = new Map(turnHighlights);
+            updateTurn(turnId, (turn) => ({
+              ...turn,
+              finish: event.finish,
+              citations: event.citations,
+              citedNodeIds: event.citedNodeIds,
+              highlights: snapshot,
+            }));
             push({
               stage: {
                 key: "done",
@@ -689,7 +908,7 @@ export function GraphChat({
                 detail: `Cited ${n(event.citedNodeIds.length, "note")}`,
                 elapsedMs: event.elapsedMs,
               },
-              nodes: event.citedNodeIds.map((id): ReplayPromotion => ({ id, state: "cited" })),
+              nodes,
             });
             break;
           }
@@ -699,23 +918,36 @@ export function GraphChat({
         // The body ended without a terminal event: a proxy timeout, a dropped
         // connection, a restarted server. Say that, rather than presenting a
         // half-answer as finished.
-        setFinish("dropped");
-        setFailure("The connection closed before the answer finished. What you see above is everything that arrived.");
+        updateTurn(turnId, (turn) => ({
+          ...turn,
+          finish: "dropped",
+          error: "The connection closed before the answer finished. What you see above is everything that arrived.",
+        }));
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
-        setFinish("error");
-        setFailure(cause instanceof Error ? cause.message : "Graph chat failed.");
+        updateTurn(turnId, (turn) => ({
+          ...turn,
+          finish: "error",
+          error: cause instanceof Error ? cause.message : "Graph chat failed.",
+        }));
       }
     } finally {
+      const snapshot = new Map(turnHighlights);
       if (abortRef.current === controller) {
         abortRef.current = null;
-        setRunning(false);
       }
+      if (runningTurnIdRef.current === turnId) {
+        runningTurnIdRef.current = null;
+      }
+      updateTurn(turnId, (turn) => ({
+        ...turn,
+        running: false,
+        highlights: snapshot,
+        finish: turn.finish ?? (controller.signal.aborted ? "stopped" : null),
+      }));
     }
-  }, [question, running, begin, push, onPacked]);
-
-  const busy = running || replay.isReplaying;
+  }, [question, running, begin, push, onPacked, setTurns, updateTurn]);
 
   return (
     <div className={`chat ${dark ? "dark" : ""}`}>
@@ -736,9 +968,9 @@ export function GraphChat({
       <header className="chat-head">
         <span className="chat-orb" data-busy={busy || undefined} aria-hidden />
         <h2 className="chat-title">Ask your memory</h2>
-        {asked ? (
+        {turns.length > 0 ? (
           <button type="button" className="chat-ghost" onClick={reset}>
-            New question
+            New chat
           </button>
         ) : null}
         <button type="button" className="chat-ghost chat-icon" aria-label="Close chat" onClick={onClose}>
@@ -746,8 +978,8 @@ export function GraphChat({
         </button>
       </header>
 
-      <div className="chat-scroll">
-        {!asked ? (
+      <div ref={scrollRef} className="chat-scroll">
+        {turns.length === 0 ? (
           <div className="chat-empty">
             <p className="chat-empty-lede">
               Ask a question in plain words. Watch retrieval light up the graph, then read an answer where every claim links back to the note behind it.
@@ -770,44 +1002,97 @@ export function GraphChat({
             </div>
           </div>
         ) : (
-          <div className="chat-turn">
-            <p className="chat-q">{asked}</p>
+          <div className="chat-thread">
+            {turns.map((turn) => {
+              const isActive = activeTurnId === turn.id;
+              const turnBusy = turn.running || (isActive && replay.isReplaying);
+              const hasHighlights = Boolean(turn.highlights && turn.highlights.size > 0);
+              return (
+                <section
+                  key={turn.id}
+                  className="chat-turn"
+                  data-active={turns.length > 1 && isActive ? "" : undefined}
+                >
+                  <p className="chat-q">{turn.query}</p>
 
-            {stages.length > 0 && (narrow || !busy) ? (
-              <RetrievalTrace key={asked} stages={stages} running={busy} model={model} />
-            ) : busy && !answer ? (
-              <p className="chat-wait"><span className="thk-word shimmer">{progressPhrase(stages, model)}…</span></p>
-            ) : null}
+                  {turn.stages.length > 0 && (narrow || !turnBusy) ? (
+                    <RetrievalTrace
+                      key={turn.id}
+                      stages={turn.stages}
+                      running={turnBusy}
+                      model={turn.model}
+                      onToggle={(open) => {
+                        if (open && !busy) inspectTurn(turn);
+                      }}
+                    />
+                  ) : turnBusy && !turn.answer ? (
+                    <p className="chat-wait">
+                      <span className="thk-word shimmer">{progressPhrase(turn.stages, turn.model)}…</span>
+                    </p>
+                  ) : null}
 
-            {answer ? (
-              <CitedAnswer
-                answer={answer}
-                pack={pack}
-                streaming={running}
-                lastWritten={lastWritten}
-                dark={dark}
-                onFocusNode={onFocusNode}
-                onHoverNode={onHoverNode}
-              />
-            ) : null}
+                  {turn.answer ? (
+                    <CitedAnswer
+                      answer={turn.answer}
+                      pack={turn.pack}
+                      streaming={turn.running}
+                      lastWritten={lastWritten}
+                      dark={dark}
+                      onFocusNode={(nodeId) => {
+                        if (!busy && !isActive && hasHighlights) inspectTurn(turn);
+                        onFocusNode(nodeId);
+                      }}
+                      onHoverNode={onHoverNode}
+                    />
+                  ) : null}
 
-            {model && answer ? <p className="chat-model">{model}</p> : null}
+                  {((turn.model && turn.answer) || (!turnBusy && hasHighlights && (turns.length > 1 || !isActive))) ? (
+                    <div className="chat-turn-foot">
+                      {turn.model && turn.answer ? <p className="chat-model">{turn.model}</p> : null}
+                      {!turnBusy && hasHighlights && (turns.length > 1 || !isActive) ? (
+                        isActive ? (
+                          <span className="chat-turn-on">
+                            <span className="chat-turn-dot" aria-hidden />
+                            On graph
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="chat-turn-graph"
+                            disabled={busy}
+                            onClick={() => {
+                              playTick(0.5);
+                              inspectTurn(turn);
+                            }}
+                          >
+                            Show on graph
+                          </button>
+                        )
+                      ) : null}
+                    </div>
+                  ) : null}
 
-            {notice ? (
-              <div className="chat-note" role="status">
-                <strong>{notice.code === "model_not_configured" ? "No model configured" : "Nothing retrieved"}</strong>
-                <span>{notice.message}</span>
-              </div>
-            ) : null}
-            {failure ? (
-              <div className="chat-note" data-tone="error" role="alert">
-                <strong>{finish === "dropped" ? "Connection closed" : "Graph chat failed"}</strong>
-                <span>{failure}</span>
-              </div>
-            ) : null}
-            {finish === "no_results" && pack?.length === 0 ? (
-              <p className="chat-muted">The graph stayed dark because retrieval returned nothing: no note matched, lexically or semantically.</p>
-            ) : null}
+                  {turn.notice ? (
+                    <div className="chat-note" role="status">
+                      <strong>{turn.notice.code === "model_not_configured" ? "No model configured" : "Nothing retrieved"}</strong>
+                      <span>{turn.notice.message}</span>
+                    </div>
+                  ) : null}
+                  {turn.error ? (
+                    <div className="chat-note" data-tone="error" role="alert">
+                      <strong>{turn.finish === "dropped" ? "Connection closed" : "Graph chat failed"}</strong>
+                      <span>{turn.error}</span>
+                    </div>
+                  ) : null}
+                  {turn.finish === "no_results" && turn.pack?.length === 0 ? (
+                    <p className="chat-muted">The graph stayed dark because retrieval returned nothing: no note matched, lexically or semantically.</p>
+                  ) : null}
+                  {turn.finish === "stopped" ? (
+                    <p className="chat-muted">Stopped.</p>
+                  ) : null}
+                </section>
+              );
+            })}
           </div>
         )}
       </div>
@@ -823,6 +1108,7 @@ export function GraphChat({
           running={running}
           onStop={stop}
           autoFocus
+          placeholder={turns.length > 0 ? "Ask a follow-up…" : "Ask your memory anything…"}
         />
       </div>
     </div>
