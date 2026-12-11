@@ -1,12 +1,16 @@
+import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Terminal } from "lucide-react";
 import { AgentLogos } from "@/components/AgentLogos";
-import { WaitlistForm } from "@/components/WaitlistForm";
-import { AsOf } from "@/components/landing/AsOf";
-import { Pricing } from "@/components/landing/Pricing";
-import { CopyCommand } from "@/components/bencho/CopyCommand";
 import { Faq } from "@/components/bencho/Faq";
-import { COMPARISON, DEFINITION, FAQ, PILLARS, SITE, STEPS, VERBS } from "@/content/landing";
+import { playGlint } from "@/components/bencho/sounds";
+import { HeroStage } from "@/components/landing/HeroStage";
+import { FeatureShowcase } from "@/components/landing/FeatureShowcase";
+import { ComparisonSection } from "@/components/landing/ComparisonSection";
+import { LoopsWaitlistForm } from "@/components/landing/LoopsWaitlistForm";
+import { Pricing } from "@/components/landing/Pricing";
+import { FAQ, SITE } from "@/content/landing";
+import "@/components/landing/landing.css";
 
 type LandingProps = {
   onJoin: (email?: string) => void;
@@ -16,223 +20,231 @@ type LandingProps = {
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
-const CONNECT_TOKENS: [string, "" | "k" | "s" | "a" | "p"][][] = [
-  [["claude", "k"], [" mcp add trove ", ""], ["--transport", "a"], [" http ", ""], ["\\", "p"]],
-  [["  https://mytrove.in/mcp ", "s"], ["\\", "p"]],
-  [["  --header", "a"], [' "Authorization: Bearer <your trove_ key>"', "s"]],
-];
+function McpCommandStrip() {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
 
-/** A section heading that is also the question it answers, for readers and answer engines alike. */
-function SectionHead({ id, title, lede }: { id: string; title: string; lede?: string }) {
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const copyCommand = () => {
+    navigator.clipboard?.writeText(SITE.connect).catch(() => undefined);
+    playGlint(0.75);
+    setCopied(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1800);
+  };
+
   return (
-    <header className="max-w-2xl">
-      <h2 id={id} className="text-balance text-[clamp(1.75rem,3.4vw,2.6rem)] font-medium leading-[1.08] tracking-[-0.03em]">
-        {title}
-      </h2>
-      {lede ? <p className="mt-4 text-pretty text-[17px] leading-relaxed text-muted-foreground">{lede}</p> : null}
-    </header>
+    <div className="mx-auto flex w-full max-w-2xl items-center gap-2 rounded-[10px] border border-[var(--border)] bg-[#0b0e14]/95 px-3.5 py-2 shadow-[0_14px_40px_-24px_rgba(0,0,0,0.9)]">
+      <Terminal className="size-3.5 shrink-0 text-[var(--signal)]" aria-hidden />
+      <div className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <code className="block whitespace-nowrap font-mono text-[12px] sm:text-[12.5px]">
+          <span className="text-[var(--signal)]">claude</span>{" "}
+          <span className="text-foreground/90">mcp add</span>{" "}
+          <span className="text-muted-foreground">--transport</span>{" "}
+          <span className="text-foreground/90">http trove</span>{" "}
+          <span className="text-[var(--signal-strong)]">https://mytrove.in/mcp</span>
+        </code>
+      </div>
+      <button
+        type="button"
+        onClick={copyCommand}
+        aria-label={copied ? "MCP command copied" : "Copy MCP connect command"}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[#11161f] px-2.5 font-mono text-[11px] text-muted-foreground transition-colors hover:border-[var(--signal)]/50 hover:text-foreground"
+      >
+        {copied ? (
+          <>
+            <Check className="size-3 text-[var(--signal)]" aria-hidden />
+            <span className="text-[var(--signal-strong)]">Copied</span>
+          </>
+        ) : (
+          <>
+            <Copy className="size-3" aria-hidden />
+            <span>Copy</span>
+          </>
+        )}
+      </button>
+    </div>
   );
 }
 
 export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
   const reduceMotion = useReducedMotion();
   const enter = (i: number) => ({
-    initial: reduceMotion ? false : { opacity: 0, y: 12, filter: "blur(6px)" },
-    animate: { opacity: 1, y: 0, filter: "blur(0px)" },
-    transition: { duration: 0.7, delay: 0.07 * i, ease: EASE },
+    initial: reduceMotion ? false : { opacity: 0, y: 12 },
+    animate: { opacity: 1, y: 0 },
+    transition: { duration: 0.55, delay: 0.06 * i, ease: EASE },
   });
 
   return (
-    <main className="landing-shell relative flex-1 overflow-hidden">
-      {/* ── First viewport: the offer on the left, the core sample on the right ── */}
-      <section
-        aria-labelledby="hero-title"
-        className="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)] items-start gap-x-16 gap-y-14 px-6 pb-20 pt-14 md:pt-20 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] 2xl:max-w-[88rem]"
-      >
-        <div className="flex min-w-0 flex-col lg:pt-6">
-          <motion.h1
-            {...enter(0)}
-            id="hero-title"
-            className="text-balance text-[clamp(2.5rem,5vw,4.4rem)] font-medium leading-[0.98] tracking-[-0.04em]"
-          >
-            Your agents forget. Trove remembers, <span className="text-[var(--glacier)]">with receipts.</span>
-          </motion.h1>
-          <motion.p {...enter(1)} className="mt-6 max-w-xl text-pretty text-lg leading-relaxed text-muted-foreground">
-            Open-source long-term memory for Claude Code, Codex, Cursor and every MCP agent. One shared graph where
-            each fact cites its source, and nothing true is ever overwritten.
-          </motion.p>
-          <motion.div {...enter(2)} className="mt-9 w-full max-w-md">
-            <WaitlistForm onJoin={onJoin} idPrefix="hero" />
-            <p className="mt-3 text-[13px] text-muted-foreground">
-              Open source. Prefer your own servers? Self-host it{" "}
-              <a href={SITE.github} className="text-foreground underline decoration-[var(--border)] underline-offset-4 hover:decoration-current">
-                from GitHub
-              </a>
-              .
-            </p>
-          </motion.div>
-          <motion.div {...enter(3)} className="mt-10 w-full max-w-xl">
-            <CopyCommand label="Connect Claude Code" command={SITE.connect} tokens={CONNECT_TOKENS} />
-          </motion.div>
-          <motion.div {...enter(4)} className="mt-8 flex items-center gap-3 text-[13px] text-muted-foreground">
-            <AgentLogos />
-            <span>Works with any MCP client</span>
-          </motion.div>
-        </div>
+    <main className="landing-shell relative flex-1 overflow-x-clip">
+      {/* ── Cinematic Interactive Hero ── */}
+      <section aria-labelledby="hero-title" className="relative overflow-hidden">
+        <div aria-hidden className="hero-atmosphere pointer-events-none absolute inset-0" />
+        <div aria-hidden className="hero-grid pointer-events-none absolute inset-0" />
 
-        <motion.div {...enter(2)} className="min-w-0">
-          <AsOf />
-        </motion.div>
-      </section>
+        <div className="relative mx-auto w-full max-w-7xl px-6 pb-20 pt-16 md:pb-24 md:pt-24 2xl:max-w-[88rem]">
+          <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
+            <motion.h1
+              {...enter(0)}
+              id="hero-title"
+              className="text-balance text-[clamp(2.45rem,5.4vw,4.5rem)] font-medium leading-[0.98] tracking-[-0.04em] text-foreground"
+            >
+              Living memory for{" "}
+              <span className="text-[var(--signal)]">every agent you run.</span>
+            </motion.h1>
 
-      {/* ── What is Trove: the definition, answer-first ── */}
-      <section aria-labelledby="what" className="border-t border-border bg-[var(--card)]">
-        <div className="mx-auto grid w-full max-w-7xl gap-12 px-6 py-24 md:py-28 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] 2xl:max-w-[88rem]">
-          <div>
-            <SectionHead id="what" title="What is Trove?" />
-            <p className="mt-6 max-w-xl text-pretty text-[17px] leading-relaxed text-foreground/85">{DEFINITION}</p>
-          </div>
-          <dl className="border-t border-border">
-            {PILLARS.map((pillar) => (
-              <div key={pillar.term} className="grid gap-x-8 gap-y-2 border-b border-border py-6 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
-                <dt className="font-display text-lg font-medium leading-snug tracking-[-0.015em]">{pillar.term}</dt>
-                <dd className="text-[15px] leading-relaxed text-muted-foreground">{pillar.body}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      </section>
+            <motion.p
+              {...enter(1)}
+              className="mt-6 max-w-2xl text-pretty text-[17px] leading-relaxed text-muted-foreground sm:text-[18.5px]"
+            >
+              One shared, cited, bitemporal memory graph for Claude Code, Codex, Cursor, and any MCP client. Every fact carries a source receipt, superseded beliefs stay queryable, and memory surfaces drift overnight.
+            </motion.p>
 
-      {/* ── How it works: three layers, deposited in order ── */}
-      <section aria-labelledby="how" className="border-t border-border">
-        <div className="mx-auto w-full max-w-7xl px-6 py-24 md:py-28 2xl:max-w-[88rem]">
-          <SectionHead
-            id="how"
-            title="How does Trove work?"
-            lede="Three verbs carry most of it. Raw material goes in once, distilled facts cite it, and any agent reads the result back in a later session."
-          />
-          {/* Laid down top to bottom like the core: raw source first, distilled belief last, darkest. */}
-          <ol className="mt-14 overflow-hidden rounded-[18px] border border-border">
-            {STEPS.map((step, i) => (
-              <li
-                key={step.verb}
-                className="grid gap-x-10 gap-y-2 border-t border-[color-mix(in_srgb,var(--glacier)_22%,transparent)] px-6 py-7 first:border-t-0 sm:px-8 md:grid-cols-[9rem_minmax(0,18rem)_minmax(0,1fr)] md:items-baseline"
-                style={{ background: `color-mix(in srgb, var(--strata, var(--glacier)) ${6 + i * 9}%, var(--background))` }}
-              >
-                <span className="font-mono text-[12px] tabular-nums text-muted-foreground">layer {i + 1}</span>
-                <h3 className="text-xl font-medium tracking-[-0.02em]">
-                  {step.title} <code className="ml-1 font-mono text-[14px] font-normal text-[var(--glacier)]">{step.verb}</code>
-                </h3>
-                <p className="text-[15px] leading-relaxed text-muted-foreground">{step.body}</p>
-              </li>
-            ))}
-          </ol>
-
-          <div className="mt-16 grid gap-10 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
-            <div>
-              <h3 className="text-2xl font-medium tracking-[-0.02em]">The whole toolset fits on one card</h3>
-              <p className="mt-3 max-w-md text-[15px] leading-relaxed text-muted-foreground">
-                Read-only keys see recall, grep and read. Write keys add the rest. Every call is scope-checked on the server.
+            {/* Waitlist signup + Log in */}
+            <motion.div
+              {...enter(2)}
+              className="mt-8 flex w-full max-w-lg flex-col items-center gap-3"
+            >
+              <LoopsWaitlistForm idPrefix="hero" />
+              <p className="text-[13px] text-muted-foreground">
+                Already have access?{" "}
+                <button
+                  type="button"
+                  onClick={onLogin}
+                  className="font-medium text-foreground underline decoration-[var(--border)] underline-offset-4 transition-colors hover:decoration-current"
+                >
+                  Log in
+                </button>
+                {" · "}
+                <a
+                  href={SITE.github}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="text-foreground underline decoration-[var(--border)] underline-offset-4 transition-colors hover:decoration-current"
+                >
+                  Self-host from GitHub
+                </a>
               </p>
-            </div>
-            <table className="w-full text-left text-[14px]">
-              <caption className="sr-only">Trove MCP tools</caption>
-              <tbody>
-                {VERBS.map((v) => (
-                  <tr key={v.verb} className="border-t border-border last:border-b">
-                    <th scope="row" className="w-32 py-3 pr-6 align-top font-mono text-[13px] font-normal text-foreground">
-                      {v.verb}
-                    </th>
-                    <td className="py-3 text-muted-foreground">{v.body}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            </motion.div>
+
+            {/* Compact 1-line copyable MCP command */}
+            <motion.div {...enter(3)} className="mt-7 w-full">
+              <McpCommandStrip />
+            </motion.div>
+
+            {/* Compatibility row */}
+            <motion.div
+              {...enter(4)}
+              className="mt-5 flex items-center justify-center gap-3 text-[12.5px] text-muted-foreground"
+            >
+              <AgentLogos />
+              <span>Works with any MCP client</span>
+            </motion.div>
           </div>
+
+          {/* Interactive Live Memory Core */}
+          <motion.div {...enter(4)} className="mt-12 md:mt-14">
+            <HeroStage />
+          </motion.div>
         </div>
       </section>
 
-      {/* ── Comparison: the question people actually type ── */}
-      <section aria-labelledby="compare" className="border-t border-border bg-[var(--band)] text-[var(--band-fg)]">
-        <div className="mx-auto w-full max-w-7xl px-6 py-24 md:py-28 2xl:max-w-[88rem]">
-          <header className="max-w-2xl">
-            <h2 id="compare" className="text-balance text-[clamp(1.75rem,3.4vw,2.6rem)] font-medium leading-[1.08] tracking-[-0.03em]">
-              Why not just keep a notes file?
-            </h2>
-            <p className="mt-4 text-pretty text-[17px] leading-relaxed text-[var(--band-muted)]">
-              A CLAUDE.md or rules file works until you have two agents, or a fact changes. Here is where the two part ways.
-            </p>
-          </header>
-          <div className="mt-12 overflow-x-auto">
-            <table className="w-full min-w-[560px] text-left text-[15px]">
-              <thead>
-                <tr className="text-[12px] uppercase tracking-[0.08em] text-[var(--band-muted)]">
-                  <th scope="col" className="py-3 pr-6 font-mono font-normal"><span className="sr-only">Capability</span></th>
-                  {COMPARISON.columns.map((c, i) => (
-                    <th key={c} scope="col" className={`py-3 pr-6 font-mono font-normal ${i === 0 ? "text-[var(--band-accent)]" : ""}`}>{c}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {COMPARISON.rows.map((row) => (
-                  <tr key={row.label} className="border-t border-[var(--band-line)]">
-                    <th scope="row" className="py-4 pr-6 font-normal text-[var(--band-fg)]">{row.label}</th>
-                    <td className="py-4 pr-6 font-medium text-[var(--band-fg)]">{row.trove}</td>
-                    <td className="py-4 pr-6 text-[var(--band-muted)]">{row.other}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
+      {/* ── Interactive Capability Showcase (#features) ── */}
+      <FeatureShowcase />
 
-      {/* ── Pricing ── */}
-      <section id="pricing" className="border-t border-border">
-        <div className="mx-auto w-full max-w-5xl px-6 py-24 md:py-28">
+      {/* ── Trove vs Supermemory vs Mem0 (#compare) ── */}
+      <ComparisonSection />
+
+      {/* ── Surgical Joined-Column Pricing (#pricing) ── */}
+      <section id="pricing" aria-labelledby="pricing-heading" className="border-t border-[var(--border)] bg-[#06070a]">
+        <div className="mx-auto w-full max-w-6xl px-6 py-24 md:py-28">
           <Pricing onJoin={() => onJoin()} />
         </div>
       </section>
 
-      {/* ── FAQ ── */}
-      <section aria-labelledby="faq" className="border-t border-border">
-        <div className="mx-auto grid w-full max-w-7xl gap-12 px-6 py-24 md:py-28 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] 2xl:max-w-[88rem]">
-          <SectionHead id="faq" title="Questions, answered" lede="The short version of what people ask before they connect an agent." />
+      {/* ── Compact FAQ (#faq) ── */}
+      <section id="faq" aria-labelledby="faq-heading" className="border-t border-[var(--border)] bg-[#090c11]">
+        <div className="mx-auto grid w-full max-w-7xl gap-12 px-6 py-24 md:py-28 lg:grid-cols-[minmax(0,0.72fr)_minmax(0,1.28fr)] 2xl:max-w-[88rem]">
+          <header className="max-w-md">
+            <h2
+              id="faq-heading"
+              className="text-balance text-[clamp(1.75rem,3.4vw,2.5rem)] font-medium leading-[1.08] tracking-[-0.03em]"
+            >
+              Questions, answered.
+            </h2>
+            <p className="mt-4 text-pretty text-[15.5px] leading-relaxed text-muted-foreground">
+              The practical details on connecting clients, billing limits, time travel, and self-hosting.
+            </p>
+          </header>
           <Faq items={FAQ} />
         </div>
       </section>
 
-      {/* ── Close ── */}
-      <section aria-labelledby="close" className="border-t border-border bg-[var(--card)]">
-        <div className="mx-auto flex w-full max-w-3xl flex-col items-center px-6 py-28 text-center md:py-36">
-          <h2 id="close" className="text-balance text-[clamp(2.2rem,5vw,3.8rem)] font-medium leading-[1] tracking-[-0.04em]">
-            One memory. Every agent.
+      {/* ── Final CTA Band ── */}
+      <section aria-labelledby="close-heading" className="close-atmosphere border-t border-[var(--border)]">
+        <div className="mx-auto flex w-full max-w-3xl flex-col items-center px-6 py-24 text-center md:py-32">
+          <h2
+            id="close-heading"
+            className="text-balance text-[clamp(2.1rem,4.8vw,3.6rem)] font-medium leading-[1.02] tracking-[-0.04em]"
+          >
+            Give your agents one memory that lasts.
           </h2>
-          <p className="mt-5 max-w-md text-pretty text-[17px] text-muted-foreground">
-            Stop re-explaining your project every session. Connect once, and let every agent start from what you already know.
+          <p className="mt-5 max-w-xl text-pretty text-[16.5px] leading-relaxed text-muted-foreground">
+            Stop re-explaining decisions every session. Connect Claude Code, Codex, and Cursor to one cited, bitemporal memory graph in under two minutes.
           </p>
-          <div className="mt-9 w-full max-w-md">
-            <WaitlistForm onJoin={onJoin} idPrefix="footer" />
+          <div className="mt-9 w-full max-w-lg">
+            <LoopsWaitlistForm idPrefix="footer" />
           </div>
         </div>
       </section>
 
-      <footer className="border-t border-border">
+      {/* ── Minimal Footer ── */}
+      <footer className="border-t border-[var(--border)] bg-[#06070a]">
         <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-6 py-8 text-[13px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between 2xl:max-w-[88rem]">
-          <span>Trove · open source under AGPL-3.0</span>
+          <div className="flex items-center gap-2.5">
+            <img src="/favicon.svg?v=3" alt="" className="size-4 opacity-90" />
+            <span>
+              Trove · open source under{" "}
+              <a
+                href={`${SITE.github}/blob/main/LICENSE`}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="underline decoration-[var(--border)] underline-offset-4 transition-colors hover:text-foreground hover:decoration-current"
+              >
+                AGPL-3.0
+              </a>
+            </span>
+          </div>
           <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-6 gap-y-2">
-            <a href={SITE.docs} className="inline-flex items-center gap-1 transition-colors hover:text-foreground">
+            <a
+              href={SITE.github}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
+            >
+              GitHub <ArrowUpRight aria-hidden className="size-3" />
+            </a>
+            <a href="/skills.md" className="font-mono text-[12px] transition-colors hover:text-foreground">
+              skills.md
+            </a>
+            <a href="/llms.txt" className="font-mono text-[12px] transition-colors hover:text-foreground">
+              llms.txt
+            </a>
+            <a
+              href={SITE.docs}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
+            >
               Quickstart <ArrowUpRight aria-hidden className="size-3" />
             </a>
-            <a href="/llms.txt" className="transition-colors hover:text-foreground">llms.txt</a>
-            <a href={SITE.github} target="_blank" rel="noreferrer noopener" className="transition-colors hover:text-foreground">
-              GitHub
-            </a>
             <button type="button" onClick={onConnectKey} className="transition-colors hover:text-foreground">
-              Use an API key
-            </button>
-            <button type="button" onClick={onLogin} className="transition-colors hover:text-foreground">
-              Log in
+              Connect with API key
             </button>
           </nav>
         </div>

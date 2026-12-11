@@ -1,0 +1,106 @@
+/*
+ * Landing-specific architectural surfaces, obsidian-emerald atmosphere,
+ * and subtle telemetry motion. All animations have reduced-motion fallbacks.
+ */
+
+/* Subtle zenith obsidian-emerald atmosphere behind the hero */
+.hero-atmosphere {
+  background:
+    radial-gradient(ellipse 68% 46% at 50% -6%, rgb(16 185 129 / 0.14) 0%, rgb(16 185 129 / 0.04) 44%, transparent 74%),
+    radial-gradient(ellipse 42% 30% at 78% 12%, rgb(16 185 129 / 0.06) 0%, transparent 68%);
+}
+
+/* Architectural hairline grid fading softly into obsidian */
+.hero-grid {
+  background-image:
+    linear-gradient(to right, rgb(242 241 236 / 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(242 241 236 / 0.032) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 75% 65% at 50% 18%, black 18%, transparent 82%);
+}
+
+/* Fine dot matrix for graph and live telemetry canvases */
+.constellation-field {
+  background-color: #06070a;
+  background-image: radial-gradient(circle at 1px 1px, rgb(242 241 236 / 0.07) 1px, transparent 0);
+  background-size: 20px 20px;
+}
+
+/* Closing horizon glow */
+.close-atmosphere {
+  background:
+    radial-gradient(ellipse 64% 62% at 50% 108%, rgb(16 185 129 / 0.14) 0%, rgb(16 185 129 / 0.03) 48%, transparent 78%),
+    #0a0d12;
+}
+
+/* Subtle top-edge specular hairline for featured panels */
+.specular-edge {
+  position: relative;
+}
+.specular-edge::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 4%, rgb(16 185 129 / 0.55) 50%, transparent 96%);
+}
+
+/* Animated emerald traversal stroke in the SVG constellation */
+@keyframes trove-flow {
+  from {
+    stroke-dashoffset: 36;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes trove-pulse-ring {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(2.05);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.05);
+    opacity: 0;
+  }
+}
+
+@keyframes trove-beacon {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgb(16 185 129 / 0.55);
+  }
+  50% {
+    opacity: 0.72;
+    box-shadow: 0 0 0 5px rgb(16 185 129 / 0);
+  }
+}
+
+.svg-flow-edge {
+  stroke-dasharray: 5 7;
+  animation: trove-flow 1.35s linear infinite;
+}
+
+.svg-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: trove-pulse-ring 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.live-beacon {
+  animation: trove-beacon 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .svg-flow-edge,
+  .svg-pulse-ring,
+  .live-beacon {
+    animation: none !important;
+  }
+}

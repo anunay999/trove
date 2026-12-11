@@ -222,32 +222,24 @@ html {
  */
 .landing-shell,
 .landing-chrome {
-  --background: #08090c;
-  --foreground: #ecebe5;
-  --card: #0e1116;
-  --card-foreground: #ecebe5;
-  --muted: #151920;
+  --background: #06070a;
+  --foreground: #f2f1ec;
+  --card: #0d1016;
+  --card-foreground: #f2f1ec;
+  --muted: #141922;
   --muted-foreground: #8e939b;
   --border: #1d222b;
   --input: #1d222b;
-  --ring: #4c5057;
+  --ring: #10b981;
   --signal: #10b981;
   --signal-strong: #a7f3d0;
-  --secondary: #151920;
+  --secondary: #141922;
   --cta-bg: #10b981;
-  --cta-fg: #08090c;
-  /* emerald carries structure; amber (the dashboard's own signal) marks superseded */
+  --cta-fg: #06070a;
+  /* emerald carries live state; amber marks superseded history */
   --glacier: #10b981;
-  --glacier-soft: #10372b;
-  --strata: #6f8a80;
   --ice-deep: #000000;
   --ash: #e3a15f;
-  --ash-strong: #f0c08e;
-  --band: #0e1116;
-  --band-fg: #ecebe5;
-  --band-muted: #8e939b;
-  --band-accent: #34d399;
-  --band-line: rgb(236 235 229 / 0.1);
   color-scheme: dark;
 
   color: var(--foreground);

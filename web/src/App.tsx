@@ -409,9 +409,9 @@ export default function App() {
             </a>
             {showLanding ? (
               <nav aria-label="Sections" className="ml-6 hidden items-center gap-6 text-[13px] text-muted-foreground md:flex">
-                <a href="#what" className="transition-colors hover:text-foreground">What it is</a>
-                <a href="#how" className="transition-colors hover:text-foreground">How it works</a>
+                <a href="#features" className="transition-colors hover:text-foreground">Features</a>
                 <a href="#compare" className="transition-colors hover:text-foreground">Compare</a>
+                <a href="#pricing" className="transition-colors hover:text-foreground">Pricing</a>
                 <a href="#faq" className="transition-colors hover:text-foreground">FAQ</a>
               </nav>
             ) : null}
@@ -478,13 +478,22 @@ export default function App() {
             )}
             {/* The front door has no session of its own to show: Log in always goes to the app. */}
             {clerkEnabled && isFrontDoor && (
-              <button
-                type="button"
-                onClick={openLogin}
-                className="h-8 rounded-[7px] border border-[var(--input)] bg-[var(--card)] px-3.5 text-[13px] font-medium text-foreground transition-[border-color,transform] hover:border-[var(--glacier)] active:scale-[0.98]"
-              >
-                Log in
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={openLogin}
+                  className="h-8 rounded-[7px] border border-[var(--input)] bg-[var(--card)] px-3.5 text-[13px] font-medium text-foreground transition-[border-color,transform] hover:border-[var(--glacier)] active:scale-[0.98]"
+                >
+                  Log in
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openSignUp()}
+                  className="hidden h-8 rounded-[7px] bg-[var(--cta-bg)] px-3.5 text-[13px] font-semibold text-[var(--cta-fg)] transition-[opacity,transform] hover:opacity-90 active:scale-[0.98] sm:inline-flex sm:items-center"
+                >
+                  Start free
+                </button>
+              </>
             )}
             {clerkEnabled && !isFrontDoor && <AuthControls onOpenLogin={openLogin} onSessionChange={onSessionChange} dark={dark} menu={accountMenu ? accountMenuItems : []} />}
           </div>
