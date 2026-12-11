@@ -827,6 +827,7 @@ export function GraphView({
             resizable={rail.props}
             onStages={setChatStages}
             onHighlights={setHighlights}
+            onHoverNode={setHoverId}
             onFocusNode={(nodeId) => {
               const node = nodeById.get(nodeId);
               if (node) focusNode(node);

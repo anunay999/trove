@@ -73,15 +73,10 @@ function goToApp(hash = "") {
   window.location.assign(`${appOrigin}/${hash}`);
 }
 
-function initialDark(): boolean {
-  const saved = window.localStorage.getItem("trove_theme");
-  if (saved) return saved === "dark";
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
-}
-
 export default function App() {
   const [tab, setTab] = useState<Tab>(() => tabFromPath(window.location.pathname));
-  const [dark, setDark] = useState(initialDark);
+  // The app is dark only; components still take `dark` so their palettes stay explicit.
+  const dark = true;
   const [stats, setStats] = useState<Stats | null>(null);
   const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
   // A "view as" that the API refused bounces back to yourself on reload; this
@@ -131,9 +126,9 @@ export default function App() {
   const [tokenDashboard, setTokenDashboard] = useState(false);
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
-    window.localStorage.setItem("trove_theme", dark ? "dark" : "light");
-  }, [dark]);
+    document.documentElement.classList.add("dark");
+    window.localStorage.removeItem("trove_theme");
+  }, []);
 
   /**
    * Only the newest load may write state.
@@ -438,20 +433,6 @@ export default function App() {
                 <path d={GITHUB_PATH} />
               </svg>
             </a>
-            {/* The landing ignores the theme, so the toggle would do nothing there. */}
-            {!showLanding && (
-              <button
-                type="button"
-                onClick={() => setDark((current) => !current)}
-                aria-label="Toggle theme"
-                className="flex size-7 items-center justify-center rounded-md border text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden>
-                  <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                  <path d="M8 1.5 A6.5 6.5 0 0 1 8 14.5 Z" fill="currentColor" />
-                </svg>
-              </button>
-            )}
             {isAdmin && identity && dashboardReady && (
               <UserSwitcher self={identity} impersonating={impersonating} />
             )}
