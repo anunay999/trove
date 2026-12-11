@@ -43,8 +43,15 @@ type Finish = "ok" | "no_model" | "no_results" | "error" | "dropped";
 
 type Notice = { code: "model_not_configured" | "no_results"; message: string };
 
+const ARM_LABEL: Record<string, string> = {
+  lexical: "Matched keywords",
+  semantic: "Matched meaning",
+  grep: "Matched exact text",
+};
+const n = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
 function formatMs(ms: number): string {
-  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+  return ms < 1000 ? `${Math.max(1, Math.round(ms))} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
 const SUGGESTIONS = [
@@ -579,8 +586,8 @@ export function GraphChat({
             push({
               stage: {
                 key: `arm:${event.arm}`,
-                label: `${event.arm} search`,
-                detail: `${event.nodes.length} hit${event.nodes.length === 1 ? "" : "s"}`,
+                label: ARM_LABEL[event.arm] ?? "Searched",
+                detail: n(event.nodes.length, "note"),
                 elapsedMs: event.elapsedMs,
               },
               nodes: event.nodes.map(
@@ -598,8 +605,8 @@ export function GraphChat({
             push({
               stage: {
                 key: "fused",
-                label: "fused seed pool",
-                detail: `${event.nodes.length} candidate${event.nodes.length === 1 ? "" : "s"}`,
+                label: "Combined the matches",
+                detail: n(event.nodes.length, "note"),
                 elapsedMs: event.elapsedMs,
               },
               nodes: event.nodes.map(
@@ -614,8 +621,8 @@ export function GraphChat({
             push({
               stage: {
                 key: "expand",
-                label: "graph expansion",
-                detail: `${expandedWalks} walk${expandedWalks === 1 ? "" : "s"} · +${expandedNodes} node${expandedNodes === 1 ? "" : "s"}`,
+                label: "Followed links",
+                detail: expandedNodes ? `+${n(expandedNodes, "related note")}` : "No new notes",
                 elapsedMs: event.elapsedMs,
               },
               nodes: event.nodes.map(
@@ -628,8 +635,8 @@ export function GraphChat({
             push({
               stage: {
                 key: "rank",
-                label: event.reranked ? "ranked (reranked)" : "ranked",
-                detail: `${event.total} candidate${event.total === 1 ? "" : "s"}`,
+                label: event.reranked ? "Re-ranked by relevance" : "Ranked by relevance",
+                detail: n(event.total, "note"),
                 elapsedMs: event.elapsedMs,
               },
               nodes: [],
@@ -641,8 +648,8 @@ export function GraphChat({
             push({
               stage: {
                 key: "pack",
-                label: event.truncated ? "packed (budget hit)" : "packed",
-                detail: `${event.atoms.length} atom${event.atoms.length === 1 ? "" : "s"} · ${event.spentTokens.toLocaleString()}/${event.tokenBudget.toLocaleString()} tok`,
+                label: event.truncated ? "Picked notes, up to the budget" : "Picked the best notes",
+                detail: `${n(event.atoms.length, "note")} · ${event.spentTokens.toLocaleString()} of ${event.tokenBudget.toLocaleString()} tokens`,
                 elapsedMs: event.elapsedMs,
               },
               nodes: event.atoms.map(
@@ -656,7 +663,7 @@ export function GraphChat({
             push({
               stage: {
                 key: "answer",
-                label: "answering",
+                label: "Writing the answer",
                 detail: event.model ?? "no model configured",
                 elapsedMs: event.elapsedMs,
               },
@@ -678,8 +685,8 @@ export function GraphChat({
             push({
               stage: {
                 key: "done",
-                label: "done",
-                detail: `${event.citedNodeIds.length} citation${event.citedNodeIds.length === 1 ? "" : "s"}`,
+                label: "Done",
+                detail: `Cited ${n(event.citedNodeIds.length, "note")}`,
                 elapsedMs: event.elapsedMs,
               },
               nodes: event.citedNodeIds.map((id): ReplayPromotion => ({ id, state: "cited" })),

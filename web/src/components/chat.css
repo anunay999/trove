@@ -236,60 +236,74 @@
   overflow: hidden;
   transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+/* A real timeline: each step owns its dot and the segment down to the next,
+   so the rail starts at the first dot and ends at the last. */
 .thk-steps {
-  position: relative;
   display: grid;
-  gap: 8px;
   margin: 0;
-  padding: 10px 0 2px 14px;
+  padding: 12px 0 2px;
   list-style: none;
-}
-.thk-steps::before {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 14px;
-  bottom: 6px;
-  width: 1px;
-  background: var(--border);
 }
 .thk-steps li {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: 10px;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  padding-bottom: 12px;
   font-size: 12.5px;
+  line-height: 1.35;
   animation: chat-rise 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+.thk-steps li:last-child { padding-bottom: 0; }
+/* the dot, centred on the first line of text */
 .thk-steps li::before {
   content: "";
-  position: absolute;
-  left: -14px;
-  top: 5px;
-  width: 7px;
-  height: 7px;
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: center;
+  align-self: center;
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
   border-radius: 999px;
-  background: var(--card);
-  border: 1px solid var(--ring);
+  background: color-mix(in srgb, var(--cta-bg, #10b981) 55%, var(--card));
+  position: relative;
+  z-index: 1;
+}
+/* the segment to the next dot */
+.thk-steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 8.5px;
+  top: calc(0.675em + 4px);
+  bottom: calc(-0.675em + 4px);
+  width: 1px;
+  background: color-mix(in srgb, var(--cta-bg, #10b981) 35%, var(--border));
 }
 .thk-steps li[data-now]::before {
-  border-color: var(--cta-bg, #10b981);
   background: var(--cta-bg, #10b981);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cta-bg, #10b981) 22%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--cta-bg, #10b981) 22%, transparent);
 }
-.thk-label { color: var(--foreground); }
+.thk-label {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--foreground);
+}
 .thk-detail {
-  grid-column: 1;
+  grid-column: 2;
+  grid-row: 2;
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
 .thk-ms {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 1;
+  align-self: center;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 /* ── Composer (AI chat input) ───────────────────────────────────────── */
