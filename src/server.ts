@@ -63,6 +63,7 @@ import {
   createOAuthResolver,
   createServiceOwnerResolver,
   createSpacesResolver,
+  PRE_APPROVED_METADATA_KEY,
 } from "./clerkAuth.js";
 import {
   buildProtectedResourceMetadata,
@@ -136,6 +137,9 @@ import {
 import { createWeeklyDigestTicker } from "./weeklyDigest.js";
 import { RateLimitError, RateLimiter, clientIpFromHeaders, type RateLimitBucket } from "./rateLimit.js";
 import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
+import { Lifecycle, lifecycleConfigFromEnv } from "./lifecycle.js";
+import { runLifecycleDailyPass, startLifecycleDaily } from "./lifecycleDaily.js";
+import { createClerkClient } from "@clerk/backend";
 
 const app = new Hono();
 const compressMiddleware = compress();
@@ -170,7 +174,7 @@ function enforceRateLimit(
   bucket: RateLimitBucket,
   headers?: Headers,
 ): void {
-  if (bucket === "webhook") {
+  if (bucket === "webhook" || bucket === "waitlist") {
     rateLimiter.assertAllowed(bucket, `ip:${headers ? clientIpFromHeaders(headers) : "unknown"}`);
     return;
   }
@@ -207,6 +211,40 @@ function markWelcomedInMemory(userId: string): void {
   welcomedUsers.add(userId);
 }
 
+// Lifecycle emails and operator pings (src/lifecycle.ts). Off unless
+// LOOPS_API_KEY / TROVE_SLACK_WEBHOOK_URL are set.
+const lifecycle = new Lifecycle(lifecycleConfigFromEnv());
+const lifecycleProducts = {
+  annualProductId: billing?.proAnnualProductId ?? null,
+  foundingProductId: billing?.proFoundingProductId ?? null,
+};
+userStore?.onLifecycle({
+  userCreated: (user) => void lifecycle.userCreated(user),
+  accessGranted: (user) => void lifecycle.accessGranted(user),
+});
+
+/** Run a metered check; when it refuses, tell the lifecycle once before rethrowing. */
+async function meteredCheck(
+  auth: AuthContext,
+  plan: Awaited<ReturnType<typeof resolveCallerBilling>>["plan"],
+  period: string,
+  check: () => void,
+): Promise<void> {
+  try {
+    check();
+  } catch (error) {
+    if (error instanceof PlanLimitError && auth.identity) {
+      void lifecycle.limitReached(
+        { id: auth.identity.userId, email: auth.identity.email },
+        plan,
+        error.metric,
+        period,
+      );
+    }
+    throw error;
+  }
+}
+
 async function resolveCallerBilling(auth: AuthContext) {
   const userId = auth.identity!.userId;
   const [account, allPlans] = await Promise.all([
@@ -240,13 +278,23 @@ async function assertRoomToWrite(
   if (write.importBytes !== undefined) {
     const { plan, ownerId } = await resolveCallerBilling(auth);
     if (plan.importBytesLimit === null) return;
-    assertRoomForImport(plan, await billingStore.importedBytes(ownerId), write.importBytes);
+    const imported = await billingStore.importedBytes(ownerId);
+    await meteredCheck(auth, plan, "all", () => assertRoomForImport(plan, imported, write.importBytes!));
     return;
   }
   if (write.revises) return;
   const { plan, ownerId } = await resolveCallerBilling(auth);
   if (plan.noteLimit === null) return;
-  assertRoomFor(plan, await billingStore.liveNotes(ownerId));
+  const liveNotes = await billingStore.liveNotes(ownerId);
+  await meteredCheck(auth, plan, "all", () => assertRoomFor(plan, liveNotes));
+  // Notes only count up one at a time, so the note this write adds is the one that can cross 80%.
+  void lifecycle.usageMoved(
+    { id: auth.identity.userId, email: auth.identity.email },
+    plan,
+    "notes",
+    liveNotes + 1,
+    "all",
+  );
 }
 
 function recordImportAdded(auth: AuthContext | undefined, space: string | undefined, importBytes: number): void {
@@ -264,11 +312,13 @@ async function assertRoomToRecall(auth: AuthContext | undefined): Promise<void> 
   if (!billingStore || !auth?.identity || auth.impersonating) return;
   if (auth.identity.role === "admin") return;
   const { plan, ownerId } = await resolveCallerBilling(auth);
+  const period = utcPeriodYm();
   if (plan.monthlyRecallLimit !== null) {
     const used = await billingStore.monthlyRecalls(ownerId);
-    assertRoomForRecall(plan, used);
+    await meteredCheck(auth, plan, period, () => assertRoomForRecall(plan, used));
   }
-  await billingStore.recordRecall(ownerId);
+  const recalls = await billingStore.recordRecall(ownerId);
+  void lifecycle.usageMoved({ id: auth.identity.userId, email: auth.identity.email }, plan, "recalls", recalls, period);
 }
 
 /**
@@ -280,11 +330,13 @@ async function assertRoomToChat(auth: AuthContext | undefined): Promise<void> {
   if (!billingStore || !auth?.identity || auth.impersonating) return;
   if (auth.identity.role === "admin") return;
   const { plan, ownerId } = await resolveCallerBilling(auth);
+  const period = utcPeriodYm();
   if (plan.monthlyChatLimit !== null) {
     const used = await billingStore.monthlyChats(ownerId);
-    assertRoomForChat(plan, used);
+    await meteredCheck(auth, plan, period, () => assertRoomForChat(plan, used));
   }
-  await billingStore.recordChat(ownerId);
+  const chats = await billingStore.recordChat(ownerId);
+  void lifecycle.usageMoved({ id: auth.identity.userId, email: auth.identity.email }, plan, "chats", chats, period);
 }
 
 const authResolvers: AuthResolvers = {};
@@ -1533,6 +1585,8 @@ app.post("/v1/billing/webhook", async (context) => {
   if (!await billingStore.claimWebhook(webhookId, eventType)) return context.json({ received: true, duplicate: true });
   try {
     const update = subscriptionUpdateFromEvent(payload, proProductIds(billing));
+    const knownUserId = update ? await billingStore.userIdFor(update) : null;
+    const previous = knownUserId ? await billingStore.account(knownUserId) : null;
     const userId = update ? await billingStore.applySubscription(update) : null;
     if (update && !userId) console.warn(`[billing] ${eventType} for ${update.providerSubscriptionId} matched no user`);
     if (loops && userStore && update && userId && update.plan === "pro" && update.status === "active") {
@@ -1563,6 +1617,10 @@ app.post("/v1/billing/webhook", async (context) => {
       })().catch((error) => {
         console.error("[loops] plan_upgraded error:", error instanceof Error ? error.message : error);
       });
+    }
+    if (userId && userStore) {
+      const [next, user] = await Promise.all([billingStore.account(userId), userStore.userById(userId)]);
+      if (next && user) void lifecycle.billingChanged(user, previous, next, lifecycleProducts);
     }
     return context.json({ received: true });
   } catch (error) {
@@ -1636,6 +1694,58 @@ app.post("/v1/admin/users/status", async (context) => {
     });
   }
   return context.json({ user: transition.user });
+});
+
+// ---- Waitlist -----------------------------------------------------------------
+
+const waitlistInputSchema = z.object({ email: z.string().trim().toLowerCase().email().max(254) });
+
+// The landing page's waitlist form. Public: records the email in Loops (which
+// sends the "you're on the list" email) and pings the operator in Slack with a
+// link to invite them. 404 when Loops is not configured, so the form falls back
+// to posting to Loops directly.
+app.post("/v1/waitlist", async (context) => {
+  if (!lifecycle.emailsEnabled) return context.json({ error: "waitlist_disabled" }, 404);
+  enforceRateLimit(undefined, "waitlist", context.req.raw.headers);
+  const input = await parseJsonOrThrow(context.req.json(), waitlistInputSchema);
+  await lifecycle.waitlistJoined(input.email);
+  return context.json({ joined: true });
+});
+
+const clerkBackend = process.env.CLERK_SECRET_KEY ? createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY }) : null;
+
+// Let a waitlisted email in. An existing account is approved on the spot (the
+// welcome sequence starts from that). An email with no account gets a Clerk
+// invitation that marks it pre-approved, and the "you're in" email with its link.
+app.post("/v1/admin/waitlist/invite", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireAdmin(auth);
+  if (identity instanceof Response) return identity;
+  const input = await parseJsonOrThrow(context.req.json(), waitlistInputSchema);
+  const existing = await userStore!.userByEmail(input.email);
+  if (existing) {
+    if (existing.status === "active") return context.json({ result: "already_active", user: existing });
+    const approved = await userStore!.setUserStatus(existing.clerkUserId, "active", identity.userId);
+    return context.json({ result: "approved", user: approved });
+  }
+  if (!clerkBackend) return context.json({ error: "clerk_disabled", message: "Clerk is not configured." }, 503);
+  const origin = requestOrigin(context.req.url, context.req.raw.headers);
+  try {
+    const invitation = await clerkBackend.invitations.createInvitation({
+      emailAddress: input.email,
+      publicMetadata: { [PRE_APPROVED_METADATA_KEY]: true },
+      redirectUrl: `${origin}/`,
+      // Loops sends the invite in Trove's voice; without Loops, Clerk sends its own.
+      notify: !lifecycle.emailsEnabled,
+      ignoreExisting: true,
+    });
+    if (lifecycle.emailsEnabled && invitation.url) await lifecycle.waitlistInvited(input.email, invitation.url);
+    return context.json({ result: "invited", email: input.email });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return context.json({ error: "invite_failed", message: message.slice(0, 300) }, 502);
+  }
 });
 
 const updateBillingPlanInputSchema = z.object({
@@ -1805,6 +1915,17 @@ const worker = (process.env.TROVE_AUTORUN_JOBS ?? "1") !== "0"
   })()
   : null;
 
+// Daily lifecycle pass (src/lifecycleDaily.ts): contact sync plus quiet,
+// renewal and founding reminders. Only with Loops configured and Postgres.
+const stopLifecycleDaily = lifecycle.emailsEnabled && sharedPool
+  ? startLifecycleDaily(() => runLifecycleDailyPass({
+    pool: sharedPool,
+    lifecycle,
+    billingStore,
+    products: lifecycleProducts,
+  }))
+  : null;
+
 // A signal exits before any timer can fire, so shutdown has to drain the store
 // itself: activation bumps sit in a one-second buffer (src/activation.ts) and
 // would otherwise be lost with the process. Registered whether or not the job
@@ -1824,6 +1945,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
         });
       }
       await worker?.stop();
+      stopLifecycleDaily?.();
       // Tears down the modern MCP leg: aborts in-flight exchanges and closes
       // their per-request instances. Polling tasks survive in Postgres.
       await mcpHandler.close();

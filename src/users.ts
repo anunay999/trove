@@ -46,6 +46,13 @@ export type Spaces = {
   sharedOwnerIds: string[];
 };
 
+/** Account moments the lifecycle pings (src/lifecycle.ts) react to. Approval and
+ * first sign-in emails are sent by src/loops.ts from the routes that cause them. */
+export type UserLifecycleListener = {
+  /** A new app_user row, in whatever status it started. */
+  userCreated?: (user: AppUser) => void;
+};
+
 export function generateApiKey(): { secret: string; prefix: string; hash: string } {
   const secret = `trove_${randomBytes(20).toString("hex")}`;
   return { secret, prefix: secret.slice(0, 12), hash: sha256(secret) };
@@ -101,6 +108,7 @@ export class UserStore implements CommunicationLedger {
   private apiKeyCache = new Map<string, { value: (ResolvedApiKey & { keyId: string }) | null; expires: number }>();
   private apiKeyInFlight = new Map<string, Promise<(ResolvedApiKey & { keyId: string }) | null>>();
   private spacesInFlight = new Map<string, Promise<Spaces>>();
+  private lifecycle: UserLifecycleListener = {};
 
   constructor(options: { connectionString: string; pool?: pg.Pool }) {
     if (options.pool) {
@@ -121,6 +129,19 @@ export class UserStore implements CommunicationLedger {
     }
   }
 
+  /** Listen for new accounts. Listeners must not throw or block. */
+  onLifecycle(listener: UserLifecycleListener): void {
+    this.lifecycle = listener;
+  }
+
+  private emitLifecycle(user: AppUser, inserted: boolean): void {
+    try {
+      if (inserted) this.lifecycle.userCreated?.(user);
+    } catch (error) {
+      console.warn("[users] lifecycle listener failed:", error instanceof Error ? error.message : error);
+    }
+  }
+
   private invalidateApiKeysForUser(userId: string): void {
     for (const [hash, entry] of this.apiKeyCache) {
       if (entry.value?.userId === userId) this.apiKeyCache.delete(hash);
@@ -129,13 +150,15 @@ export class UserStore implements CommunicationLedger {
 
   async ensureUser(
     input: { clerkUserId: string; email?: string | null; displayName?: string | null },
-    options: { adminEmails?: string[]; openSignups?: boolean } = {},
+    options: { adminEmails?: string[]; openSignups?: boolean; preApproved?: boolean } = {},
   ): Promise<AppUser> {
     const adminEmails = (options.adminEmails ?? []).map((email) => email.trim().toLowerCase()).filter(Boolean);
     const isAdmin = !!input.email && adminEmails.includes(input.email.trim().toLowerCase());
     // With paid plans on, the free plan's limit does the waitlist's job: new
     // accounts start active, and a waitlisted one is let in on its next sign-in.
-    const startsActive = isAdmin || options.openSignups === true;
+    // preApproved: the operator invited this email from the waitlist (a Clerk
+    // invitation carrying troveApproved), so the account skips the queue.
+    const startsActive = isAdmin || options.openSignups === true || options.preApproved === true;
     const result = await this.pool.query(
       `insert into app_user (clerk_user_id, email, display_name, role, status, approved_at)
        values ($1, $2, $3, $4, $5, case when $5 = 'active' then now() end)
@@ -146,7 +169,7 @@ export class UserStore implements CommunicationLedger {
              role = case when excluded.role = 'admin' then 'admin' else app_user.role end,
              status = case when excluded.status = 'active' and app_user.status = 'waitlisted' then 'active' else app_user.status end,
              approved_at = coalesce(app_user.approved_at, case when excluded.status = 'active' then now() end)
-       returning *`,
+       returning *, (xmax = 0) as inserted`,
       [
         input.clerkUserId,
         input.email ?? null,
@@ -155,7 +178,10 @@ export class UserStore implements CommunicationLedger {
         startsActive ? "active" : "waitlisted",
       ],
     );
-    return mapUser(result.rows[0]);
+    const row = result.rows[0];
+    const user = mapUser(row);
+    this.emitLifecycle(user, row.inserted === true);
+    return user;
   }
 
   async userByClerkId(clerkUserId: string): Promise<AppUser | null> {
@@ -211,6 +237,14 @@ export class UserStore implements CommunicationLedger {
       "update app_user set welcome_email_sent_at = coalesce(welcome_email_sent_at, now()) where id = $1",
       [userId],
     );
+  }
+
+  async userByEmail(email: string): Promise<AppUser | null> {
+    const result = await this.pool.query(
+      "select * from app_user where lower(email) = lower($1) order by created_at asc limit 1",
+      [email],
+    );
+    return result.rowCount === 0 ? null : mapUser(result.rows[0]);
   }
 
   async listUsers(): Promise<AppUser[]> {

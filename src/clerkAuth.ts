@@ -4,6 +4,24 @@ import type { AuthIdentity, AuthResolvers, ResolvedSpaces, TroveScope } from "./
 import type { Spaces, UserStore } from "./users.js";
 import { billingConfigFromEnv } from "./billing.js";
 
+/**
+ * Whether new accounts start active. Paid plans on means open sign-ups (the
+ * Free plan's limits do the waitlist's job), unless TROVE_WAITLIST=1 keeps
+ * every new account waiting for the operator's approval in /admin.
+ */
+export function signupsAreOpen(): boolean {
+  if (process.env.TROVE_WAITLIST === "1") return false;
+  return billingConfigFromEnv() !== null;
+}
+
+/** Set on a Clerk invitation the operator sent from the waitlist (POST /v1/admin/waitlist/invite). */
+export const PRE_APPROVED_METADATA_KEY = "troveApproved";
+
+function isPreApproved(metadata: unknown): boolean {
+  return !!metadata && typeof metadata === "object"
+    && (metadata as Record<string, unknown>)[PRE_APPROVED_METADATA_KEY] === true;
+}
+
 const ADMIN_SCOPES: TroveScope[] = ["graph:admin"];
 const MEMBER_SCOPES: TroveScope[] = ["graph:read", "graph:write", "graph:export"];
 
@@ -136,8 +154,7 @@ export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers
     .map((email) => email.trim())
     .filter(Boolean);
   const adminEmailSet = new Set(adminEmails.map((email) => email.toLowerCase()));
-  // Paid plans on means open sign-ups (src/users.ts ensureUser).
-  const openSignups = billingConfigFromEnv() !== null;
+  const openSignups = signupsAreOpen();
 
   // Clerk profile lookups are rate-limited and slow; the sub → identity
   // mapping is stable enough to cache briefly. Keyed with the active org, so
@@ -178,16 +195,18 @@ export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers
         if (!user || needsAdminPromote || needsOpenPromote) {
           let email: string | null = user?.email ?? null;
           let displayName: string | null = user?.displayName ?? null;
+          let preApproved = false;
           if (!user) {
             try {
               const profile = await clerk.users.getUser(sub);
               email = profile.primaryEmailAddress?.emailAddress ?? profile.emailAddresses[0]?.emailAddress ?? null;
               displayName = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || null;
+              preApproved = isPreApproved(profile.publicMetadata);
             } catch {
               // Profile fetch failing shouldn't kill auth; proceed with what the JWT proves.
             }
           }
-          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails, openSignups });
+          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails, openSignups, preApproved });
         }
 
         const identity: AuthIdentity = {
@@ -276,8 +295,7 @@ export function createOAuthResolver(
     .map((email) => email.trim())
     .filter(Boolean);
   const adminEmailSet = new Set(adminEmails.map((email) => email.toLowerCase()));
-  // Paid plans on means open sign-ups (src/users.ts ensureUser).
-  const openSignups = billingConfigFromEnv() !== null;
+  const openSignups = signupsAreOpen();
 
   const tokenCache = new Map<string, { value: string | null; expires: number }>();
   const tokenInFlight = new Map<string, Promise<string | null>>();
@@ -338,16 +356,18 @@ export function createOAuthResolver(
         if (!user || needsAdminPromote || needsOpenPromote) {
           let email: string | null = user?.email ?? null;
           let displayName: string | null = user?.displayName ?? null;
+          let preApproved = false;
           if (!user) {
             try {
               const profile = await clerk.users.getUser(sub);
               email = profile.primaryEmailAddress?.emailAddress ?? profile.emailAddresses[0]?.emailAddress ?? null;
               displayName = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || null;
+              preApproved = isPreApproved(profile.publicMetadata);
             } catch {
               // Profile fetch failing shouldn't kill auth; proceed with what the token proves.
             }
           }
-          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails, openSignups });
+          user = await users.ensureUser({ clerkUserId: sub, email, displayName }, { adminEmails, openSignups, preApproved });
         }
 
         const identity: AuthIdentity = {
