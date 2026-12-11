@@ -446,6 +446,7 @@ export type PlanSummary = {
   noteLimit: number | null;
   importBytesLimit: number | null;
   monthlyRecallLimit: number | null;
+  monthlyChatLimit: number | null;
   priceUsdMonthly: number;
   priceUsdYearly: number;
 };
@@ -470,6 +471,8 @@ export type BillingState =
         importBytesLimit: number | null;
         recalls: number;
         recallLimit: number | null;
+        chats: number;
+        chatLimit: number | null;
         periodYm: string;
         recallsResetAt: string;
       };

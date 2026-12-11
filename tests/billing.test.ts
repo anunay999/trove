@@ -7,6 +7,7 @@ import {
   PlanLimitError,
   WebhookSignatureError,
   assertRoomFor,
+  assertRoomForChat,
   assertRoomForImport,
   assertRoomForRecall,
   billingConfigFromEnv,
@@ -181,9 +182,11 @@ describe("plan limits & overrides", () => {
     assert.equal(PLANS.free.noteLimit, 250);
     assert.equal(PLANS.free.importBytesLimit, 5 * MB);
     assert.equal(PLANS.free.monthlyRecallLimit, 1_000);
+    assert.equal(PLANS.free.monthlyChatLimit, 30);
     assert.equal(PLANS.pro.noteLimit, 5_000);
     assert.equal(PLANS.pro.importBytesLimit, 250 * MB);
     assert.equal(PLANS.pro.monthlyRecallLimit, 25_000);
+    assert.equal(PLANS.pro.monthlyChatLimit, 1_000);
     assert.equal(PLANS.pro.priceUsdMonthly, 15);
     assert.equal(PLANS.pro.priceUsdYearly, 144);
   });
@@ -221,6 +224,16 @@ describe("plan limits & overrides", () => {
       assert.equal(error.limit, 1_000);
       assert.equal(error.resetsAt, "2027-01-01T00:00:00.000Z");
       assert.match(error.message, /Direct reads, grep, and exports still work/);
+      return true;
+    });
+
+    assert.doesNotThrow(() => assertRoomForChat("free", 29, NOW));
+    assert.throws(() => assertRoomForChat("free", 30, NOW), (error: unknown) => {
+      assert.ok(error instanceof PlanLimitError);
+      assert.equal(error.metric, "chats");
+      assert.equal(error.limit, 30);
+      assert.equal(error.resetsAt, "2027-01-01T00:00:00.000Z");
+      assert.match(error.message, /Direct recall, grep, and notes still work/);
       return true;
     });
 

@@ -32,6 +32,9 @@ function parseLimitOverrides(raw: unknown): LimitOverrides {
   if (obj.monthlyRecallLimit === null || (typeof obj.monthlyRecallLimit === "number" && Number.isFinite(obj.monthlyRecallLimit))) {
     out.monthlyRecallLimit = obj.monthlyRecallLimit;
   }
+  if (obj.monthlyChatLimit === null || (typeof obj.monthlyChatLimit === "number" && Number.isFinite(obj.monthlyChatLimit))) {
+    out.monthlyChatLimit = obj.monthlyChatLimit;
+  }
   return out;
 }
 
@@ -51,12 +54,17 @@ function mapAccount(row: Record<string, unknown>): BillingAccount {
 }
 
 function mapPlan(row: Record<string, unknown>): Plan {
+  const id = row.id as PlanId;
+  const fallback = PLANS[id] ?? PLANS.free;
   return {
-    id: row.id as PlanId,
+    id,
     name: String(row.name),
     noteLimit: row.note_limit == null ? null : Number(row.note_limit),
     importBytesLimit: row.import_bytes_limit == null ? null : Number(row.import_bytes_limit),
     monthlyRecallLimit: row.monthly_recall_limit == null ? null : Number(row.monthly_recall_limit),
+    monthlyChatLimit: row.monthly_chat_limit === undefined
+      ? fallback.monthlyChatLimit
+      : (row.monthly_chat_limit == null ? null : Number(row.monthly_chat_limit)),
     priceUsdMonthly: Number(row.price_usd_monthly ?? 0),
     priceUsdYearly: Number(row.price_usd_yearly ?? 0),
   };
@@ -119,6 +127,7 @@ export class BillingStore {
       noteLimit?: number | null | undefined;
       importBytesLimit?: number | null | undefined;
       monthlyRecallLimit?: number | null | undefined;
+      monthlyChatLimit?: number | null | undefined;
       priceUsdMonthly?: number | undefined;
       priceUsdYearly?: number | undefined;
     },
@@ -130,19 +139,21 @@ export class BillingStore {
       noteLimit: patch.noteLimit !== undefined ? patch.noteLimit : current.noteLimit,
       importBytesLimit: patch.importBytesLimit !== undefined ? patch.importBytesLimit : current.importBytesLimit,
       monthlyRecallLimit: patch.monthlyRecallLimit !== undefined ? patch.monthlyRecallLimit : current.monthlyRecallLimit,
+      monthlyChatLimit: patch.monthlyChatLimit !== undefined ? patch.monthlyChatLimit : current.monthlyChatLimit,
       priceUsdMonthly: patch.priceUsdMonthly !== undefined ? patch.priceUsdMonthly : current.priceUsdMonthly,
       priceUsdYearly: patch.priceUsdYearly !== undefined ? patch.priceUsdYearly : current.priceUsdYearly,
     };
     await this.pool.query(
       `insert into billing_plan (
-         id, name, note_limit, import_bytes_limit, monthly_recall_limit, price_usd_monthly, price_usd_yearly, updated_at
+         id, name, note_limit, import_bytes_limit, monthly_recall_limit, monthly_chat_limit, price_usd_monthly, price_usd_yearly, updated_at
        )
-       values ($1, $2, $3, $4, $5, $6, $7, now())
+       values ($1, $2, $3, $4, $5, $6, $7, $8, now())
        on conflict (id) do update set
          name = excluded.name,
          note_limit = excluded.note_limit,
          import_bytes_limit = excluded.import_bytes_limit,
          monthly_recall_limit = excluded.monthly_recall_limit,
+         monthly_chat_limit = excluded.monthly_chat_limit,
          price_usd_monthly = excluded.price_usd_monthly,
          price_usd_yearly = excluded.price_usd_yearly,
          updated_at = now()`,
@@ -152,6 +163,7 @@ export class BillingStore {
         next.noteLimit,
         next.importBytesLimit,
         next.monthlyRecallLimit,
+        next.monthlyChatLimit,
         next.priceUsdMonthly,
         next.priceUsdYearly,
       ],
@@ -234,6 +246,29 @@ export class BillingStore {
       [ownerId, periodYm],
     );
     return Number(result.rows[0]?.recalls ?? 1);
+  }
+
+  /** Current UTC month's AI graph-chat call count for an owner space. */
+  async monthlyChats(ownerId: string, periodYm: string = utcPeriodYm()): Promise<number> {
+    const result = await this.pool.query(
+      "select chats from billing_monthly_usage where owner_id = $1 and period_ym = $2",
+      [ownerId, periodYm],
+    );
+    return Number(result.rows[0]?.chats ?? 0);
+  }
+
+  /** Atomically increment this UTC month's AI graph-chat counter and return the new total. */
+  async recordChat(ownerId: string, periodYm: string = utcPeriodYm()): Promise<number> {
+    const result = await this.pool.query(
+      `insert into billing_monthly_usage (owner_id, period_ym, chats, updated_at)
+       values ($1, $2, 1, now())
+       on conflict (owner_id, period_ym) do update set
+         chats = billing_monthly_usage.chats + 1,
+         updated_at = now()
+       returning chats`,
+      [ownerId, periodYm],
+    );
+    return Number(result.rows[0]?.chats ?? 1);
   }
 
   /**
