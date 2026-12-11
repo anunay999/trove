@@ -61,7 +61,8 @@ export const FOUNDING_NOTICE_DAYS = [30, 7] as const;
 
 const LOOPS_API = "https://app.loops.so/api/v1";
 const REQUEST_TIMEOUT_MS = 5_000;
-const PUBLIC_ORIGIN = "https://mytrove.in";
+// The dashboard (and /admin) lives on the app host since #201; the bare domain is the landing.
+const PUBLIC_ORIGIN = "https://app.mytrove.in";
 
 export type LifecycleContact = {
   email: string;
