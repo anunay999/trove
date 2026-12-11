@@ -67,19 +67,19 @@ export const gothicTheme = defineTheme({
     // Semantic pairs follow the dashboard's warm light and neutral dark surfaces.
     // Core semantic. Light flips the accent: parchment-on-ink becomes
     // ink-on-parchment, which is the same idea with the lamp turned on.
-    '--color-accent': ['#24292D', '#E8F1F6'],
+    '--color-accent': ['#0a1c29', '#e3ecf1'],
     '--color-accent-muted': ['#24292D14', '#E8F1F620'],
     '--color-neutral': ['#24292D14', '#E8F1F61A'],
-    '--color-background-surface': ['#ffffff', '#1a1a19'],
-    '--color-background-body': ['#f7f6f3', '#0d0d0d'],
+    '--color-background-surface': ['#f8fbfc', '#0c1e2c'],
+    '--color-background-body': ['#eef3f6', '#071521'],
     '--color-overlay': ['#181c1fA6', '#101314CC'],
     '--color-overlay-hover': ['#24292D0D', '#E8F1F60D'],
     '--color-overlay-pressed': ['#24292D14', '#E8F1F61A'],
-    '--color-background-muted': ['#f1f0ec', '#262624'],
+    '--color-background-muted': ['#e1e9ee', '#13293a'],
 
     // Text
-    '--color-text-primary': ['#111111', '#f5f5f2'],
-    '--color-text-secondary': ['#6b6a66', '#a3a29b'],
+    '--color-text-primary': ['#0a1c29', '#e3ecf1'],
+    '--color-text-secondary': ['#4f606b', '#8ea4b2'],
     '--color-text-disabled': ['#a8b1bb', '#495056'],
     '--color-text-accent': ['#24292D', '#E8F1F6'],
     '--color-on-dark': '#E8F1F6',

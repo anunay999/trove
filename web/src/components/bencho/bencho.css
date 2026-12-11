@@ -1,0 +1,111 @@
+/*
+ * Blocks adapted from Bencho (bencho.dev), restated in Trove's tokens.
+ * Copy field, FAQ accordion, and the Chapter scrubber stood on end as a depth gauge.
+ */
+
+/* ── Copy field ─────────────────────────────────────────── */
+.cpy {
+  --cpy-ink: var(--foreground);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--border), 0 12px 32px -20px color-mix(in srgb, var(--ice-deep) 40%, transparent);
+  padding: 6px 6px 14px;
+  color: var(--cpy-ink);
+}
+.cpy-head {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 -6px 10px; padding: 0 6px 6px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.cpy-file { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
+.cpy-status { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--glacier); }
+.cpy-btn {
+  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;
+  color: color-mix(in srgb, var(--cpy-ink) 55%, transparent); cursor: pointer;
+  transition: color 160ms, background-color 160ms;
+}
+.cpy-btn:hover, .cpy[data-done] .cpy-btn { color: var(--cpy-ink); background: var(--muted); }
+.cpy-lines {
+  margin: 0; padding: 0 14px; overflow-x: auto;
+  font-family: var(--font-mono); font-size: 12.5px; line-height: 20px; white-space: pre;
+  --cpy-k: var(--glacier); --cpy-s: var(--signal-strong); --cpy-a: var(--ice-deep);
+  --cpy-p: color-mix(in srgb, var(--cpy-ink) 48%, transparent);
+  scrollbar-width: none;
+}
+.cpy-ln { display: flex; }
+.cpy-lines [data-tok="k"] { color: var(--cpy-k); font-weight: 500; }
+.cpy-lines [data-tok="s"] { color: var(--cpy-s); }
+.cpy-lines [data-tok="a"] { color: var(--cpy-a); }
+.cpy-lines [data-tok="p"] { color: var(--cpy-p); }
+.cpy-ch { white-space: pre; }
+.cpy[data-done] .cpy-ch { animation: cpy-sheen 420ms ease calc(var(--i) * 16ms); }
+.cpy-back { transition: translate 220ms cubic-bezier(0.22, 1, 0.36, 1) 160ms; }
+.cpy-pages { transition: opacity 160ms ease 160ms; }
+.cpy-tick { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 160ms ease; }
+.cpy[data-done] .cpy-back { translate: 6px 6px; transition: translate 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+.cpy[data-done] .cpy-pages { opacity: 0; transition: opacity 160ms ease 220ms; }
+.cpy[data-done] .cpy-tick { stroke-dashoffset: 0; transition: stroke-dashoffset 220ms cubic-bezier(0.22, 1, 0.36, 1) 220ms; }
+@keyframes cpy-sheen { 0%, 100% { opacity: 1; } 45% { opacity: 0.3; } }
+
+/* ── FAQ accordion ──────────────────────────────────────── */
+.fqa { --fqa-line: var(--border); }
+.fqa-item { border-top: 1px solid var(--fqa-line); }
+.fqa-item:last-child { border-bottom: 1px solid var(--fqa-line); }
+.fqa-h { margin: 0; font: inherit; }
+.fqa-q {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  width: 100%; min-height: 64px; padding: 14px 0; border: 0; background: none;
+  color: inherit; font-family: var(--font-display); font-variation-settings: "SHRP" 40;
+  font-size: 18px; font-weight: 450; letter-spacing: -0.015em; text-align: left; cursor: pointer;
+}
+.fqa-mark { flex: none; color: var(--muted-foreground); transition: rotate 220ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease; }
+.fqa-q:hover .fqa-mark { color: var(--foreground); }
+.fqa-item[data-open] .fqa-mark { rotate: 135deg; color: var(--signal); }
+.fqa-a { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 420ms cubic-bezier(0.22, 1, 0.36, 1); }
+.fqa-item[data-open] .fqa-a { grid-template-rows: 1fr; }
+.fqa-a > div { min-height: 0; overflow: hidden; }
+.fqa-a p { margin: 0; padding: 0 48px 22px 0; max-width: 68ch; font-size: 15px; line-height: 1.6; color: var(--muted-foreground); }
+.fqa-a p > span {
+  display: inline-block; white-space: pre; opacity: 0; translate: 0 6px; filter: blur(4px);
+  transition: opacity 160ms ease, translate 160ms ease, filter 160ms ease;
+}
+.fqa-item[data-open] .fqa-a p > span {
+  opacity: 1; translate: 0 0; filter: blur(0);
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), translate 220ms cubic-bezier(0.22, 1, 0.36, 1), filter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition-delay: calc(60ms + var(--k) * 8ms);
+}
+
+/* ── Depth gauge (Chapter scrubber, vertical) ───────────── */
+.dg { position: relative; width: 64px; user-select: none; -webkit-user-select: none; }
+.dg-rule { position: absolute; inset: 0; cursor: ns-resize; touch-action: none; outline: none; border-radius: 8px; }
+.dg-rule:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.dg[data-held] .dg-rule { cursor: grabbing; }
+.dg-tick {
+  position: absolute; left: 0; height: 1.5px; margin-top: -0.75px; border-radius: 1px;
+  background: color-mix(in srgb, var(--foreground) 18%, transparent);
+  transition: background-color 160ms ease; pointer-events: none;
+}
+.dg-tick[data-on="1"] { background: color-mix(in srgb, var(--glacier) 70%, transparent); }
+.dg-tick[data-head="1"] { background: var(--foreground); transition: none; }
+.dg-marker {
+  position: absolute; left: -10px; right: 0; height: 2px; margin-top: -1px;
+  background: var(--signal); pointer-events: none;
+  transition: top 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dg[data-held] .dg-marker { transition: none; }
+.dg-marker::after {
+  content: ""; position: absolute; right: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--signal);
+}
+.dg-tip {
+  position: absolute; left: 44px; top: 0; z-index: 2; height: 26px; padding: 0 10px;
+  display: flex; align-items: center; border-radius: 999px; white-space: nowrap;
+  background: var(--foreground); color: var(--background);
+  font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums;
+  opacity: 0; pointer-events: none; transform-origin: 0 50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cpy-back, .cpy-pages, .cpy-tick { transition-duration: 160ms !important; transition-delay: 0s !important; }
+  .fqa-a, .fqa-mark, .fqa-a p > span { transition: none; filter: none; translate: none; }
+  .dg-marker { transition: none; }
+}

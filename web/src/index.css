@@ -23,6 +23,7 @@
 
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/geologica/full.css";
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -49,9 +50,10 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: var(--font-sans);
+    --font-heading: var(--font-display);
+    --font-display: "Geologica Variable", "Geist Variable", system-ui, sans-serif;
     --font-sans: "Geist Variable", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
-    --font-serif: "Iowan Old Style", "Baskerville", Georgia, serif;
+    --font-serif: var(--font-display);
     --font-mono: "Geist Mono Variable", "SF Mono", "JetBrains Mono", ui-monospace, monospace;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -93,80 +95,93 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Warm monochrome: bone canvas, white cards, hairline borders, charcoal ink. */
+/*
+ * Glacial lab light. Trove draws memory as a core sample: dated layers, each
+ * stamped with its source, older beliefs kept underneath. The ground is cold
+ * ice, the ink is abyss blue, glacier blue carries structure, and one volcanic
+ * ash orange marks "now" and anything superseded. Dark is polar night.
+ */
 :root {
-    --background: #f7f6f3;
-    --foreground: #111111;
-    --card: #ffffff;
-    --card-foreground: #111111;
+    --background: #eef3f6;
+    --foreground: #0a1c29;
+    --card: #f8fbfc;
+    --card-foreground: #0a1c29;
     --popover: #ffffff;
-    --popover-foreground: #111111;
-    --primary: #111111;
-    --primary-foreground: #ffffff;
-    --secondary: #f1f0ec;
-    --secondary-foreground: #111111;
-    --muted: #f1f0ec;
-    --muted-foreground: #6b6a66;
-    --accent: #f1f0ec;
-    --accent-foreground: #111111;
-    --destructive: #d03b3b;
-    --border: #eaeaea;
-    --input: #eaeaea;
-    --ring: #c3c2b7;
-    --chart-1: #2a78d6;
-    --chart-2: #1baf7a;
-    --chart-3: #eda100;
-    --chart-4: #008300;
-    --chart-5: #4a3aa7;
-    --radius: 0.5rem;
-    --sidebar: #fbfbfa;
-    --sidebar-foreground: #111111;
-    --sidebar-primary: #111111;
-    --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #f1f0ec;
-    --sidebar-accent-foreground: #111111;
-    --sidebar-border: #eaeaea;
-    --sidebar-ring: #c3c2b7;
-    --signal: #e3a15f;
-    --signal-strong: #9a5d27;
-    --cta-bg: #10b981;
-    --cta-fg: #08090c;
+    --popover-foreground: #0a1c29;
+    --primary: #0a1c29;
+    --primary-foreground: #f3f8fa;
+    --secondary: #e1e9ee;
+    --secondary-foreground: #0a1c29;
+    --muted: #e1e9ee;
+    --muted-foreground: #4f606b;
+    --accent: #dae6ed;
+    --accent-foreground: #0a1c29;
+    --destructive: #c8361f;
+    --border: #d2dde4;
+    --input: #c7d4dc;
+    --ring: #2d6f96;
+    --chart-1: #2d6f96;
+    --chart-2: #3f9bb3;
+    --chart-3: #e2552b;
+    --chart-4: #7a8f9c;
+    --chart-5: #123e5a;
+    --radius: 0.375rem;
+    --sidebar: #f4f8fa;
+    --sidebar-foreground: #0a1c29;
+    --sidebar-primary: #0a1c29;
+    --sidebar-primary-foreground: #f3f8fa;
+    --sidebar-accent: #e1e9ee;
+    --sidebar-accent-foreground: #0a1c29;
+    --sidebar-border: #d2dde4;
+    --sidebar-ring: #2d6f96;
+    --glacier: #2d6f96;
+    --glacier-soft: #c9dce8;
+    --ice-deep: #123e5a;
+    --signal: #e2552b;
+    --signal-strong: #b13d17;
+    --cta-bg: #0a1c29;
+    --cta-fg: #f3f8fa;
 }
 
 .dark {
-    --background: #0d0d0d;
-    --foreground: #f5f5f2;
-    --card: #1a1a19;
-    --card-foreground: #f5f5f2;
-    --popover: #1a1a19;
-    --popover-foreground: #f5f5f2;
-    --primary: #f5f5f2;
-    --primary-foreground: #111111;
-    --secondary: #262624;
-    --secondary-foreground: #f5f5f2;
-    --muted: #262624;
-    --muted-foreground: #a3a29b;
-    --accent: #262624;
-    --accent-foreground: #f5f5f2;
-    --destructive: #e66767;
-    --border: #2c2c2a;
-    --input: #2c2c2a;
-    --ring: #52514e;
-    --chart-1: #3987e5;
-    --chart-2: #199e70;
-    --chart-3: #c98500;
-    --chart-4: #008300;
-    --chart-5: #9085e9;
-    --sidebar: #161615;
-    --sidebar-foreground: #f5f5f2;
-    --sidebar-primary: #f5f5f2;
-    --sidebar-primary-foreground: #111111;
-    --sidebar-accent: #262624;
-    --sidebar-accent-foreground: #f5f5f2;
-    --sidebar-border: #2c2c2a;
-    --sidebar-ring: #52514e;
-    --signal: #dda064;
-    --signal-strong: #e5b27e;
+    --background: #071521;
+    --foreground: #e3ecf1;
+    --card: #0c1e2c;
+    --card-foreground: #e3ecf1;
+    --popover: #0e2333;
+    --popover-foreground: #e3ecf1;
+    --primary: #e3ecf1;
+    --primary-foreground: #071521;
+    --secondary: #13293a;
+    --secondary-foreground: #e3ecf1;
+    --muted: #13293a;
+    --muted-foreground: #8ea4b2;
+    --accent: #163246;
+    --accent-foreground: #e3ecf1;
+    --destructive: #ff7a5c;
+    --border: #1a3242;
+    --input: #21394a;
+    --ring: #5fa8d3;
+    --chart-1: #5fa8d3;
+    --chart-2: #57c0d1;
+    --chart-3: #ff6a3d;
+    --chart-4: #8ea4b2;
+    --chart-5: #a9d8f0;
+    --sidebar: #0a1b28;
+    --sidebar-foreground: #e3ecf1;
+    --sidebar-primary: #e3ecf1;
+    --sidebar-primary-foreground: #071521;
+    --sidebar-accent: #13293a;
+    --sidebar-accent-foreground: #e3ecf1;
+    --sidebar-border: #1a3242;
+    --sidebar-ring: #5fa8d3;
+    --glacier: #5fa8d3;
+    --glacier-soft: #17384d;
+    --ice-deep: #a9d8f0;
+    --signal: #ff6a3d;
+    --signal-strong: #ffa585;
+    --cta-bg: #e3ecf1;
+    --cta-fg: #071521;
 }
 
 @layer base {
@@ -186,57 +201,62 @@
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--signal) 26%, transparent);
+  background: color-mix(in srgb, var(--glacier) 28%, transparent);
+}
+
+/* Display voice: Geologica, sharpened a little. Headings everywhere use it. */
+h1, h2, h3, .font-display, .font-serif {
+  font-family: var(--font-display);
+  font-variation-settings: "SHRP" 40;
+  font-feature-settings: "ss01";
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+html {
+  caret-color: var(--glacier);
+  scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
 }
 
 /*
- * Dark is the brand, so the landing carries the dark token set in its own scope
- * rather than depending on `html.dark`. A visitor whose OS is set to light still
- * gets the intended page; the dashboard keeps honouring the toggle.
+ * The landing is always in glacial light, whatever the dashboard toggle says:
+ * it carries the light token set in its own scope rather than reading html.dark.
  */
 .landing-shell,
 .landing-chrome {
-  --background: #08090c;
-  --foreground: #ecebe5;
-  --card: #0e1116;
-  --card-foreground: #ecebe5;
-  --muted: #151920;
-  --muted-foreground: #8e939b;
-  --border: #1d222b;
-  --input: #1d222b;
-  --ring: #4c5057;
-  --signal: #10b981;
-  --signal-strong: #a7f3d0;
-
+  --background: #eef3f6;
+  --foreground: #0a1c29;
+  --card: #f8fbfc;
+  --card-foreground: #0a1c29;
+  --muted: #e1e9ee;
+  --muted-foreground: #4f606b;
+  --secondary: #e1e9ee;
+  --border: #d2dde4;
+  --input: #c7d4dc;
+  --ring: #2d6f96;
+  --glacier: #2d6f96;
+  --glacier-soft: #c9dce8;
+  --ice-deep: #123e5a;
+  --signal: #e2552b;
+  --signal-strong: #b13d17;
+  --cta-bg: #0a1c29;
+  --cta-fg: #f3f8fa;
+  /* the one deep band on the page: the core seen from the bottom of the hole */
+  --band: #0c2a3e;
+  --band-fg: #e8f1f6;
+  --band-muted: #a3bfd0;
+  --band-accent: #ff9a76;
+  --band-line: rgb(232 241 246 / 0.14);
+  color-scheme: light;
   color: var(--foreground);
 }
 
 .landing-shell {
   isolation: isolate;
   background: var(--background);
-}
-
-.landing-shell > * {
-  position: relative;
-  z-index: 1;
-}
-
-/* The hero's hairline figure: plates match the page, the lifted card's edge is the signal colour. */
-.memory-tray {
-  --hairline-plate: var(--background);
-  --hairline-hi: var(--signal);
-}
-/* Tab titles replace Riffle's punched card numbers (MemoryTray writes them). */
-.memory-tray circle.dot {
-  display: none;
-}
-.memory-tray .tab-title {
-  fill: var(--muted-foreground);
-  font-family: var(--font-sans);
-  font-size: 6.4px;
-  font-weight: 500;
-  text-anchor: middle;
-  dominant-baseline: central;
 }
 
 /* Tabular numerals anywhere the landing shows counts or timestamps. */
@@ -260,7 +280,7 @@
   color: var(--foreground);
 }
 .doc-prose h1, .doc-prose h2, .doc-prose h3, .doc-prose h4 {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
   font-weight: 500;
   line-height: 1.25;
   margin: 1.25em 0 0.4em;
@@ -290,8 +310,9 @@
 }
 .doc-prose pre code { background: transparent; padding: 0; }
 .doc-prose blockquote {
-  border-left: 1px solid var(--border);
-  padding-left: 0.9em;
+  padding: 0.4em 0.9em;
+  background: var(--muted);
+  border-radius: 4px;
   color: var(--muted-foreground);
   margin: 0.7em 0;
 }

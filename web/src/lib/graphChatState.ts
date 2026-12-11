@@ -44,10 +44,10 @@ export const CHAT_STATE_LABEL: Record<ChatHighlightState, string> = {
  * node keeps its own type colour as its fill; the state lives in the ring.
  */
 export function highlightInk(state: ChatHighlightState, dark: boolean): string {
-  if (state === "cited") return dark ? "#dda064" : "#e3a15f";
-  if (state === "packed") return dark ? "#f5f5f2" : "#111111";
-  if (state === "seed") return dark ? "#a3a29b" : "#787774";
-  return dark ? "#52514e" : "#c3c2b7";
+  if (state === "cited") return dark ? "#ff6a3d" : "#e2552b";
+  if (state === "packed") return dark ? "#e3ecf1" : "#0a1c29";
+  if (state === "seed") return dark ? "#8ea4b2" : "#4f606b";
+  return dark ? "#2a4558" : "#c7d4dc";
 }
 
 /** Honour the OS setting: states still change, the transitions just stop. */
