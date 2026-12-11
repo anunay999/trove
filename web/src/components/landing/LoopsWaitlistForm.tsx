@@ -52,12 +52,22 @@ export function LoopsWaitlistForm({ idPrefix, buttonLabel = "Join waitlist" }: L
     setErrorMessage("");
 
     try {
-      const body = `userGroup=&mailingLists=&email=${encodeURIComponent(trimmed)}`;
-      const res = await fetch(LOOPS_ENDPOINT, {
+      // Trove's own endpoint first: it records the entry in Loops and pings the
+      // operator to approve it. A deployment without Loops answers 404, and the
+      // form posts to the Loops form endpoint directly as before.
+      let res = await fetch("/v1/waitlist", {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: trimmed }),
       });
+      if (res.status === 404) {
+        const body = `userGroup=&mailingLists=&email=${encodeURIComponent(trimmed)}`;
+        res = await fetch(LOOPS_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body,
+        });
+      }
 
       if (res.ok) {
         playGlint(0.8);

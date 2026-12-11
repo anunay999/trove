@@ -298,17 +298,20 @@ export class BillingStore {
    * event; if a founding member subscribes to a paid plan (`active`), the paid
    * subscription takes over while preserving `founding_ends_at`.
    */
+  /** The user a subscription event is about: its metadata, else the subscription or customer we know. */
+  async userIdFor(update: SubscriptionUpdate): Promise<string | null> {
+    if (update.userId) return update.userId;
+    const found = await this.pool.query(
+      `select user_id from billing_account
+       where provider_subscription_id = $1 or ($2::text is not null and provider_customer_id = $2)
+       order by (provider_subscription_id = $1) desc limit 1`,
+      [update.providerSubscriptionId, update.providerCustomerId],
+    );
+    return found.rowCount ? String(found.rows[0].user_id) : null;
+  }
+
   async applySubscription(update: SubscriptionUpdate): Promise<string | null> {
-    let userId = update.userId;
-    if (!userId) {
-      const found = await this.pool.query(
-        `select user_id from billing_account
-         where provider_subscription_id = $1 or ($2::text is not null and provider_customer_id = $2)
-         order by (provider_subscription_id = $1) desc limit 1`,
-        [update.providerSubscriptionId, update.providerCustomerId],
-      );
-      userId = found.rowCount ? String(found.rows[0].user_id) : null;
-    }
+    const userId = await this.userIdFor(update);
     if (!userId) return null;
     const exists = await this.pool.query("select 1 from app_user where id = $1", [userId]);
     if (!exists.rowCount) return null;

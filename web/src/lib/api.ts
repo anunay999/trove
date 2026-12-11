@@ -617,6 +617,12 @@ export const fetchUsers = (): Promise<{ users: AppUser[] }> => getJson<{ users: 
 export const approveUser = (clerkUserId: string): Promise<{ user: AppUser }> =>
   sendJson("/v1/admin/users/approve", { body: { clerkUserId } });
 
+/** Let a waitlisted email in: approves an existing account, or sends an invite. */
+export const inviteFromWaitlist = (
+  email: string,
+): Promise<{ result: "approved" | "invited" | "already_active" }> =>
+  sendJson("/v1/admin/waitlist/invite", { body: { email } });
+
 export const setUserStatus = (clerkUserId: string, status: AppUser["status"]): Promise<{ user: AppUser }> =>
   sendJson("/v1/admin/users/status", { body: { clerkUserId, status } });
 

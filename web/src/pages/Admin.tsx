@@ -4,6 +4,7 @@ import {
   fetchAdminBillingPlans,
   fetchUsers,
   getImpersonation,
+  inviteFromWaitlist,
   setUserStatus,
   updateAdminBillingPlan,
   type AppUser,
@@ -227,6 +228,36 @@ export function Admin({ selfClerkUserId }: { selfClerkUserId?: string }) {
 
   const waitlisted = (users ?? []).filter((user) => user.status === "waitlisted");
 
+  // The Slack ping for a new landing-page waitlist entry links here with ?invite=<email>.
+  const [inviteEmail, setInviteEmail] = useState(
+    () => new URLSearchParams(window.location.search).get("invite") ?? "",
+  );
+  const [inviteNote, setInviteNote] = useState<string | null>(null);
+  const [inviting, setInviting] = useState(false);
+  const sendInvite = async () => {
+    const email = inviteEmail.trim();
+    if (!email || inviting) return;
+    setInviting(true);
+    setInviteNote(null);
+    setError(null);
+    try {
+      const { result } = await inviteFromWaitlist(email);
+      setInviteNote(
+        result === "invited"
+          ? `Invited ${email}. They get the "you're in" email with their sign-up link.`
+          : result === "approved"
+            ? `Approved ${email}. Their welcome email is on its way.`
+            : `${email} already has access.`,
+      );
+      setInviteEmail("");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Failed to invite.");
+    } finally {
+      setInviting(false);
+    }
+  };
+
   return (
     <div>
       <h2 className="font-display text-xl font-medium tracking-[-0.025em]">Admin</h2>
@@ -248,6 +279,33 @@ export function Admin({ selfClerkUserId }: { selfClerkUserId?: string }) {
         </div>
 
         {error && <p className="mt-3 text-[13px] text-destructive">{error}</p>}
+
+        <form
+          className="mt-4 flex flex-wrap items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void sendInvite();
+          }}
+        >
+          <label htmlFor="waitlist-invite" className="sr-only">Email to let in</label>
+          <input
+            id="waitlist-invite"
+            type="email"
+            required
+            placeholder="email from the waitlist"
+            value={inviteEmail}
+            onChange={(event) => setInviteEmail(event.target.value)}
+            className="h-8 min-w-[240px] flex-1 rounded-md border bg-transparent px-3 text-[13px] outline-none focus-visible:border-[var(--signal)]"
+          />
+          <button
+            type="submit"
+            disabled={inviting || !inviteEmail.trim()}
+            className="h-8 rounded-md bg-[var(--signal)] px-3 text-[13px] font-medium text-black disabled:opacity-50"
+          >
+            {inviting ? "Letting in…" : "Let in"}
+          </button>
+        </form>
+        {inviteNote && <p className="mt-2 text-[13px] text-muted-foreground">{inviteNote}</p>}
 
         {waitlisted.length > 0 && (
           <p className="mt-4 rounded-md border border-[var(--signal)]/40 bg-[var(--signal)]/5 px-4 py-2.5 text-[13px]">

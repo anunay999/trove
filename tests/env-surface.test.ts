@@ -59,11 +59,17 @@ const TEST_SEAMS = new Set([
  * somebody makes on purpose — with this line in the diff — rather than the path
  * of least resistance it was for the first forty-four.
  */
-const MAX_DOCUMENTED = 36; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+const MAX_DOCUMENTED = 43; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+// 36 -> 41 for Loops communications (src/loops.ts): LOOPS_API_KEY (a secret) and
+// four optional transactional template IDs (deployment identities; unset falls back
+// to Loops events). Digest schedule and retry backoff are named constants in code.
 // 30 -> 34 for paid plans: two payment-provider secrets, the provider's
 // environment (an endpoint), and the product a deployment sells (an identity).
 // 34 -> 36 for optional annual ($144/yr) and founding ($10/mo) Dodo product IDs
 // (deployment identities). Plan limits and prices live in billing_plan (039_billing.sql), not env vars.
+// 41 -> 43 for lifecycle pings (src/lifecycle.ts): TROVE_SLACK_WEBHOOK_URL (a
+// secret for an external service) and TROVE_WAITLIST (a feature switch that keeps
+// approval on with paid plans). Event thresholds are constants in src/lifecycle.ts.
 // 24 -> 27 on 2026-09-05 for the three LANGFUSE_* credentials. Recorded rather
 // than nudged: they are secrets for an external service, which is exactly what
 // this file is for, and the raise is the decision the ratchet exists to force

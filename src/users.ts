@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import type { TroveScope } from "./auth.js";
+import type { CommunicationKind, CommunicationLedger } from "./loops.js";
 
 const { Pool } = pg;
 
@@ -13,6 +14,8 @@ export type AppUser = {
   status: "waitlisted" | "active" | "suspended";
   createdAt: string;
   approvedAt: string | null;
+  welcomeEmailSentAt: string | null;
+  digestOptOut: boolean;
 };
 
 export type ApiKeySummary = {
@@ -43,6 +46,13 @@ export type Spaces = {
   sharedOwnerIds: string[];
 };
 
+/** Account moments the lifecycle pings (src/lifecycle.ts) react to. Approval and
+ * first sign-in emails are sent by src/loops.ts from the routes that cause them. */
+export type UserLifecycleListener = {
+  /** A new app_user row, in whatever status it started. */
+  userCreated?: (user: AppUser) => void;
+};
+
 export function generateApiKey(): { secret: string; prefix: string; hash: string } {
   const secret = `trove_${randomBytes(20).toString("hex")}`;
   return { secret, prefix: secret.slice(0, 12), hash: sha256(secret) };
@@ -62,6 +72,8 @@ function mapUser(row: Record<string, unknown>): AppUser {
     status: row.status as AppUser["status"],
     createdAt: new Date(row.created_at as string).toISOString(),
     approvedAt: row.approved_at == null ? null : new Date(row.approved_at as string).toISOString(),
+    welcomeEmailSentAt: row.welcome_email_sent_at == null ? null : new Date(row.welcome_email_sent_at as string).toISOString(),
+    digestOptOut: row.digest_opt_out === true,
   };
 }
 
@@ -90,12 +102,13 @@ function setBoundedCache<T>(
   }
 }
 
-export class UserStore {
+export class UserStore implements CommunicationLedger {
   private pool: pg.Pool;
   private ownsPool: boolean;
   private apiKeyCache = new Map<string, { value: (ResolvedApiKey & { keyId: string }) | null; expires: number }>();
   private apiKeyInFlight = new Map<string, Promise<(ResolvedApiKey & { keyId: string }) | null>>();
   private spacesInFlight = new Map<string, Promise<Spaces>>();
+  private lifecycle: UserLifecycleListener = {};
 
   constructor(options: { connectionString: string; pool?: pg.Pool }) {
     if (options.pool) {
@@ -116,6 +129,19 @@ export class UserStore {
     }
   }
 
+  /** Listen for new accounts. Listeners must not throw or block. */
+  onLifecycle(listener: UserLifecycleListener): void {
+    this.lifecycle = listener;
+  }
+
+  private emitLifecycle(user: AppUser, inserted: boolean): void {
+    try {
+      if (inserted) this.lifecycle.userCreated?.(user);
+    } catch (error) {
+      console.warn("[users] lifecycle listener failed:", error instanceof Error ? error.message : error);
+    }
+  }
+
   private invalidateApiKeysForUser(userId: string): void {
     for (const [hash, entry] of this.apiKeyCache) {
       if (entry.value?.userId === userId) this.apiKeyCache.delete(hash);
@@ -124,13 +150,15 @@ export class UserStore {
 
   async ensureUser(
     input: { clerkUserId: string; email?: string | null; displayName?: string | null },
-    options: { adminEmails?: string[]; openSignups?: boolean } = {},
+    options: { adminEmails?: string[]; openSignups?: boolean; preApproved?: boolean } = {},
   ): Promise<AppUser> {
     const adminEmails = (options.adminEmails ?? []).map((email) => email.trim().toLowerCase()).filter(Boolean);
     const isAdmin = !!input.email && adminEmails.includes(input.email.trim().toLowerCase());
     // With paid plans on, the free plan's limit does the waitlist's job: new
     // accounts start active, and a waitlisted one is let in on its next sign-in.
-    const startsActive = isAdmin || options.openSignups === true;
+    // preApproved: the operator invited this email from the waitlist (a Clerk
+    // invitation carrying troveApproved), so the account skips the queue.
+    const startsActive = isAdmin || options.openSignups === true || options.preApproved === true;
     const result = await this.pool.query(
       `insert into app_user (clerk_user_id, email, display_name, role, status, approved_at)
        values ($1, $2, $3, $4, $5, case when $5 = 'active' then now() end)
@@ -141,7 +169,7 @@ export class UserStore {
              role = case when excluded.role = 'admin' then 'admin' else app_user.role end,
              status = case when excluded.status = 'active' and app_user.status = 'waitlisted' then 'active' else app_user.status end,
              approved_at = coalesce(app_user.approved_at, case when excluded.status = 'active' then now() end)
-       returning *`,
+       returning *, (xmax = 0) as inserted`,
       [
         input.clerkUserId,
         input.email ?? null,
@@ -150,7 +178,10 @@ export class UserStore {
         startsActive ? "active" : "waitlisted",
       ],
     );
-    return mapUser(result.rows[0]);
+    const row = result.rows[0];
+    const user = mapUser(row);
+    this.emitLifecycle(user, row.inserted === true);
+    return user;
   }
 
   async userByClerkId(clerkUserId: string): Promise<AppUser | null> {
@@ -159,6 +190,61 @@ export class UserStore {
     const mapped = mapUser(result.rows[0]);
     this.invalidateApiKeysForUser(mapped.id);
     return mapped;
+  }
+
+  async userById(userId: string): Promise<AppUser | null> {
+    const result = await this.pool.query("select * from app_user where id = $1", [userId]);
+    if (result.rowCount === 0) return null;
+    return mapUser(result.rows[0]);
+  }
+
+  async setDigestOptOut(userId: string, optOut: boolean): Promise<boolean> {
+    const result = await this.pool.query(
+      "update app_user set digest_opt_out = $2 where id = $1",
+      [userId, optOut],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async claimCommunication(input: {
+    idempotencyKey: string;
+    userId: string;
+    kind: CommunicationKind;
+    recipientEmail: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<boolean> {
+    const result = await this.pool.query(
+      `insert into user_communication (idempotency_key, user_id, kind, recipient_email, metadata)
+       values ($1, $2, $3, $4, $5::jsonb)
+       on conflict (idempotency_key) do nothing`,
+      [
+        input.idempotencyKey,
+        input.userId,
+        input.kind,
+        input.recipientEmail,
+        JSON.stringify(input.metadata ?? {}),
+      ],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async releaseCommunication(idempotencyKey: string): Promise<void> {
+    await this.pool.query("delete from user_communication where idempotency_key = $1", [idempotencyKey]);
+  }
+
+  async markWelcomeEmailSent(userId: string): Promise<void> {
+    await this.pool.query(
+      "update app_user set welcome_email_sent_at = coalesce(welcome_email_sent_at, now()) where id = $1",
+      [userId],
+    );
+  }
+
+  async userByEmail(email: string): Promise<AppUser | null> {
+    const result = await this.pool.query(
+      "select * from app_user where lower(email) = lower($1) order by created_at asc limit 1",
+      [email],
+    );
+    return result.rowCount === 0 ? null : mapUser(result.rows[0]);
   }
 
   async listUsers(): Promise<AppUser[]> {
@@ -300,19 +386,34 @@ export class UserStore {
     status: AppUser["status"],
     actingAdminId: string,
   ): Promise<AppUser | null> {
+    const transition = await this.setUserStatusWithPrevious(clerkUserId, status, actingAdminId);
+    return transition ? transition.user : null;
+  }
+
+  /** Same as `setUserStatus`, also returning the user's prior status atomically. */
+  async setUserStatusWithPrevious(
+    clerkUserId: string,
+    status: AppUser["status"],
+    actingAdminId: string,
+  ): Promise<{ user: AppUser; previousStatus: AppUser["status"] } | null> {
     const result = await this.pool.query(
-      `update app_user
+      `with prev as (
+         select id, status from app_user where clerk_user_id = $1
+       )
+       update app_user
        set status = $2,
            approved_at = case when $2 = 'active' then coalesce(approved_at, now()) else approved_at end,
            approved_by = case when $2 = 'active' then coalesce(approved_by, $3) else approved_by end
-       where clerk_user_id = $1
-       returning *`,
+       from prev
+       where app_user.id = prev.id
+       returning app_user.*, prev.status as previous_status`,
       [clerkUserId, status, actingAdminId],
     );
     if (result.rowCount === 0) return null;
-    const mapped = mapUser(result.rows[0]);
+    const row = result.rows[0];
+    const mapped = mapUser(row);
     this.invalidateApiKeysForUser(mapped.id);
-    return mapped;
+    return { user: mapped, previousStatus: row.previous_status as AppUser["status"] };
   }
 
   async createApiKey(

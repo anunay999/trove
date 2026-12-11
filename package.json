@@ -37,6 +37,8 @@
     "mcp:prod": "node dist/src/mcpServer.js",
     "jobs:run": "tsx scripts/runJobs.ts",
     "jobs:run:prod": "node dist/scripts/runJobs.js",
+    "digest:weekly": "tsx scripts/sendWeeklyDigest.ts",
+    "digest:weekly:prod": "node dist/scripts/sendWeeklyDigest.js",
     "db:clean:smoke": "tsx scripts/cleanupSmokeData.ts",
     "secrets": "tsx scripts/secrets.ts",
     "links:audit": "tsx scripts/linkAudit.ts",
