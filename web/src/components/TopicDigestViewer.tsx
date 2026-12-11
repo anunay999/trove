@@ -215,7 +215,11 @@ function VitalityRadialGauge({
   return (
     <div
       className="group relative flex shrink-0 items-center"
-      title={reason ? `${meta.label} (${pct}%) — ${reason}` : `${meta.label} (${pct}%)`}
+      title={
+        reason
+          ? `Health: ${meta.label} (${pct}%) — ${reason}`
+          : `Health: ${meta.label} (${pct}%)`
+      }
     >
       <div className="relative flex size-[46px] items-center justify-center">
         <svg
@@ -769,7 +773,7 @@ export function TopicDigestViewer({
               </div>
             </div>
 
-            {/* Row 2: Title, Vitality Gauge, Lens Switcher, Actions */}
+            {/* Row 2: Title, Health Gauge, Lens Switcher, Actions */}
             <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 lg:px-6">
               <div className="flex min-w-0 items-center gap-3.5">
                 {brief ? (
@@ -1487,7 +1491,7 @@ export function TopicDigestViewer({
                   <div className="grid grid-cols-2 gap-2">
                     <div className="rounded-lg border border-border bg-card/80 p-3">
                       <p className="text-[11px] text-muted-foreground">
-                        Vitality score
+                        Health
                       </p>
                       <p
                         className={`mt-1 font-mono text-[19px] font-medium leading-none tracking-tight tabular-nums ${

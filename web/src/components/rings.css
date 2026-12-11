@@ -54,6 +54,18 @@
 .rings-link[data-cold] {
   --ring-edge-mix: 24%;
 }
+.rings-link[data-chat-lit] {
+  --ring-edge-color: var(--r-sig);
+  --ring-edge-mix: 84%;
+  stroke-width: 1.55;
+}
+.rings-link[data-chat-active] {
+  --ring-edge-color: var(--r-sig);
+  --ring-edge-mix: 100%;
+  stroke-width: 2.1;
+  stroke-dasharray: 5 5;
+  animation: rings-flow 720ms linear infinite;
+}
 .rings-link[data-lit] {
   --ring-edge-color: var(--r-sig);
   --ring-edge-mix: 100%;
@@ -103,8 +115,9 @@
   transition: scale 180ms var(--r-ease);
 }
 .rings-node[data-hot]:not([data-depth="0"]) .rings-mark,
-.rings-node[data-front]:not([data-depth="0"]) .rings-mark {
-  scale: 1.16;
+.rings-node[data-front]:not([data-depth="0"]) .rings-mark,
+.rings-node[data-chat-focus]:not([data-depth="0"]) .rings-mark {
+  scale: 1.18;
 }
 
 .rings-dot {
@@ -200,6 +213,28 @@
   fill: none;
   stroke-width: 2;
 }
+.rings-hop-ring {
+  fill: none;
+  stroke: var(--r-sig);
+  stroke-width: 2;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rings-hop-glow 1.1s ease-in-out infinite;
+}
+.rings-hop-ripple {
+  fill: none;
+  stroke: var(--r-sig);
+  stroke-width: 1.8;
+  transform-box: fill-box;
+  transform-origin: center;
+  pointer-events: none;
+  animation: rings-live-pulse 1.25s var(--r-ease) forwards;
+}
+@keyframes rings-hop-glow {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.18); opacity: 0.45; }
+}
 
 /* ── outer disjoint islands (cluster hubs + 0-degree orphans) ── */
 .rings-island[data-island="cluster"] {
@@ -215,11 +250,13 @@
   --ring-label-mix: 20%;
 }
 .rings-island[data-hot],
+.rings-island[data-chat-focus],
 .rings-island:focus-visible {
   --ring-mix: 100%;
   --ring-label-mix: 100%;
 }
 .rings-island[data-hot] .rings-mark,
+.rings-island[data-chat-focus] .rings-mark,
 .rings-island:focus-visible .rings-mark {
   scale: 1.22;
 }
@@ -598,13 +635,28 @@
   .rings-mark { transition-duration: 1ms; }
   .rings-halo,
   .rings-link[data-lit],
+  .rings-link[data-chat-active],
+  .rings-hop-ring,
+  .rings-hop-ripple,
   .rings-live-ripple,
   .rings-leg[data-run]::after { animation: none; }
-  .rings-live-ripple { display: none; }
+  .rings-live-ripple,
+  .rings-hop-ripple { display: none; }
+}
+
+/* Narrower canvases (e.g. when GraphChat rail is open beside Rings): lift
+   the centered toolbar above the bottom-left Mode switcher + Live pill. */
+.rings[data-compact] .rings-ctl {
+  bottom: 64px;
+  width: min(460px, calc(100% - 32px));
+}
+.rings[data-compact] .rings-overflow {
+  display: none;
 }
 
 /* Phones: the mode switch and the type legend own the bottom edge. */
 @media (max-width: 640px) {
-  .rings-ctl { bottom: 118px; }
+  .rings-ctl,
+  .rings[data-compact] .rings-ctl { bottom: 118px; }
   .rings-overflow { display: none; }
 }

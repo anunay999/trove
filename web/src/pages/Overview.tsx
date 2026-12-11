@@ -15,7 +15,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ConnectAgentsGrid } from "@/components/bencho/ConnectAgentsGrid";
 import { TopicDigestViewer } from "@/components/TopicDigestViewer";
 import { RollingNumber } from "@/components/StatTile";
-import "@/components/writes-chart.css";
 import { formatWhen } from "@/lib/viz";
 import {
   fetchBriefing,
@@ -25,8 +24,6 @@ import {
   type Stats,
   type TopicBrief,
   type VitalityAttentionKind,
-  type VitalityCounts,
-  type VitalityState,
 } from "@/lib/api";
 
 type OverviewScope = Exclude<Scope, "all">;
@@ -35,20 +32,12 @@ const SKILLS_INSTALL = "npx skills add anunay999/trove -g";
 const MCP_URL = `${window.location.protocol}//${window.location.host.replace(/^app\./, "")}/mcp`;
 const CURATE_SKILL_URL = `${window.location.protocol}//${window.location.host.replace(/^app\./, "")}/skills/trove-curate.md`;
 
-const VITALITY_BAR: Record<VitalityState, { barClass: string; warningLabel?: string }> = {
-  thriving: { barClass: "bg-[var(--cta-bg)]/85" },
-  steady: { barClass: "bg-[var(--cta-bg)]/45" },
-  fading: { barClass: "bg-[var(--signal)]", warningLabel: "Going stale" },
-  contested: { barClass: "bg-[var(--signal)]", warningLabel: "Needs review" },
-  superseded: { barClass: "bg-[var(--signal)]/80", warningLabel: "Replaced" },
-};
-
 const ATTENTION_TAG: Record<VitalityAttentionKind, string> = {
   contradiction: "Conflict",
   revived_supersession: "Replaced",
   duplicate: "Duplicate",
   weak_evidence: "Weak source",
-  fading_hub: "Going stale",
+  fading_hub: "Stale",
   missing_evidence: "No source",
 };
 
@@ -271,120 +260,6 @@ function MetricTile({
   return <div className={className}>{content}</div>;
 }
 
-const VITALITY_SEGMENTS: ReadonlyArray<{
-  key: VitalityState;
-  label: string;
-  color: string;
-}> = [
-  { key: "thriving", label: "Active", color: "var(--cta-bg)" },
-  { key: "steady", label: "Steady", color: "color-mix(in srgb, var(--foreground) 52%, var(--card))" },
-  { key: "fading", label: "Going stale", color: "color-mix(in srgb, var(--signal) 56%, var(--card))" },
-  { key: "contested", label: "Needs review", color: "var(--signal)" },
-  { key: "superseded", label: "Replaced", color: "color-mix(in srgb, var(--muted-foreground) 34%, var(--card))" },
-];
-
-function VitalityStrip({ counts }: { counts: VitalityCounts }) {
-  const [hot, setHot] = useState<VitalityState | null>(null);
-
-  const items = VITALITY_SEGMENTS.map((seg) => ({
-    ...seg,
-    count: counts[seg.key] ?? 0,
-  }));
-  const total = items.reduce((sum, item) => sum + item.count, 0);
-  if (total === 0) return null;
-
-  const nonZero = items.filter((item) => item.count > 0);
-  const focused = hot ? items.find((item) => item.key === hot) ?? null : null;
-
-  return (
-    <section
-      aria-label="Memory vitality breakdown"
-      className="vit-wrap border-b py-4"
-      data-lit={hot !== null || undefined}
-      onPointerLeave={() => setHot(null)}
-    >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <span className="text-[12px] font-medium text-muted-foreground">Memory vitality</span>
-        <span className="font-mono text-[11.5px] tabular-nums text-muted-foreground">
-          {focused ? (
-            <>
-              <span className="font-medium text-foreground">{focused.label}</span>
-              {" · "}
-              <span className="text-foreground">{focused.count.toLocaleString()}</span>
-              {" "}
-              ({Math.round((focused.count / total) * 100)}%)
-            </>
-          ) : (
-            <>
-              <span className="text-foreground">
-                {Math.round(((counts.thriving + counts.steady) / total) * 100)}%
-              </span>
-              {" healthy · "}
-              {total.toLocaleString()} {total === 1 ? "memory" : "memories"}
-            </>
-          )}
-        </span>
-      </div>
-
-      <div className="vit-bar mt-2.5" role="group" aria-label="Vitality distribution">
-        {nonZero.map((seg) => {
-          const share = (seg.count / total) * 100;
-          const isHot = hot === seg.key;
-          return (
-            <button
-              key={seg.key}
-              type="button"
-              className="vit-seg"
-              data-hot={isHot || undefined}
-              style={{
-                flexGrow: seg.count,
-                flexBasis: 0,
-                background: seg.color,
-              }}
-              aria-label={`${seg.label}: ${seg.count} (${Math.round(share)}%)`}
-              onPointerEnter={() => setHot(seg.key)}
-              onFocus={() => setHot(seg.key)}
-              onBlur={() => setHot((cur) => (cur === seg.key ? null : cur))}
-            />
-          );
-        })}
-      </div>
-
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5">
-        {nonZero.map((seg) => {
-          const isHot = hot === seg.key;
-          const pct = Math.round((seg.count / total) * 100);
-          return (
-            <button
-              key={seg.key}
-              type="button"
-              data-hot={isHot || undefined}
-              onPointerEnter={() => setHot(seg.key)}
-              onPointerLeave={() => setHot((cur) => (cur === seg.key ? null : cur))}
-              onFocus={() => setHot(seg.key)}
-              onBlur={() => setHot((cur) => (cur === seg.key ? null : cur))}
-              className="vit-pill inline-flex items-center gap-1.5 rounded text-[11.5px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <span
-                aria-hidden
-                className="size-2 shrink-0 rounded-[2px]"
-                style={{ background: seg.color }}
-              />
-              <span className={isHot ? "font-medium text-foreground" : ""}>{seg.label}</span>
-              <span className="font-mono text-[11px] tabular-nums text-foreground/85">
-                {seg.count.toLocaleString()}
-              </span>
-              <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground/80">
-                {pct}%
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 function SectionHeader({
   title,
   meta,
@@ -423,26 +298,49 @@ function OverviewBody({
   onOpenUsage?: () => void;
 }) {
   const [briefing, setBriefing] = useState<MorningBriefing | null>(null);
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(() =>
-    briefSlugFromSearch(window.location.search),
-  );
-  const [brief, setBrief] = useState<TopicBrief | null>(null);
-  const [briefLoading, setBriefLoading] = useState(false);
-  const [briefError, setBriefError] = useState<string | null>(null);
+  const [slugState, setSlugState] = useState<{
+    scope: OverviewScope;
+    slug: string | null;
+    nonce: number;
+  }>(() => ({
+    scope,
+    slug: briefSlugFromSearch(window.location.search),
+    nonce: 0,
+  }));
+  const [briefResult, setBriefResult] = useState<{
+    key: string;
+    brief: TopicBrief | null;
+    error: string | null;
+  } | null>(null);
   const [copiedBanner, setCopiedBanner] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [installCopied, setInstallCopied] = useState(false);
 
+  const selectedSlug =
+    slugState.scope === scope
+      ? slugState.slug
+      : briefSlugFromSearch(window.location.search);
+  const briefRequestKey = selectedSlug
+    ? `${scope}:${selectedSlug}:${slugState.nonce}`
+    : null;
+
+  const hasStats = stats !== null;
+  const statsNodes = stats?.totals.nodes;
+  const statsEvents = stats?.totals.events;
+
   // Sync ?brief= changes from browser back/forward navigation.
   useEffect(() => {
-    const onPop = () => setSelectedSlug(briefSlugFromSearch(window.location.search));
+    const onPop = () => {
+      const next = briefSlugFromSearch(window.location.search);
+      setSlugState((prev) => ({ scope, slug: next, nonce: prev.nonce + 1 }));
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  }, [scope]);
 
   // Load Morning Briefing whenever scope or memory totals change.
   useEffect(() => {
-    if (!stats) return;
+    if (!hasStats) return;
     let cancelled = false;
     void fetchBriefing(scope)
       .then((result) => {
@@ -454,56 +352,55 @@ function OverviewBody({
     return () => {
       cancelled = true;
     };
-  }, [scope, stats?.totals.nodes, stats?.totals.events]);
-
-  // Clear open digest when switching Mine <-> Team unless URL already carries a slug.
-  useEffect(() => {
-    const urlSlug = briefSlugFromSearch(window.location.search);
-    setSelectedSlug(urlSlug);
-    if (!urlSlug) {
-      setBrief(null);
-      setBriefError(null);
-    }
-  }, [scope]);
+  }, [scope, hasStats, statsNodes, statsEvents]);
 
   // Fetch the selected topic digest whenever selectedSlug or scope changes.
   useEffect(() => {
-    if (!selectedSlug) {
-      setBrief(null);
-      setBriefError(null);
-      setBriefLoading(false);
-      return;
-    }
+    if (!selectedSlug || !briefRequestKey) return;
     let cancelled = false;
-    setBriefLoading(true);
-    setBriefError(null);
     void fetchTopicBrief(selectedSlug, scope)
       .then((result) => {
-        if (!cancelled) setBrief(result);
+        if (!cancelled) {
+          setBriefResult({ key: briefRequestKey, brief: result, error: null });
+        }
       })
       .catch(() => {
         if (!cancelled) {
-          setBrief(null);
-          setBriefError("Could not load this topic digest.");
+          setBriefResult({
+            key: briefRequestKey,
+            brief: null,
+            error: "Could not load this topic digest.",
+          });
         }
-      })
-      .finally(() => {
-        if (!cancelled) setBriefLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedSlug, scope]);
+  }, [selectedSlug, scope, briefRequestKey]);
 
-  const openTopicBrief = useCallback((slug: string) => {
-    setSelectedSlug(slug);
-    syncBriefUrl(slug);
-  }, []);
+  const brief =
+    briefRequestKey && briefResult?.key === briefRequestKey
+      ? briefResult.brief
+      : null;
+  const briefError =
+    briefRequestKey && briefResult?.key === briefRequestKey
+      ? briefResult.error
+      : null;
+  const briefLoading =
+    briefRequestKey !== null && briefResult?.key !== briefRequestKey;
+
+  const openTopicBrief = useCallback(
+    (slug: string) => {
+      setSlugState((prev) => ({ scope, slug, nonce: prev.nonce + 1 }));
+      syncBriefUrl(slug);
+    },
+    [scope],
+  );
 
   const closeTopicBrief = useCallback(() => {
-    setSelectedSlug(null);
+    setSlugState((prev) => ({ scope, slug: null, nonce: prev.nonce + 1 }));
     syncBriefUrl(null);
-  }, []);
+  }, [scope]);
 
   const handleExploreInGraph = useCallback(
     (nodeId: string) => {
@@ -731,9 +628,6 @@ function OverviewBody({
         />
       </div>
 
-      {/* Interactive segmented vitality bar */}
-      {vitalityCounts ? <VitalityStrip counts={vitalityCounts} /> : null}
-
       {/* Main 2-column command grid */}
       <div className="grid xl:grid-cols-5">
         {/* Left column (3/5): Needs attention + Topic digests + Most used memories */}
@@ -744,14 +638,14 @@ function OverviewBody({
                 title="Needs attention"
                 meta={`${issueCount} total`}
               />
-              <ul className="mt-3 divide-y divide-border/70 overflow-hidden rounded-lg border border-l-2 border-l-amber-500/60 bg-card/50">
+              <ul className="mt-3 divide-y divide-border/50 overflow-hidden rounded-xl border border-border/70 bg-card/40">
                 {attentionItems.map((item) => {
                   const tag = ATTENTION_TAG[item.kind];
                   const itemKey = `att-${item.nodeId}`;
                   return (
                     <li
                       key={`${item.nodeId}-${item.kind}`}
-                      className="flex items-center gap-3 px-3.5 py-2.5"
+                      className="flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-card/70"
                     >
                       <button
                         type="button"
@@ -760,7 +654,7 @@ function OverviewBody({
                       >
                         {item.title}
                       </button>
-                      <span className="shrink-0 rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--signal)]">
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
                         {tag}
                       </span>
                       <button
@@ -777,7 +671,7 @@ function OverviewBody({
                             `Copied fix prompt for "${item.title}" — paste in Claude Code`,
                           )
                         }
-                        className="shrink-0 rounded-md border px-2 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-[var(--cta-bg)]/50 hover:text-foreground"
+                        className="shrink-0 rounded-md px-2 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground"
                       >
                         {copiedKey === itemKey ? "Copied" : "Fix in Claude"}
                       </button>
@@ -791,60 +685,67 @@ function OverviewBody({
           <section aria-label="Topic digests">
             <SectionHeader
               title="Topic digests"
-              meta={topics.length > 0 ? "click to open brief" : undefined}
+              meta={
+                topics.length > 0
+                  ? `${allTopics.length} ${allTopics.length === 1 ? "topic" : "topics"}`
+                  : undefined
+              }
             />
 
             {topics.length > 0 ? (
-              <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
                 {topics.map((topic) => {
                   const active = selectedSlug === topic.slug;
-                  const vitality = VITALITY_BAR[topic.vitality];
+                  const flag =
+                    topic.vitality === "contested"
+                      ? "Needs review"
+                      : topic.vitality === "superseded"
+                        ? "Replaced"
+                        : null;
                   return (
                     <button
                       key={topic.nodeId}
                       type="button"
                       onClick={() => openTopicBrief(topic.slug)}
                       aria-expanded={active}
-                      className={`group relative flex flex-col overflow-hidden rounded-lg border text-left transition-colors ${
+                      className={`group flex flex-col justify-between gap-2 rounded-xl border px-3.5 py-3 text-left transition-colors ${
                         active
-                          ? "border-[var(--cta-bg)]/60 bg-card text-foreground"
-                          : "border-border/80 bg-card/35 text-foreground/90 hover:border-foreground/25 hover:bg-card"
+                          ? "border-foreground/25 bg-card text-foreground"
+                          : "border-border/70 bg-card/35 text-foreground hover:border-border hover:bg-card/80"
                       }`}
                     >
-                      <span
-                        className={`block h-[2px] w-full ${vitality.barClass}`}
-                        aria-hidden
-                      />
-                      <div className="flex flex-col gap-1.5 px-3.5 py-2.5">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground group-hover:text-foreground">
-                            {topic.title}
-                          </span>
-                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                            {topic.nodeCount} {topic.nodeCount === 1 ? "note" : "notes"}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-[10.5px] text-muted-foreground">
-                            Updated {formatWhen(topic.updatedAt)}
-                          </span>
-                          {vitality.warningLabel ? (
-                            <span className="rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--signal)]">
-                              {vitality.warningLabel}
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="line-clamp-2 text-[13px] font-medium leading-snug text-foreground">
+                          {topic.title}
+                        </span>
+                        <ArrowUpRight
+                          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/35 transition-all group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-foreground"
+                          aria-hidden
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        <span>
+                          {topic.nodeCount} {topic.nodeCount === 1 ? "note" : "notes"}
+                        </span>
+                        <span aria-hidden className="text-muted-foreground/45">
+                          ·
+                        </span>
+                        <span>{formatWhen(topic.updatedAt)}</span>
+                        {flag ? (
+                          <>
+                            <span aria-hidden className="text-muted-foreground/45">
+                              ·
                             </span>
-                          ) : (
-                            <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-muted-foreground/80">
-                              {topic.type}
-                            </span>
-                          )}
-                        </div>
+                            <span className="text-muted-foreground/85">{flag}</span>
+                          </>
+                        ) : null}
                       </div>
                     </button>
                   );
                 })}
               </div>
             ) : (
-              <p className="mt-3 rounded-lg border border-dashed bg-card/40 px-4 py-5 text-[13px] leading-relaxed text-muted-foreground">
+              <p className="mt-3 rounded-xl border border-dashed border-border/70 bg-card/40 px-4 py-5 text-[13px] leading-relaxed text-muted-foreground">
                 Save a few connected memories and clean, one-glance topic digests appear here automatically.
               </p>
             )}

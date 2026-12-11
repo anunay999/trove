@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import type { GraphSnapshot, NodeType, VitalityState } from "@/lib/api";
 import { typeColor } from "@/lib/viz";
-import { highlightInk, usePrefersReducedMotion, type ChatHighlights } from "@/lib/graphChatState";
+import { highlightInk, usePrefersReducedMotion, type ChatHighlightState, type ChatHighlights } from "@/lib/graphChatState";
 import { playTick } from "@/components/bencho/sounds";
 import "./rings.css";
 
@@ -96,6 +96,16 @@ const REVIEW_VITALITY: Record<VitalityState, string | null> = {
   superseded: "Superseded",
 };
 
+const CHAT_STATE_SHORT: Record<ChatHighlightState, string> = {
+  seed: "HIT",
+  expanded: "HOP",
+  packed: "CTX",
+  cited: "CITE",
+};
+
+const CHAT_RECENTER_MS = 700;
+const CHAT_HOP_PULSE_MS = 1400;
+
 function healthOf(vitality?: VitalityState): NodeHealth {
   if (vitality === "fading" || vitality === "contested" || vitality === "superseded") {
     return "review";
@@ -128,6 +138,7 @@ function layout(
   width: number,
   height: number,
   inspectorOpen: boolean,
+  hudOpen: boolean,
 ) {
   const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
   const adjacent = new Map<string, Array<{ id: string; predicate: string; outbound: boolean }>>();
@@ -240,8 +251,9 @@ function layout(
 
   // Reserve clear top/bottom bands so 12 o'clock & 6 o'clock ring-2 nodes and
   // labels never clip behind the bottom Rings toolbar + rolling legend.
+  const compact = width < 1100;
   const topPad = 48;
-  const bottomReserve = height > 420 ? 114 : height > 300 ? 84 : 24;
+  const bottomReserve = height > 420 ? (compact ? 156 : 114) : height > 300 ? 84 : 24;
   const usableHeight = Math.max(160, height - topPad - bottomReserve);
   const cx = width / 2;
   const cy = topPad + usableHeight / 2;
@@ -350,17 +362,19 @@ function layout(
   if (width >= 680) {
     // Top-left search card + "Ask the graph" button.
     exclusions.push({ x1: 0, y1: 0, x2: 356, y2: 196 });
-    // Bottom-left Node types + Live SSE status pill.
-    exclusions.push({ x1: 0, y1: height - 118, x2: 236, y2: height });
-    // Right-side Node Inspector card when open.
+    // Bottom-left Node types + Mode switcher + Live SSE status pill.
+    exclusions.push({ x1: 0, y1: height - 124, x2: 380, y2: height });
+    // Right-side Node Inspector card (or top-right RetrievalHud during chat).
     if (inspectorOpen) {
       exclusions.push({ x1: width - 352, y1: 0, x2: width, y2: height });
+    } else if (hudOpen) {
+      exclusions.push({ x1: width - 368, y1: 0, x2: width, y2: 260 });
     }
   }
   // Bottom-center Rings toolbar + rolling legend.
   exclusions.push({
     x1: cx - Math.min(276, width / 2 - 12),
-    y1: height - (width < 640 ? 188 : 114),
+    y1: height - (width < 640 ? 188 : compact ? 156 : 114),
     x2: cx + Math.min(276, width / 2 - 12),
     y2: height,
   });
@@ -536,6 +550,8 @@ export default function Rings({
   height,
   dark,
   highlights,
+  chatFocusId = null,
+  hudOpen = false,
   externalHoverId,
   focusType = null,
   livePulses,
@@ -549,6 +565,10 @@ export default function Rings({
   height: number;
   dark: boolean;
   highlights: ChatHighlights;
+  /** Latest node visited by live GraphChat hop-by-hop traversal. */
+  chatFocusId?: string | null;
+  /** Whether the RetrievalHud popover is open in the top-right corner. */
+  hudOpen?: boolean;
   /** A node pointed at elsewhere (a citation in the chat). */
   externalHoverId: string | null;
   /** Optional node type filter from GraphView: dims non-matching node types cleanly. */
@@ -562,11 +582,26 @@ export default function Rings({
 }) {
   const uid = useId();
   const still = usePrefersReducedMotion();
+  const compact = width < 1100;
   const inspectorOpen = centreId !== null && width >= 640;
-  const centre = useMemo(() => pickCentre(snapshot, centreId), [snapshot, centreId]);
+  const [chatCentreState, setChatCentreState] = useState<{
+    baseCentreId: string | null;
+    id: string;
+  } | null>(null);
+  const lastRecenterRef = useRef(0);
+  const activeChatCentre =
+    highlights !== null &&
+    chatCentreState !== null &&
+    chatCentreState.baseCentreId === centreId
+      ? chatCentreState.id
+      : null;
+  const centre = useMemo(
+    () => pickCentre(snapshot, activeChatCentre ?? centreId),
+    [snapshot, activeChatCentre, centreId],
+  );
   const geo = useMemo(
-    () => (centre ? layout(snapshot, centre, width, height, inspectorOpen) : null),
-    [snapshot, centre, width, height, inspectorOpen],
+    () => (centre ? layout(snapshot, centre, width, height, inspectorOpen, hudOpen) : null),
+    [snapshot, centre, width, height, inspectorOpen, hudOpen],
   );
   const [hops, setHops] = useState<Hops>(2);
   const [hover, setHover] = useState<string | null>(null);
@@ -578,6 +613,32 @@ export default function Rings({
   const raf = useRef(0);
   const grab = useRef<null | { a: number; t: number; v: number; moved: number }>(null);
   const dragged = useRef(false);
+
+  // Follow live GraphChat hops: open the outer ring if a hopped node sits at
+  // 2 hops, or recenter cleanly when traversal leaps outside the visible rings.
+  useEffect(() => {
+    if (!chatFocusId || !highlights || !geo) return;
+    const placedNode = geo.placed.get(chatFocusId);
+    if (placedNode) {
+      if (placedNode.depth === 2 && hops === 1) {
+        setHops(2);
+      }
+      return;
+    }
+    if (!snapshot.nodes.some((node) => node.id === chatFocusId)) return;
+    const now = performance.now();
+    const wait = activeChatCentre === null ? 0 : Math.max(0, CHAT_RECENTER_MS - (now - lastRecenterRef.current));
+    if (wait === 0) {
+      lastRecenterRef.current = now;
+      setChatCentreState({ baseCentreId: centreId, id: chatFocusId });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      lastRecenterRef.current = performance.now();
+      setChatCentreState({ baseCentreId: centreId, id: chatFocusId });
+    }, wait);
+    return () => window.clearTimeout(timer);
+  }, [chatFocusId, highlights, geo, hops, centreId, activeChatCentre, snapshot]);
 
   // A new centre starts the dial at rest.
   useEffect(() => {
@@ -687,6 +748,16 @@ export default function Rings({
   const hot = hotCandidate;
   const path = new Set<string>();
   for (let at = hot; at; at = geo.placed.get(at)?.parent ?? null) path.add(at);
+
+  const chatFocusVisible = chatFocusId && isVisible(chatFocusId) ? chatFocusId : null;
+  const chatPath = new Set<string>();
+  if (chatFocusVisible && geo.placed.has(chatFocusVisible)) {
+    for (let at: string | null = chatFocusVisible; at; at = geo.placed.get(at)?.parent ?? null) {
+      chatPath.add(at);
+    }
+  }
+  const chatFocusNode = chatFocusId ? turned.get(chatFocusId) : undefined;
+  const chatFocusHighlight = chatFocusId ? highlights?.get(chatFocusId) : undefined;
 
   const allNodes = [...turned.values()];
   const baseNodes = allNodes.filter((node) => node.depth < 2);
@@ -817,8 +888,8 @@ export default function Rings({
   const frontNode = front && isVisible(front) ? turned.get(front) : undefined;
   const ring2Total = ring2Nodes.length;
 
-  const isEdgeCold = (node: Placed, p: Placed, lit: boolean) => {
-    const chatCold = highlights !== null && !(highlights.has(node.id) && highlights.has(p.id));
+  const isEdgeCold = (node: Placed, p: Placed, lit: boolean, chatActive: boolean, chatLit: boolean) => {
+    const chatCold = highlights !== null && !chatLit && !chatActive;
     const typeCold = focusType !== null && node.type !== focusType && p.type !== focusType;
     return (hot !== null && !lit) || chatCold || typeCold;
   };
@@ -826,10 +897,14 @@ export default function Rings({
   const renderNodeContent = (node: Placed) => {
     const r = node.depth === 0 ? 22 : node.depth === 1 ? 11 : 7;
     const chat = highlights?.get(node.id);
+    const isChatFocus = chatFocusId === node.id;
+    const chatRecent = Boolean(chat && chat.at > 0 && nowMs - chat.at < CHAT_HOP_PULSE_MS);
     const showLabel =
       node.depth < 2 ||
       showAll2 ||
       path.has(node.id) ||
+      Boolean(chat) ||
+      isChatFocus ||
       (focusType !== null && node.type === focusType);
     const cos = Math.cos(node.angle);
     const anchor = node.depth === 0 ? "middle" : cos > 0.25 ? "start" : cos < -0.25 ? "end" : "middle";
@@ -838,6 +913,7 @@ export default function Rings({
     const pulseAt = livePulses?.get(node.id);
     const pulsing = pulseAt !== undefined && nowMs - pulseAt < LIVE_PULSE_DURATION_MS;
     const haloRadius = node.depth === 0 ? r + 10 : node.depth === 1 ? r + 3.5 : r + 3;
+    const chatStroke = chat ? highlightInk(chat.state, dark) : undefined;
 
     return (
       <>
@@ -862,7 +938,22 @@ export default function Rings({
               <circle key={`pulse-${pulseAt}`} className="rings-live-ripple" r={haloRadius + 2} />
             </>
           ) : null}
-          {chat ? <circle className="rings-chat" r={haloRadius + 2.5} stroke={highlightInk(chat.state, dark)} /> : null}
+          {chat ? <circle className="rings-chat" r={haloRadius + 2.5} stroke={chatStroke} /> : null}
+          {isChatFocus ? (
+            <circle
+              className="rings-hop-ring"
+              r={haloRadius + 4.5}
+              style={chat?.state === "cited" && chatStroke ? { stroke: chatStroke } : undefined}
+            />
+          ) : null}
+          {chat && (isChatFocus || chatRecent) && chat.at > 0 ? (
+            <circle
+              key={`hop-${node.id}-${chat.at}`}
+              className="rings-hop-ripple"
+              r={haloRadius + 3}
+              style={chat.state === "cited" && chatStroke ? { stroke: chatStroke } : undefined}
+            />
+          ) : null}
           <circle className="rings-dot" r={r} />
         </g>
         {showLabel ? (
@@ -922,6 +1013,7 @@ export default function Rings({
       className="rings"
       data-dark={dark || undefined}
       data-live={live || undefined}
+      data-compact={compact || undefined}
       style={{ width, height }}
       onPointerDown={onDown}
       onPointerMove={onMove}
@@ -986,7 +1078,9 @@ export default function Rings({
             if (!node.parent) return null;
             const p = turned.get(node.parent)!;
             const lit = path.has(node.id) && path.has(p.id);
-            const cold = isEdgeCold(node, p, lit);
+            const chatActive = chatPath.has(node.id) && chatPath.has(p.id);
+            const chatLit = highlights !== null && highlights.has(node.id) && highlights.has(p.id);
+            const cold = isEdgeCold(node, p, lit, chatActive, chatLit);
             return (
               <path
                 key={`${p.id}>${node.id}`}
@@ -994,6 +1088,8 @@ export default function Rings({
                 className="rings-link"
                 data-status={node.health}
                 data-lit={lit || undefined}
+                data-chat-lit={chatLit || undefined}
+                data-chat-active={chatActive || undefined}
                 data-cold={cold || undefined}
               />
             );
@@ -1006,7 +1102,9 @@ export default function Rings({
                   if (!node.parent) return null;
                   const p = turned.get(node.parent)!;
                   const lit = path.has(node.id) && path.has(p.id);
-                  const cold = isEdgeCold(node, p, lit);
+                  const chatActive = chatPath.has(node.id) && chatPath.has(p.id);
+                  const chatLit = highlights !== null && highlights.has(node.id) && highlights.has(p.id);
+                  const cold = isEdgeCold(node, p, lit, chatActive, chatLit);
                   const qx = geo.cx + (p.x - geo.cx) * 1.6;
                   const qy = geo.cy + (p.y - geo.cy) * 1.6;
                   const enterDelay = Math.min(0.24, 0.08 + node.order * 0.012);
@@ -1041,6 +1139,8 @@ export default function Rings({
                           className="rings-link"
                           data-status={node.health}
                           data-lit={lit || undefined}
+                          data-chat-lit={chatLit || undefined}
+                          data-chat-active={chatActive || undefined}
                           data-cold={cold || undefined}
                         />
                       </motion.g>
@@ -1071,6 +1171,7 @@ export default function Rings({
                       data-dim={dim || undefined}
                       data-hot={hot === node.id || undefined}
                       data-front={front === node.id || undefined}
+                      data-chat-focus={chatFocusId === node.id || undefined}
                       style={
                         {
                           transform: `translate(${node.x}px, ${node.y}px)`,
@@ -1144,6 +1245,7 @@ export default function Rings({
                 data-dim={dim || undefined}
                 data-hot={hot === node.id || undefined}
                 data-front={front === node.id || undefined}
+                data-chat-focus={chatFocusId === node.id || undefined}
                 style={
                   {
                     transform: `translate(${node.x}px, ${node.y}px)`,
@@ -1177,10 +1279,15 @@ export default function Rings({
             const dim = isIslandDim(island);
             const isHot = hot === island.id;
             const chat = islandChatOf(island);
+            const isChatFocus = Boolean(
+              chatFocusId && (island.id === chatFocusId || island.memberIds.includes(chatFocusId)),
+            );
+            const chatRecent = Boolean(chat && chat.at > 0 && nowMs - chat.at < CHAT_HOP_PULSE_MS);
             const pulseAt = islandPulseOf(island);
             const pulsing = pulseAt !== undefined;
             const showLabel =
               isHot ||
+              isChatFocus ||
               Boolean(chat) ||
               (focusType !== null && island.memberTypes.has(focusType)) ||
               showAllIslandLabels ||
@@ -1199,6 +1306,7 @@ export default function Rings({
                 data-status={island.health}
                 data-dim={dim || undefined}
                 data-hot={isHot || undefined}
+                data-chat-focus={isChatFocus || undefined}
                 style={
                   {
                     transform: `translate(${island.x}px, ${island.y}px)`,
@@ -1243,6 +1351,12 @@ export default function Rings({
                   ) : null}
                   {chat ? (
                     <circle className="rings-chat" r={haloRadius + 3} stroke={highlightInk(chat.state, dark)} />
+                  ) : null}
+                  {isChatFocus ? (
+                    <circle className="rings-hop-ring" r={haloRadius + 5} />
+                  ) : null}
+                  {chat && (isChatFocus || chatRecent) && chat.at > 0 ? (
+                    <circle key={`hop-isl-${island.id}-${chat.at}`} className="rings-hop-ripple" r={haloRadius + 3.5} />
                   ) : null}
                   <circle className="rings-dot" r={r} />
                   {island.companions.map((companion) => (
@@ -1357,6 +1471,8 @@ export default function Rings({
                 <div className="rings-ctl-title" aria-live="polite">
                   {frontNode ? (
                     <><span className="rings-ctl-n">{String(leg + 1).padStart(2, "0")}</span>{trunc(frontNode.title, 30)}</>
+                  ) : chatFocusNode && chatFocusHighlight ? (
+                    <><span className="rings-ctl-n">{CHAT_STATE_SHORT[chatFocusHighlight.state]}</span>{trunc(chatFocusNode.title, 30)}</>
                   ) : (
                     <span className="rings-ctl-hint">Drag to turn · press a note</span>
                   )}
