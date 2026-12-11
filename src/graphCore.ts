@@ -472,7 +472,19 @@ export type ShareableResult = {
   notes: Array<{ id: string; slug: string; title: string; summary: string | null; updatedAt: string; looksLikeCredential: boolean; closestTeamNote?: { slug: string; title: string; distance: number } }>;
 };
 
+export type TopicBriefCacheEntry = {
+  ownerId: string;
+  nodeId: string;
+  slug: string;
+  sourceFingerprint: string;
+  markdown: string;
+  compiledAt: string;
+};
+
 export type GraphStore = {
+  /** Optional persistent cache for compiled Living Topic Briefs (Postgres 042_living_memory.sql). */
+  readTopicBriefCache?(input: { ownerId: string; nodeId: string }): MaybePromise<TopicBriefCacheEntry | null>;
+  writeTopicBriefCache?(entry: TopicBriefCacheEntry): MaybePromise<void>;
   /** Teams live in Postgres only; the memory store leaves these out. */
   shareable?(input: ShareableInput, context?: GraphOperationContext): Promise<ShareableResult>;
   similarAcrossSpaces?(input: { title: string; summary: string }, limit: number, context?: GraphOperationContext): Promise<SimilarNote[]>;

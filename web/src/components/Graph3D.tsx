@@ -20,6 +20,8 @@ type Props = {
   snapshot: GraphSnapshot; dark: boolean; width: number; height: number;
   selectedId: string | null; neighborIds: Set<string>; focusType: NodeType | null;
   highlights: ChatHighlights; reducedMotion: boolean;
+  livePulses?: ReadonlyMap<string, number>;
+  livePulseVersion?: number;
   onSelect: (id: string | null) => void; onFailure: () => void; ref?: Ref<Graph3DHandle>;
 };
 type Runtime = Graph3DHandle & { resize: (w: number, h: number) => void; update: () => void };
@@ -238,6 +240,8 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
     }
     const mutedTint = new Color();
     const citedTint = new Color();
+    const pulseTint = new Color("#10b981");
+    const LIVE_PULSE_MS = 2200;
     let controlsMoving = false;
     let renderScheduled = false;
     const scheduleRender = () => {
@@ -329,26 +333,37 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
       edgeGeometry.attributes.position.needsUpdate = true;
       if (activeEdges.length > 0) syncActiveEdges();
     };
-    const drawStyles = () => {
+    const drawStyles = (now = performance.now()): boolean => {
       const state = current.current;
       activeEdges.length = 0;
       activeMaterial.color.set(state.dark ? "#68d2a9" : "#257e62");
       signalMaterial.uniforms.ink.value.set(state.dark ? "#9bf1cd" : "#145d47");
       mutedTint.set(state.dark ? "#8baaa1" : "#82908a");
       citedTint.set(state.dark ? "#e4b264" : "#c99430");
+      let hasActivePulse = false;
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const lit = state.highlights?.get(node.id);
+        const pulseAt = state.livePulses?.get(node.id);
+        const pulseAge = pulseAt !== undefined ? now - pulseAt : Infinity;
+        const pulseFactor = pulseAge >= 0 && pulseAge < LIVE_PULSE_MS
+          ? (state.reducedMotion ? 0.7 : 1 - pulseAge / LIVE_PULSE_MS)
+          : 0;
+        if (pulseFactor > 0) hasActivePulse = true;
         const dimmed = (state.focusType !== null && state.focusType !== node.type) ||
           (state.selectedId !== null && node.id !== state.selectedId && !state.neighborIds.has(node.id)) ||
           (state.highlights !== null && !lit);
         ink.set(typeColor(node.type, state.dark)).lerp(mutedTint, 0.2);
         if (lit?.state === "cited") ink.lerp(citedTint, 0.22);
-        if (dimmed) ink.lerp(background, 0.6);
+        if (pulseFactor > 0) ink.lerp(pulseTint, 0.55 * pulseFactor);
+        if (dimmed && pulseFactor === 0) ink.lerp(background, 0.6);
         const c = i * 3;
         colors[c] = ink.r; colors[c + 1] = ink.g; colors[c + 2] = ink.b;
-        radii[i] = 5.8 + Math.min(1.6, Math.sqrt(node.degree) * 0.4) + (lit ? 0.7 : 0) + (node.id === state.selectedId || node.id === travelNodeId ? 1.5 : node.id === hoveredId ? 0.7 : 0);
-        emphasis[i] = node.id === state.selectedId || node.id === travelNodeId ? 4 : lit?.state === "cited" ? 3 : lit?.state === "packed" ? 2 : lit || node.id === hoveredId ? 1 : 0;
+        const pulseBoost = pulseFactor > 0
+          ? (state.reducedMotion ? 1.2 : 1.0 + Math.sin((1 - pulseFactor) * Math.PI) * 2.2)
+          : 0;
+        radii[i] = 5.8 + Math.min(1.6, Math.sqrt(node.degree) * 0.4) + (lit ? 0.7 : 0) + pulseBoost + (node.id === state.selectedId || node.id === travelNodeId ? 1.5 : node.id === hoveredId ? 0.7 : 0);
+        emphasis[i] = node.id === state.selectedId || node.id === travelNodeId ? 4 : lit?.state === "cited" || pulseFactor > 0.25 ? 3 : lit?.state === "packed" ? 2 : lit || node.id === hoveredId || pulseFactor > 0 ? 1 : 0;
       }
       for (let i = 0; i < edges.length; i++) {
         const edge = edges[i];
@@ -366,6 +381,7 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
       edgeGeometry.attributes.color.needsUpdate = true;
       syncActiveEdges();
       styleDirty = false;
+      return hasActivePulse;
     };
     const pick = (event: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -431,7 +447,10 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
         simulation.tick(batch); ticks += batch; drawPositions();
       }
       if (!fitted && ticks >= 90 && !travel.active) { fitted = true; fit(); }
-      if (styleDirty) drawStyles();
+      let pulsing = false;
+      if (styleDirty || (current.current.livePulses && current.current.livePulses.size > 0)) {
+        pulsing = drawStyles(now);
+      }
       if (!flight && !current.current.reducedMotion && !travel.interrupted) {
         const id = travel.next();
         if (id) {
@@ -469,8 +488,8 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
       try { renderer.render(scene, camera); }
       catch { alive = false; cancelAnimationFrame(frame); current.current.onFailure(); return; }
 
-      // Render on-demand: keep the loop running only while layout, camera, signals, or travel are active.
-      if (ticks < 180 || flight !== null || moving || styleDirty || controlsMoving || damped || (packed !== undefined && !travel.interrupted)) {
+      // Render on-demand: keep the loop running only while layout, camera, signals, live pulse, or travel are active.
+      if (ticks < 180 || flight !== null || moving || (pulsing && !current.current.reducedMotion) || styleDirty || controlsMoving || damped || (packed !== undefined && !travel.interrupted)) {
         scheduleRender();
       }
     };
@@ -496,7 +515,7 @@ export default function Graph3D({ ref: forwardedRef, ...props }: Props) {
   }, [props.snapshot]);
 
   useEffect(() => { runtime.current?.resize(props.width, props.height); }, [props.width, props.height]);
-  useEffect(() => { runtime.current?.update(); }, [props.selectedId, props.neighborIds, props.focusType, props.highlights, props.reducedMotion, props.dark]);
+  useEffect(() => { runtime.current?.update(); }, [props.selectedId, props.neighborIds, props.focusType, props.highlights, props.reducedMotion, props.dark, props.livePulseVersion]);
   return <section ref={host} className="relative h-full w-full overflow-hidden" aria-label="3D graph explorer">
     {hovered ? <p className="pointer-events-none absolute left-1/2 top-4 z-10 max-w-sm -translate-x-1/2 rounded-lg bg-card px-3 py-2 text-xs text-foreground shadow-sm">{hovered}</p> : null}
     {travelLabel ? <p role="status" aria-live="off" className="pointer-events-none absolute right-4 top-4 z-10 max-w-48 rounded-lg bg-card px-3 py-2 text-right text-xs text-muted-foreground sm:max-w-xs">{travelLabel}</p> : null}

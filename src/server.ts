@@ -74,6 +74,9 @@ import { EdgeValidityConflictError, ownerScope, type GraphEvent } from "./graphC
 import { isSmokeEvent } from "./events.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
+import { buildMorningBriefing, buildTopicBrief } from "./briefing.js";
+import { createLiveEventStreamResponse, publishLiveEvent } from "./liveEvents.js";
+import { classifyGraphVitality, summarizeVitality } from "./vitality.js";
 import { sourceDaySeries } from "./sourceStats.js";
 import { jobResultAs } from "./jobResults.js";
 import { flushTracing, startTracing, tracingEnabled } from "./tracing.js";
@@ -129,10 +132,10 @@ import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
 
 const app = new Hono();
 const compressMiddleware = compress();
-// Compress JSON API responses and static assets (skips SSE streams like /v1/graph-chat and /mcp).
+// Compress JSON API responses and static assets (skips SSE streams like /v1/graph-chat, /v1/events/stream and /mcp).
 app.use("*", async (context, next) => {
   const path = context.req.path;
-  if (path === "/v1/graph-chat" || path === "/v1/chat" || path === "/mcp") {
+  if (path === "/v1/graph-chat" || path === "/v1/chat" || path === "/v1/events/stream" || path === "/mcp") {
     return next();
   }
   return compressMiddleware(context, next);
@@ -610,6 +613,14 @@ function dashboardScope(auth: AuthContext, scope: string | undefined, allowed: s
   return { choice, own, team: { ...own, ownerId: teamSpace, sharedOwnerIds: [] } };
 }
 
+function liveOwnerForOperation(
+  op: ReturnType<typeof operationContextFromAuth>,
+  space?: "mine" | "team",
+): string | null {
+  if (space === "team" && op.sharedOwnerIds?.[0]) return op.sharedOwnerIds[0];
+  return op.ownerId ?? null;
+}
+
 app.get("/v1/graph", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
   if (auth instanceof Response) return auth;
@@ -618,18 +629,55 @@ app.get("/v1/graph", async (context) => {
   // The web graph reads full node bodies lazily on click via /v1/read; omitting
   // nr.content here cuts multi-MB payloads by >90%. Pass ?include=content if needed.
   const exportOpts = { includeContent: context.req.query("include") === "content" };
-  if (!scope.team) return context.json(await store.exportGraph(scope.own, exportOpts));
+  if (!scope.team) {
+    const [snapshot, lintReport] = await Promise.all([
+      store.exportGraph(scope.own, exportOpts),
+      store.lint(scope.own),
+    ]);
+    const { byNodeId } = classifyGraphVitality(snapshot.nodes, snapshot.edges, lintReport.findings);
+    return context.json({
+      ...snapshot,
+      nodes: snapshot.nodes.map((node) => ({
+        ...node,
+        vitality: byNodeId.get(node.id)?.state ?? "steady",
+      })),
+    });
+  }
   if (scope.choice === "team") {
-    const team = await store.exportGraph(scope.team, exportOpts);
-    return context.json({ ...team, teamNodeIds: team.nodes.map((node) => node.id) });
+    const [team, lintReport] = await Promise.all([
+      store.exportGraph(scope.team, exportOpts),
+      store.lint(scope.team),
+    ]);
+    const { byNodeId } = classifyGraphVitality(team.nodes, team.edges, lintReport.findings);
+    return context.json({
+      ...team,
+      nodes: team.nodes.map((node) => ({
+        ...node,
+        vitality: byNodeId.get(node.id)?.state ?? "steady",
+      })),
+      teamNodeIds: team.nodes.map((node) => node.id),
+    });
   }
   // Each edge lives in one space; a private one may point at a team memory, and the union holds both ends.
-  const [mine, team] = await Promise.all([
+  const [mine, team, mineLint, teamLint] = await Promise.all([
     store.exportGraph(scope.own, exportOpts),
     store.exportGraph(scope.team, exportOpts),
+    store.lint(scope.own),
+    store.lint(scope.team),
   ]);
+  const combinedNodes = [...mine.nodes, ...team.nodes];
+  const combinedEdges = [...mine.edges, ...team.edges];
+  const { byNodeId } = classifyGraphVitality(combinedNodes, combinedEdges, [...mineLint.findings, ...teamLint.findings]);
   const teamNodeIds = team.nodes.map((node) => node.id);
-  return context.json({ nodes: [...mine.nodes, ...team.nodes], edges: [...mine.edges, ...team.edges], views: mine.views, teamNodeIds });
+  return context.json({
+    nodes: combinedNodes.map((node) => ({
+      ...node,
+      vitality: byNodeId.get(node.id)?.state ?? "steady",
+    })),
+    edges: combinedEdges,
+    views: mine.views,
+    teamNodeIds,
+  });
 });
 
 app.get("/v1/stats", async (context) => {
@@ -740,6 +788,7 @@ app.get("/v1/stats", async (context) => {
       summary: lintReport.summary,
       findings: lintReport.findings.slice(0, 8),
     },
+    vitality: summarizeVitality(snapshot.nodes, snapshot.edges, lintReport.findings),
   });
 });
 
@@ -789,7 +838,16 @@ app.post("/v1/recall", async (context) => {
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), recallInputSchema);
   await assertRoomToRecall(auth);
-  return context.json(await store.recall(input, operationContextFromAuth(auth)));
+  const op = operationContextFromAuth(auth);
+  const result = await store.recall(input, op);
+  publishLiveEvent(liveOwnerForOperation(op), {
+    type: "recall",
+    actorId: auth.actorId,
+    nodeIds: result.atoms.map((atom) => atom.node.id),
+    count: result.atoms.length,
+    title: input.query,
+  });
+  return context.json(result);
 });
 
 // The dashboard's graph chat. The same read scope and the same owner scoping as
@@ -824,9 +882,16 @@ app.post("/v1/link", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), linkInputSchema);
-  const edge = await withEdgeValidityConflict(context, () => store.link(input, operationContextFromAuth(auth)));
+  const op = operationContextFromAuth(auth);
+  const edge = await withEdgeValidityConflict(context, () => store.link(input, op));
   if (edge instanceof Response) return edge;
   if (!edge) return context.json({ error: "Unable to resolve link endpoints" }, 404);
+  publishLiveEvent(liveOwnerForOperation(op), {
+    type: "link",
+    actorId: auth.actorId,
+    nodeIds: [edge.fromNodeId, edge.toNodeId],
+    title: edge.predicate,
+  });
   return context.json({ edge }, 201);
 });
 
@@ -853,8 +918,16 @@ app.post("/v1/ingest", async (context) => {
   const input = await parseJsonOrThrow(context.req.json(), ingestInputSchema);
   const importBytes = Buffer.byteLength(input.contentText, "utf8");
   await assertRoomToWrite(auth, { space: input.space, revises: false, importBytes });
-  const result = await ingest(store, input, operationContextFromAuth(auth));
+  const op = operationContextFromAuth(auth);
+  const result = await ingest(store, input, op);
   recordImportAdded(auth, input.space, importBytes);
+  publishLiveEvent(liveOwnerForOperation(op, input.space), {
+    type: "ingest",
+    actorId: auth.actorId,
+    nodeIds: [],
+    title: result.source.title,
+    count: result.textUnits.length,
+  });
   return context.json(result, 201);
 });
 
@@ -863,7 +936,15 @@ app.post("/v1/capture", async (context) => {
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), captureInputSchema);
   await assertRoomToWrite(auth, { revises: false });
-  return context.json({ node: await store.capture(input, operationContextFromAuth(auth)) }, 201);
+  const op = operationContextFromAuth(auth);
+  const node = await store.capture(input, op);
+  publishLiveEvent(liveOwnerForOperation(op), {
+    type: "capture",
+    actorId: auth.actorId,
+    nodeIds: [node.id],
+    title: node.title,
+  });
+  return context.json({ node }, 201);
 });
 
 app.post("/v1/remember", async (context) => {
@@ -871,7 +952,15 @@ app.post("/v1/remember", async (context) => {
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), rememberInputSchema);
   await assertRoomToWrite(auth, { space: input.space, revises: !!(input.nodeId || input.slug) });
-  return context.json(await remember(store, input, operationContextFromAuth(auth)), 201);
+  const op = operationContextFromAuth(auth);
+  const result = await remember(store, input, op);
+  publishLiveEvent(liveOwnerForOperation(op, result.space ?? input.space), {
+    type: "remember",
+    actorId: auth.actorId,
+    nodeIds: [result.node.id],
+    title: result.node.title,
+  });
+  return context.json(result, 201);
 });
 
 app.post("/v1/grep", async (context) => {
@@ -885,7 +974,24 @@ app.post("/v1/forget", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), forgetInputSchema);
-  return context.json(await forget(store, input, operationContextFromAuth(auth)));
+  const op = operationContextFromAuth(auth);
+  const result = await forget(store, input, op);
+  if (!result.dryRun) {
+    const affectedIds = [
+      ...result.nodes.map((node) => node.nodeId),
+      ...result.edges.flatMap((edge) =>
+        [edge.fromNodeId, edge.toNodeId].filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    publishLiveEvent(liveOwnerForOperation(op), {
+      type: "forget",
+      actorId: auth.actorId,
+      nodeIds: affectedIds,
+      count: result.tombstoned + result.retired,
+      title: result.nodes[0]?.title ?? null,
+    });
+  }
+  return context.json(result);
 });
 
 app.post("/v1/shareable", async (context) => {
@@ -918,9 +1024,16 @@ app.post("/v1/update", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:update"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), updateInputSchema);
-  const result = await store.update(input, operationContextFromAuth(auth));
+  const op = operationContextFromAuth(auth);
+  const result = await store.update(input, op);
   if (!result) return context.json({ error: "Node not found" }, 404);
   if ("conflict" in result) return context.json(result, 409);
+  publishLiveEvent(liveOwnerForOperation(op), {
+    type: "update",
+    actorId: auth.actorId,
+    nodeIds: [result.id],
+    title: result.title,
+  });
   return context.json({ node: result });
 });
 
@@ -947,6 +1060,52 @@ app.get("/v1/events", async (context) => {
     limit: context.req.query("limit") ? Number(context.req.query("limit")) : undefined,
   });
   return context.json(await store.events(input, operationContextFromAuth(auth)));
+});
+
+// Live breathing event stream (SSE). Skipped by compressMiddleware so frames
+// flush immediately; cleans up listeners and keepalive timer on disconnect.
+app.get("/v1/events/stream", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+  if (auth instanceof Response) return auth;
+  const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team", "all"]);
+  if (scope instanceof Response) return scope;
+  const ownerIds: Array<string | null> =
+    !scope.team
+      ? [scope.own.ownerId ?? null]
+      : scope.choice === "team"
+        ? [scope.team.ownerId ?? null]
+        : [scope.own.ownerId ?? null, scope.team.ownerId ?? null];
+  return createLiveEventStreamResponse(ownerIds, context.req.raw.signal);
+});
+
+// Deterministic, zero-LLM Morning Briefing for the caller's graph.
+app.get("/v1/briefing", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+  if (auth instanceof Response) return auth;
+  const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team"]);
+  if (scope instanceof Response) return scope;
+  const rawWindow = context.req.query("windowHours");
+  const parsedWindow = rawWindow ? Number(rawWindow) : undefined;
+  const windowHours =
+    parsedWindow !== undefined && Number.isFinite(parsedWindow) && parsedWindow >= 1
+      ? Math.min(720, Math.round(parsedWindow))
+      : undefined;
+  const owner = scope.team ?? scope.own;
+  return context.json(
+    await buildMorningBriefing(store, owner, windowHours !== undefined ? { windowHours } : {}),
+  );
+});
+
+// Compiled Living Topic Brief (cached by neighborhood source_fingerprint).
+app.get("/v1/briefs/:slug", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+  if (auth instanceof Response) return auth;
+  const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team"]);
+  if (scope instanceof Response) return scope;
+  const owner = scope.team ?? scope.own;
+  const brief = await buildTopicBrief(store, context.req.param("slug"), owner);
+  if (!brief) return context.json({ error: "Topic brief not found" }, 404);
+  return context.json(brief);
 });
 
 // Session-start memory index. `?format=text` returns the markdown alone, so a

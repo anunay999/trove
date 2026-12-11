@@ -23,11 +23,14 @@ import {
   fetchDocument,
   fetchNode,
   fetchSource,
+  streamLiveEvents,
   type GraphSnapshot,
+  type LiveEvent,
   type NodeDetail,
   type Scope,
   type NodeType,
   type SourceDocument,
+  type VitalityState,
 } from "@/lib/api";
 
 const Graph3D = lazy(() => import("@/components/Graph3D"));
@@ -46,6 +49,7 @@ type VizNode = {
   slug: string;
   accessCount: number;
   degree: number;
+  vitality?: VitalityState;
   x?: number;
   y?: number;
 };
@@ -131,6 +135,43 @@ function railSizing(): { defaultSize: number; minSizePx: number; maxSizePx: numb
 
 const SCOPE_SEARCH: Record<Scope, string> = { mine: "Search your memories", team: "Search team memories", all: "Search memories" };
 
+const LIVE_PULSE_DURATION_MS = 2200;
+const LIVE_ACTIVITY_TTL_MS = 8000;
+
+function formatLiveActivity(event: LiveEvent): string {
+  const actor = event.actorId?.trim() || "agent";
+  const shortActor = actor.length > 22 ? `${actor.slice(0, 21)}…` : actor;
+  const shortTitle = event.title && event.title.length > 34 ? `${event.title.slice(0, 33)}…` : event.title;
+  switch (event.type) {
+    case "recall": {
+      const n = event.count ?? event.nodeIds.length;
+      return `${shortActor} recalled ${n} ${n === 1 ? "memory" : "memories"}`;
+    }
+    case "remember":
+      return shortTitle ? `${shortActor} remembered ${shortTitle}` : `${shortActor} remembered a memory`;
+    case "capture":
+      return shortTitle ? `${shortActor} captured ${shortTitle}` : `${shortActor} captured a memory`;
+    case "update":
+      return shortTitle ? `${shortActor} updated ${shortTitle}` : `${shortActor} updated a memory`;
+    case "link":
+      return `${shortActor} linked ${Math.max(2, event.nodeIds.length)} memories`;
+    case "ingest":
+      return shortTitle ? `${shortActor} ingested ${shortTitle}` : `${shortActor} ingested a source`;
+    case "forget": {
+      const n = event.count ?? event.nodeIds.length;
+      return `${shortActor} retired ${n || 1} ${(n || 1) === 1 ? "memory" : "memories"}`;
+    }
+  }
+}
+
+const NODE_VITALITY_LABEL: Record<VitalityState, { label: string; dot: string; struck?: boolean }> = {
+  thriving: { label: "Thriving", dot: "bg-[var(--cta-bg)]" },
+  steady: { label: "Steady", dot: "bg-muted-foreground/50" },
+  fading: { label: "Fading", dot: "bg-[var(--signal)]" },
+  contested: { label: "Contested", dot: "bg-[var(--signal)]" },
+  superseded: { label: "Superseded", dot: "bg-[var(--signal)]", struck: true },
+};
+
 /** Team memories in the All view get this ring; the fill keeps the type colour. */
 const teamInk = (dark: boolean) => (dark ? "#34d399" : "#0f8a63");
 
@@ -177,6 +218,163 @@ export function GraphView({
   // they come back up here on their way to the HUD.
   const [chatStages, setChatStages] = useState<Stage[]>([]);
   const reducedMotion = usePrefersReducedMotion();
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [liveActivity, setLiveActivity] = useState<{ label: string; at: number } | null>(null);
+  const livePulsesRef = useRef<Map<string, number>>(new Map());
+  const [livePulseVersion, setLivePulseVersion] = useState(0);
+
+  // Subscribe to the live SSE event stream only while mounted AND tab is visible.
+  useEffect(() => {
+    let disposed = false;
+    let activeController: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+    let clearActivityTimer: number | null = null;
+    let prunePulseTimer: number | null = null;
+    let backoffMs = 2000;
+
+    const clearTimers = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (clearActivityTimer !== null) {
+        window.clearTimeout(clearActivityTimer);
+        clearActivityTimer = null;
+      }
+      if (prunePulseTimer !== null) {
+        window.clearTimeout(prunePulseTimer);
+        prunePulseTimer = null;
+      }
+    };
+
+    const stopStream = () => {
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
+      setLiveConnected(false);
+    };
+
+    const schedulePrune = () => {
+      if (prunePulseTimer !== null) window.clearTimeout(prunePulseTimer);
+      prunePulseTimer = window.setTimeout(() => {
+        prunePulseTimer = null;
+        const now = performance.now();
+        let changed = false;
+        for (const [id, stampedAt] of livePulsesRef.current) {
+          if (now - stampedAt >= LIVE_PULSE_DURATION_MS) {
+            livePulsesRef.current.delete(id);
+            changed = true;
+          }
+        }
+        if (changed) setLivePulseVersion((v) => v + 1);
+      }, LIVE_PULSE_DURATION_MS + 60);
+    };
+
+    const connect = () => {
+      if (disposed || window.document.hidden) return;
+      stopStream();
+      const controller = new AbortController();
+      activeController = controller;
+
+      void streamLiveEvents(
+        (event) => {
+          if (disposed) return;
+          const now = performance.now();
+          if (event.nodeIds.length > 0) {
+            for (const id of event.nodeIds) {
+              livePulsesRef.current.set(id, now);
+            }
+            setLivePulseVersion((v) => v + 1);
+            schedulePrune();
+          }
+          setLiveActivity({ label: formatLiveActivity(event), at: now });
+          if (clearActivityTimer !== null) window.clearTimeout(clearActivityTimer);
+          clearActivityTimer = window.setTimeout(() => {
+            setLiveActivity(null);
+          }, LIVE_ACTIVITY_TTL_MS);
+        },
+        controller.signal,
+        {
+          scope,
+          onConnect: () => {
+            if (!disposed) {
+              backoffMs = 2000;
+              setLiveConnected(true);
+            }
+          },
+        },
+      )
+        .catch(() => {
+          // Stream closed or errored; schedule reconnect if still visible.
+        })
+        .finally(() => {
+          if (activeController === controller) activeController = null;
+          if (disposed) return;
+          setLiveConnected(false);
+          if (!window.document.hidden) {
+            const delay = backoffMs;
+            backoffMs = Math.min(15_000, backoffMs * 2);
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = null;
+              connect();
+            }, delay);
+          }
+        });
+    };
+
+    const onVisibilityChange = () => {
+      if (window.document.hidden) {
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        stopStream();
+      } else {
+        backoffMs = 2000;
+        connect();
+      }
+    };
+
+    window.document.addEventListener("visibilitychange", onVisibilityChange);
+    if (!window.document.hidden) connect();
+
+    return () => {
+      disposed = true;
+      window.document.removeEventListener("visibilitychange", onVisibilityChange);
+      clearTimers();
+      stopStream();
+    };
+  }, [scope]);
+
+  // In 2D mode, gently step canvas redraws only while live emerald ripples are active
+  // (0 idle frames when quiet; static highlight under prefers-reduced-motion).
+  useEffect(() => {
+    if (mode !== "2d" || reducedMotion || livePulsesRef.current.size === 0) return;
+    let raf = 0;
+    const tick = () => {
+      const now = performance.now();
+      let anyActive = false;
+      for (const stampedAt of livePulsesRef.current.values()) {
+        if (now - stampedAt < LIVE_PULSE_DURATION_MS) {
+          anyActive = true;
+          break;
+        }
+      }
+      if (!anyActive) return;
+      // Nudge ForceGraph2D's canvas repaint without reheating the physics engine.
+      const graph = graphRef.current;
+      if (graph && typeof graph.zoom === "function") {
+        const currentZoom = graph.zoom();
+        if (typeof currentZoom === "number" && Number.isFinite(currentZoom)) {
+          graph.zoom(currentZoom);
+        }
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [livePulseVersion, mode, reducedMotion]);
 
   /**
    * Read the remembered layout ONCE per owner, not on every render: the value
@@ -240,6 +438,7 @@ export function GraphView({
           slug: node.slug,
           accessCount: node.accessCount,
           degree: degree.get(node.id) ?? 0,
+          ...(node.vitality ? { vitality: node.vitality } : {}),
           ...(saved ? { x: saved.x, y: saved.y } : {}),
         };
       }),
@@ -484,7 +683,9 @@ export function GraphView({
               width={Math.max(240, size.width - railPx)}
               height={chatOpen && narrow ? Math.round(size.height * 0.38) : size.height}
               selectedId={selectedId} neighborIds={neighborIds} focusType={focusType}
-              highlights={highlights} reducedMotion={reducedMotion} onFailure={on3DFailure}
+              highlights={highlights} reducedMotion={reducedMotion}
+              livePulses={livePulsesRef.current} livePulseVersion={livePulseVersion}
+              onFailure={on3DFailure}
               onSelect={(id) => { const node = id ? nodeById.get(id) : null; if (node) focusNode(node); else setSelectedId(null); }} />
           </Suspense>
         </Graph3DBoundary>
@@ -640,6 +841,28 @@ export function GraphView({
                 ctx.globalAlpha = 1;
               }
             }
+            // Live breathing emerald pulse on recently touched nodes.
+            const livePulseAt = livePulsesRef.current.get(node.id);
+            if (livePulseAt !== undefined) {
+              const pulseAge = performance.now() - livePulseAt;
+              if (pulseAge >= 0 && pulseAge < LIVE_PULSE_DURATION_MS) {
+                const progress = pulseAge / LIVE_PULSE_DURATION_MS;
+                ctx.globalAlpha = reducedMotion ? 0.85 : (1 - progress) * 0.9;
+                ctx.lineWidth = 1.8 / globalScale;
+                ctx.strokeStyle = "#10b981";
+                ctx.beginPath();
+                ctx.arc(node.x ?? 0, node.y ?? 0, radius + 2.4 / globalScale, 0, 2 * Math.PI);
+                ctx.stroke();
+                if (!reducedMotion) {
+                  ctx.globalAlpha = (1 - progress) * 0.5;
+                  ctx.lineWidth = 1.4 / globalScale;
+                  ctx.beginPath();
+                  ctx.arc(node.x ?? 0, node.y ?? 0, radius + (2.5 + progress * 12) / globalScale, 0, 2 * Math.PI);
+                  ctx.stroke();
+                }
+                ctx.globalAlpha = 1;
+              }
+            }
             if (isSelected) {
               ctx.lineWidth = 1.5 / globalScale;
               ctx.strokeStyle = ink;
@@ -703,6 +926,26 @@ export function GraphView({
             onChange={(value) => { setMode(value); setThreeDError(false); setHoverId(null); }}
           />
         </section>
+        <div
+          role="status"
+          aria-live="polite"
+          title={liveConnected ? "Connected to live memory stream" : "Live memory stream paused"}
+          className="flex h-9 max-w-[260px] items-center gap-2 rounded-full border border-border/70 bg-card/90 px-3 text-xs text-muted-foreground shadow-sm backdrop-blur"
+        >
+          <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
+            {liveConnected && liveActivity && !reducedMotion ? (
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--cta-bg)] opacity-60" />
+            ) : null}
+            <span
+              className={`relative inline-flex size-1.5 rounded-full ${
+                liveConnected ? "bg-[var(--cta-bg)]" : "bg-muted-foreground/40"
+              }`}
+            />
+          </span>
+          <span className="truncate font-mono text-[11px] text-foreground/90">
+            {liveActivity ? liveActivity.label : liveConnected ? "Live" : "Paused"}
+          </span>
+        </div>
         {/* ponytail: the 3D scene has no team ring yet; the legend says what 2D shows. */}
         {scope === "all" && mode === "2d" ? (
           <p className="flex h-9 items-center gap-3.5 rounded-xl border border-border/70 bg-card px-3 text-xs shadow-sm">
@@ -945,6 +1188,19 @@ export function GraphView({
                 aria-hidden
               />
               {selected.type}
+              {selected.vitality ? (
+                <span
+                  className={`ml-1 inline-flex items-center gap-1.5 rounded-full border border-border/70 px-2 py-0.5 text-[11px] font-normal ${
+                    NODE_VITALITY_LABEL[selected.vitality].struck ? "line-through text-muted-foreground" : "text-muted-foreground"
+                  }`}
+                >
+                  <span
+                    className={`size-1.5 rounded-full ${NODE_VITALITY_LABEL[selected.vitality].dot}`}
+                    aria-hidden
+                  />
+                  {NODE_VITALITY_LABEL[selected.vitality].label}
+                </span>
+              ) : null}
               {teamIds.has(selected.id) ? (
                 <span className="ml-1 rounded-full bg-emerald-600/10 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-300">
                   Team
