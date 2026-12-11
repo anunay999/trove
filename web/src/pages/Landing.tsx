@@ -99,12 +99,42 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
         <div aria-hidden className="hero-grid pointer-events-none absolute inset-0" />
         <MemorySphere shape={sphereShape} listenRef={heroRef} />
 
-        <div className="relative mx-auto w-full max-w-7xl px-6 pb-20 pt-16 md:pb-24 md:pt-24 2xl:max-w-[88rem]">
+        <div className="relative mx-auto w-full max-w-7xl px-6 pb-16 pt-8 md:pb-20 md:pt-10 2xl:max-w-[88rem]">
+          {/* Subtle optional desktop backdrop geometry control (0px vertical height in hero stack) */}
+          <div
+            role="group"
+            aria-label="Hero constellation geometry"
+            className="hidden lg:inline-flex absolute right-6 top-6 z-10 items-center rounded-full border border-[var(--border)] bg-[#080a0f]/80 p-0.5 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100 focus-within:opacity-100"
+          >
+            {SPHERE_SHAPES.map((opt) => {
+              const active = sphereShape === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    if (opt.id === sphereShape) return;
+                    setSphereShape(opt.id);
+                    playTick(0.45);
+                  }}
+                  className={`rounded-full px-2.5 py-0.5 font-mono text-[10.5px] transition-colors ${
+                    active
+                      ? "bg-[var(--signal)]/16 text-[var(--signal-strong)]"
+                      : "text-muted-foreground/80 hover:text-foreground"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
             <motion.h1
               {...enter(0)}
               id="hero-title"
-              className="text-balance text-[clamp(2.45rem,5.4vw,4.5rem)] font-medium leading-[0.98] tracking-[-0.04em] text-foreground"
+              className="text-balance text-[clamp(2.25rem,4.1vw,3.5rem)] font-medium leading-[1.03] tracking-[-0.04em] text-foreground"
             >
               Living memory for{" "}
               <span className="text-[var(--signal)]">every agent you run.</span>
@@ -112,15 +142,15 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
 
             <motion.p
               {...enter(1)}
-              className="mt-6 max-w-2xl text-pretty text-[17px] leading-relaxed text-muted-foreground sm:text-[18.5px]"
+              className="mt-3.5 max-w-xl text-pretty text-[15.5px] leading-relaxed text-muted-foreground sm:text-[16.5px]"
             >
-              One shared, cited, bitemporal memory graph for Claude Code, Codex, Cursor, and any MCP client. Every fact carries a source receipt, superseded beliefs stay queryable, and memory surfaces drift overnight.
+              One shared memory across Claude, Cursor, and Codex. Every decision carries its source, and old rules update cleanly.
             </motion.p>
 
             {/* Waitlist signup + Log in */}
             <motion.div
               {...enter(2)}
-              className="mt-8 flex w-full max-w-lg flex-col items-center gap-3"
+              className="mt-5 flex w-full max-w-lg flex-col items-center gap-2.5"
             >
               <LoopsWaitlistForm idPrefix="hero" />
               <p className="text-[13px] text-muted-foreground">
@@ -132,67 +162,31 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
                 >
                   Log in
                 </button>
-                {" · "}
-                <a
-                  href={SITE.github}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="text-foreground underline decoration-[var(--border)] underline-offset-4 transition-colors hover:decoration-current"
-                >
-                  Self-host from GitHub
-                </a>
               </p>
-            </motion.div>
-
-            {/* Compact 1-line copyable MCP command */}
-            <motion.div {...enter(3)} className="mt-7 w-full">
-              <McpCommandStrip />
-            </motion.div>
-
-            {/* Compatibility row + subtle backdrop morph control */}
-            <motion.div
-              {...enter(4)}
-              className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[12.5px] text-muted-foreground"
-            >
-              <span className="inline-flex items-center gap-3">
-                <AgentLogos />
-                <span>Works with any MCP client</span>
-              </span>
-              <span aria-hidden className="hidden text-[var(--border)] sm:inline">|</span>
-              <div
-                role="group"
-                aria-label="Hero constellation geometry"
-                className="inline-flex items-center rounded-full border border-[var(--border)] bg-[#080a0f]/80 p-0.5 backdrop-blur-xs"
-              >
-                {SPHERE_SHAPES.map((opt) => {
-                  const active = sphereShape === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        if (opt.id === sphereShape) return;
-                        setSphereShape(opt.id);
-                        playTick(0.45);
-                      }}
-                      className={`rounded-full px-2.5 py-0.5 font-mono text-[10.5px] transition-colors ${
-                        active
-                          ? "bg-[var(--signal)]/16 text-[var(--signal-strong)]"
-                          : "text-muted-foreground/80 hover:text-foreground"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
             </motion.div>
           </div>
 
-          {/* Interactive Live Memory Core */}
-          <motion.div {...enter(4)} className="mt-12 md:mt-14">
+          {/* Interactive Living Thread Stage */}
+          <motion.div {...enter(3)} className="mt-7">
             <HeroStage />
+          </motion.div>
+
+          {/* Compact compatibility line */}
+          <motion.div
+            {...enter(4)}
+            className="mt-4 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-[12.5px] text-muted-foreground"
+          >
+            <span>Works with</span>
+            <AgentLogos />
+            <span aria-hidden="true" className="text-[var(--border)]">
+              ·
+            </span>
+            <span>any MCP client</span>
+          </motion.div>
+
+          {/* Compact 1-line copyable MCP command */}
+          <motion.div {...enter(5)} className="mt-6 w-full">
+            <McpCommandStrip />
           </motion.div>
         </div>
       </section>
