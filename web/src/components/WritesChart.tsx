@@ -11,11 +11,11 @@ import type { Stats } from "@/lib/api";
 const chartConfig = {
   memories: {
     label: "Memories",
-    theme: { light: "#2a78d6", dark: "#3987e5" },
+    theme: { light: "#10b981", dark: "#10b981" },
   },
   documents: {
-    label: "Documents",
-    theme: { light: "#94a3b8", dark: "#7c8899" },
+    label: "Sources",
+    theme: { light: "#94a3b8", dark: "#6f6e68" },
   },
 } satisfies ChartConfig;
 
@@ -37,20 +37,9 @@ const chartConfig = {
 type Mode = "added" | "dated";
 
 const MODES = [
-  {
-    id: "added" as const,
-    label: "Added",
-    help: "Memories by the day you wrote them; documents by the day you added them.",
-  },
-  {
-    id: "dated" as const,
-    label: "Dated",
-    help: "Memories by the day you wrote them; documents by the date they are about — frontmatter or filename.",
-  },
+  { id: "added" as const, label: "Added" },
+  { id: "dated" as const, label: "Dated" },
 ];
-
-const EMPTY_HELP =
-  "Nothing landed in this window. Widen the range, or switch how documents are dated.";
 
 /**
  * Ninety days by default: a month is too tight to show a cadence when a quiet
@@ -135,7 +124,6 @@ export function WritesChart({ stats }: { stats: Stats }) {
   const [mode, setMode] = useState<Mode>("added");
   const [rangeId, setRangeId] = useState("90d");
 
-  const active = MODES.find((option) => option.id === mode)!;
   const range = RANGES.find((option) => option.id === rangeId)!;
 
   const { data, memories, documents, spanDays, oldest } = useMemo(() => {
@@ -201,15 +189,14 @@ export function WritesChart({ stats }: { stats: Stats }) {
         <Pills label="Time range" value={rangeId} onChange={setRangeId} options={RANGES} />
       </div>
       <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">
-        {empty ? EMPTY_HELP : active.help}{" "}
-        <span className="text-foreground/70">
+        <span className="text-foreground/80">
           {windowLabel} ·{" "}
           <Key series="memories">
             {`${memories} ${memories === 1 ? "memory" : "memories"}`}
           </Key>{" "}
           ·{" "}
           <Key series="documents">
-            {`${documents} document${documents === 1 ? "" : "s"}`}
+            {`${documents} source${documents === 1 ? "" : "s"}`}
           </Key>
         </span>
       </p>

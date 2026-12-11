@@ -7,22 +7,69 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { plainText, renderDocument } from "@/lib/markdown";
 import { formatWhen } from "@/lib/viz";
 import { fetchNode, fetchSource, type Stats } from "@/lib/api";
 
 type ActivityEvent = Stats["recentEvents"][number];
 
-// Muted-pastel action badges (identity also carried by the text itself).
-const ACTION_TONES: Record<string, string> = {
-  capture: "bg-[#EDF3EC] text-[#346538] dark:bg-[#1d2a1e] dark:text-[#8fbf94]",
-  ingest: "bg-[#E1F3FE] text-[#1F6C9F] dark:bg-[#16283a] dark:text-[#7fb6e0]",
-  link: "bg-[#FBF3DB] text-[#956400] dark:bg-[#2e2713] dark:text-[#d3a94e]",
-  update: "bg-[#E1F3FE] text-[#1F6C9F] dark:bg-[#16283a] dark:text-[#7fb6e0]",
-  annotate: "bg-[#EDF3EC] text-[#346538] dark:bg-[#1d2a1e] dark:text-[#8fbf94]",
-  invalidate_edge: "bg-[#FDEBEC] text-[#9F2F2D] dark:bg-[#331b1c] dark:text-[#e09393]",
+const ACTION_META: Record<string, { label: string; dotClass: string }> = {
+  capture: { label: "Saved", dotClass: "bg-[var(--cta-bg)]" },
+  create_node: { label: "Saved", dotClass: "bg-[var(--cta-bg)]" },
+  update: { label: "Updated", dotClass: "bg-foreground/60" },
+  update_node: { label: "Updated", dotClass: "bg-foreground/60" },
+  ingest: { label: "Added source", dotClass: "bg-[var(--cta-bg)]/80" },
+  link: { label: "Linked", dotClass: "bg-muted-foreground/70" },
+  annotate: { label: "Cited", dotClass: "bg-[var(--cta-bg)]/80" },
+  share: { label: "Shared", dotClass: "bg-[var(--cta-bg)]" },
+  unshare: { label: "Made private", dotClass: "bg-muted-foreground/70" },
+  invalidate_edge: { label: "Replaced", dotClass: "bg-[var(--signal)]" },
+  tombstone: { label: "Removed", dotClass: "bg-[var(--signal)]" },
+  restore: { label: "Restored", dotClass: "bg-[var(--cta-bg)]" },
 };
+
+const TARGET_LABEL: Record<string, string> = {
+  node: "Memory",
+  source: "Source",
+  edge: "Link",
+  annotation: "Citation",
+  graph_view: "View",
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CLERK_ID_RE = /^user_[a-zA-Z0-9]+$/;
+
+function formatActorLabel(actorHandle: string | null, interfaceId: string | null): string {
+  const cleanHandle = actorHandle?.trim() ?? "";
+  const cleanIface = interfaceId?.trim() ?? "";
+  const candidate =
+    cleanHandle && !UUID_RE.test(cleanHandle) && !CLERK_ID_RE.test(cleanHandle) && cleanHandle !== "local-dev"
+      ? cleanHandle
+      : cleanIface || cleanHandle;
+  if (!candidate || UUID_RE.test(candidate) || CLERK_ID_RE.test(candidate)) return "Agent";
+  const key = candidate.toLowerCase();
+  if (key === "claude-code" || key === "mcp-claude-code" || key === "claude_code") return "Claude Code";
+  if (key === "claude-desktop" || key === "mcp-claude-desktop") return "Claude Desktop";
+  if (key === "cursor" || key === "mcp-cursor") return "Cursor";
+  if (key === "codex" || key === "mcp-codex") return "Codex";
+  if (key === "mcp-http" || key === "mcp-stdio" || key === "mcp" || key === "local-stdio-agent") return "MCP Agent";
+  if (key === "http" || key === "web" || key === "dashboard") return "Dashboard";
+  if (key === "local-dev" || key === "memory-seed") return "Local agent";
+  return candidate.replace(/^mcp[-_]/i, "").replace(/[-_]+/g, " ");
+}
+
+function actionInfo(action: string): { label: string; dotClass: string } {
+  return (
+    ACTION_META[action] ?? {
+      label: action.replaceAll("_", " ").replace(/^\w/, (c) => c.toUpperCase()),
+      dotClass: "bg-muted-foreground/60",
+    }
+  );
+}
+
+function targetLabel(entityTable: string): string {
+  return TARGET_LABEL[entityTable] ?? entityTable.replaceAll("_", " ");
+}
 
 type EventDetail =
   | { kind: "loading" }
@@ -89,18 +136,13 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
         {event ? (
           <div className="flex max-h-[80vh] flex-col">
             <DialogHeader className="border-b px-5 pb-4 pt-5 text-left">
-              <DialogTitle className="flex items-center gap-3 text-sm font-medium">
-                <span
-                  className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.05em] ${
-                    ACTION_TONES[event.action] ?? "bg-muted text-muted-foreground"
-                  }`}
-                >
-                  {event.action.replaceAll("_", " ")}
-                </span>
-                <span className="text-muted-foreground">{event.entityTable}</span>
+              <DialogTitle className="flex items-center gap-2.5 text-sm font-medium">
+                <span className={`size-1.5 shrink-0 rounded-full ${actionInfo(event.action).dotClass}`} aria-hidden />
+                <span>{actionInfo(event.action).label}</span>
+                <span className="text-muted-foreground">{targetLabel(event.entityTable)}</span>
               </DialogTitle>
               <DialogDescription className="pt-1 font-mono text-[11px]">
-                {event.actorHandle ?? event.interfaceId ?? "system"} · {formatWhen(event.createdAt)} ·{" "}
+                {formatActorLabel(event.actorHandle, event.interfaceId)} · {formatWhen(event.createdAt)} ·{" "}
                 {new Date(event.createdAt).toLocaleString()}
               </DialogDescription>
             </DialogHeader>
@@ -119,8 +161,8 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
                 </p>
               ) : null}
               {detail.kind === "plain" ? (
-                <p className="font-mono text-xs text-muted-foreground">
-                  {event.entityTable} {event.entityId}
+                <p className="text-sm text-muted-foreground">
+                  {actionInfo(event.action).label} {targetLabel(event.entityTable).toLowerCase()}.
                 </p>
               ) : null}
               {detail.kind === "node" ? (
@@ -161,47 +203,46 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
   );
 }
 
-export function RecentActivity({ stats }: { stats: Stats }) {
+export function RecentActivity({ stats, limit = 6 }: { stats: Stats; limit?: number }) {
   const [selected, setSelected] = useState<ActivityEvent | null>(null);
+  const rows = stats.recentEvents.slice(0, limit);
+
+  if (rows.length === 0) {
+    return (
+      <p className="text-[13px] leading-relaxed text-muted-foreground">
+        No activity yet. Connect an agent and save your first memory to see live updates here.
+      </p>
+    );
+  }
 
   return (
     <>
-      <Table>
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead className="font-mono text-[11px] uppercase tracking-[0.08em]">Action</TableHead>
-            <TableHead className="font-mono text-[11px] uppercase tracking-[0.08em]">Target</TableHead>
-            <TableHead className="font-mono text-[11px] uppercase tracking-[0.08em]">Actor</TableHead>
-            <TableHead className="text-right font-mono text-[11px] uppercase tracking-[0.08em]">When</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {stats.recentEvents.map((event) => (
-            <TableRow
-              key={event.id}
-              onClick={() => setSelected(event)}
-              className="cursor-pointer"
-            >
-              <TableCell>
-                <span
-                  className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.05em] ${
-                    ACTION_TONES[event.action] ?? "bg-muted text-muted-foreground"
-                  }`}
-                >
-                  {event.action.replaceAll("_", " ")}
+      <ul className="divide-y divide-border/70">
+        {rows.map((event) => {
+          const info = actionInfo(event.action);
+          return (
+            <li key={event.id}>
+              <button
+                type="button"
+                onClick={() => setSelected(event)}
+                className="flex w-full items-center gap-3 py-2.5 text-left transition-colors hover:text-foreground"
+              >
+                <span className={`size-1.5 shrink-0 rounded-full ${info.dotClass}`} aria-hidden />
+                <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">
+                  <span className="font-medium">{info.label}</span>{" "}
+                  <span className="text-muted-foreground">{targetLabel(event.entityTable).toLowerCase()}</span>
                 </span>
-              </TableCell>
-              <TableCell className="text-sm text-muted-foreground">{event.entityTable}</TableCell>
-              <TableCell className="max-w-36 truncate font-mono text-xs text-muted-foreground">
-                {event.actorHandle ?? event.interfaceId ?? "system"}
-              </TableCell>
-              <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
-                {formatWhen(event.createdAt)}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+                <span className="hidden max-w-28 shrink-0 truncate text-[12px] text-muted-foreground sm:inline">
+                  {formatActorLabel(event.actorHandle, event.interfaceId)}
+                </span>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {formatWhen(event.createdAt)}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
       <EventDialog event={selected} onClose={() => setSelected(null)} />
     </>
   );

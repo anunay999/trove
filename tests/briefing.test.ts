@@ -139,11 +139,30 @@ describe("morning briefing and living topic briefs", () => {
     assert.ok(first.supersededBeliefs.some((item) => item.nodeId === oldClaim.node.id));
     assert.ok(first.openQuestions.some((item) => item.nodeId === openQuestion.node.id));
 
+    // Crisp structured digest for the Overview UI.
+    assert.ok(first.digest.tldr.length > 0 && first.digest.tldr.length <= 200);
+    assert.ok(first.digest.current.length >= 1 && first.digest.current.length <= 5);
+    const activeDigestItem = first.digest.current.find((item) => item.nodeId === activeClaim.node.id);
+    assert.ok(activeDigestItem, "expected active claim in digest.current");
+    assert.equal(activeDigestItem.cited, true);
+    assert.ok(activeDigestItem.takeaway.length > 0 && activeDigestItem.takeaway.length <= 120);
+    assert.ok(first.digest.changed.length >= 1 && first.digest.changed.length <= 3);
+    assert.equal(first.digest.changed[0]?.title, `Old refund window ${tag}`);
+    assert.equal(first.digest.changed[0]?.replacedBy, `Annual refund window ${tag}`);
+    assert.ok(first.digest.issues.length >= 1 && first.digest.issues.length <= 3);
+    assert.ok(
+      first.digest.issues.every((issue) => !issue.label.includes("reconcile_") && !issue.label.includes("_")),
+      `expected plain-English issue labels, got ${JSON.stringify(first.digest.issues)}`,
+    );
+    assert.ok(first.digest.sources.length >= 1 && first.digest.sources.length <= 4);
+    assert.equal(first.digest.sources[0]?.title, `Billing Architecture ${tag}`);
+
     const second = await buildTopicBrief(store, hub.node.id, context);
     assert.ok(second);
     assert.equal(second.cached, true);
     assert.equal(second.sourceFingerprint, first.sourceFingerprint);
     assert.equal(second.compiledAt, first.compiledAt);
+    assert.deepEqual(second.digest, first.digest);
 
     // Adding a new 1-hop memory changes the neighborhood fingerprint -> recompiles.
     await remember(
@@ -238,5 +257,44 @@ describe("morning briefing and living topic briefs", () => {
     };
     const index = renderMemoryIndex({ nodes: [hub, leaf], edges: [link] }, { now, lintFindings: [] });
     assert.doesNotMatch(index.text, /## Attention/);
+  });
+
+  it("strips markdown frontmatter and noise from topic digests and enforces concise caps", async () => {
+    const tag = `noisy${stamp}`;
+    const hub = await remember(
+      store,
+      {
+        title: `Deploy Pipeline ${tag}`,
+        type: "project",
+        summary:
+          "---\ntitle: Deploy\n---\n# Deploy Pipeline\n**Zero-downtime** rollouts use [blue-green](https://example.com/bg) switches. " +
+          "```bash\nnpm run deploy\n```\nSecond sentence confirms automated rollback on failed health checks. Third sentence should be trimmed.",
+      },
+      context,
+    );
+
+    for (let i = 1; i <= 7; i += 1) {
+      await remember(
+        store,
+        {
+          title: `Deploy rule ${i} ${tag}`,
+          type: "claim",
+          summary: `## Heading ${i}\n- **Rule ${i}** ensures \`canary\` traffic shifts safely across regions with automatic verification and zero dropped requests.`,
+          links: [{ toSlug: hub.node.slug, predicate: "part_of" }],
+        },
+        context,
+      );
+    }
+
+    const brief = await buildTopicBrief(store, hub.node.slug, context);
+    assert.ok(brief, "expected compiled topic brief");
+    assert.ok(brief.digest.tldr.length <= 200);
+    assert.doesNotMatch(brief.digest.tldr, /---|```|\*\*|#|\(https?:\/\//);
+    assert.match(brief.digest.tldr, /Zero-downtime rollouts use blue-green switches/i);
+    assert.equal(brief.digest.current.length, 5, "digest.current must cap at 5 crisp items");
+    for (const item of brief.digest.current) {
+      assert.ok(item.takeaway.length <= 120, `takeaway too long: ${item.takeaway}`);
+      assert.doesNotMatch(item.takeaway, /\*\*|`|##/);
+    }
   });
 });

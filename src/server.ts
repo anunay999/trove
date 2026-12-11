@@ -766,13 +766,15 @@ app.get("/v1/stats", async (context) => {
   const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team"]);
   if (scope instanceof Response) return scope;
   const owner = scope.team ?? scope.own;
-  const [snapshot, jobList, lintReport, sourceRows, memoryDays, eventStats] = await Promise.all([
+  const leaderboardMode = scope.choice === "team" ? "team" : "agents";
+  const [snapshot, jobList, lintReport, sourceRows, memoryDays, eventStats, leaderboard] = await Promise.all([
     store.exportGraph(owner, { includeContent: false }),
     store.jobs({ limit: 100 }, owner),
     store.lint(owner),
     store.sources({ limit: 5000 }, owner),
     store.memoryDays(owner),
     store.eventStats(owner),
+    store.leaderboard(owner, { mode: leaderboardMode, days: 30, limit: 8 }),
   ]);
 
   // Two honest readings of the same rows. Domain time answers "when is this
@@ -867,7 +869,34 @@ app.get("/v1/stats", async (context) => {
       findings: lintReport.findings.slice(0, 8),
     },
     vitality: summarizeVitality(snapshot.nodes, snapshot.edges, lintReport.findings),
+    leaderboard,
   });
+});
+
+app.get("/v1/leaderboard", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+  if (auth instanceof Response) return auth;
+  const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team"]);
+  if (scope instanceof Response) return scope;
+  const owner = scope.team ?? scope.own;
+  const rawDays = context.req.query("days");
+  const parsedDays = rawDays ? Number(rawDays) : undefined;
+  const days =
+    parsedDays !== undefined && Number.isFinite(parsedDays) && parsedDays >= 1
+      ? Math.min(365, Math.round(parsedDays))
+      : 30;
+  const rawLimit = context.req.query("limit");
+  const parsedLimit = rawLimit ? Number(rawLimit) : undefined;
+  const limit =
+    parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit >= 1
+      ? Math.min(20, Math.round(parsedLimit))
+      : 8;
+  const entries = await store.leaderboard(owner, {
+    mode: scope.choice === "team" ? "team" : "agents",
+    days,
+    limit,
+  });
+  return context.json({ scope: scope.choice, days, entries });
 });
 
 app.post("/v1/search", async (context) => {

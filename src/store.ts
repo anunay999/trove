@@ -78,6 +78,17 @@ import {
   type RawUnusedNote,
 } from "./cleanup.js";
 import { performRecall } from "./recall.js";
+import {
+  formatAgentName,
+  formatMemberName,
+  LEADERBOARD_JOB_ACTIONS,
+  LEADERBOARD_MEMORY_ACTIONS,
+  LEADERBOARD_SYSTEM_ACTORS,
+  resolveAgentKey,
+  sortLeaderboard,
+  type LeaderboardEntry,
+  type LeaderboardOptions,
+} from "./leaderboard.js";
 import { renderAgentContext, renderMarkdownProjection } from "./render.js";
 import { decodeEventCursor, encodeEventCursor, isSmokeEvent, WRITE_ACTIONS } from "./events.js";
 import { evidenceSupportScore, FUZZY_QUOTE_CANDIDATE_FLOOR, supersessionRevivedBy } from "./evidence.js";
@@ -1179,6 +1190,101 @@ export class InMemoryGraphStore implements GraphStore {
         .map(([key, count]) => ({ key, count }))
         .sort((left, right) => right.count - left.count || left.key.localeCompare(right.key)),
     };
+  }
+
+  leaderboard(
+    _context?: GraphOperationContext,
+    options: LeaderboardOptions = {},
+  ): LeaderboardEntry[] {
+    const mode = options.mode ?? "agents";
+    const days = Math.max(1, options.days ?? 30);
+    const limit = Math.max(1, Math.min(20, options.limit ?? 8));
+    const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+
+    const validEvents = this.eventLog.filter((event) => {
+      if (isSmokeEvent(event)) return false;
+      if (LEADERBOARD_JOB_ACTIONS.has(event.action)) return false;
+      const handle = (event.actorHandle ?? event.actorId ?? "").trim();
+      if (handle && LEADERBOARD_SYSTEM_ACTORS.has(handle)) return false;
+      if (mode === "team" && !handle) return false;
+      return true;
+    });
+
+    const recentEvents = validEvents.filter((event) => {
+      const ts = Date.parse(event.createdAt);
+      return Number.isFinite(ts) && ts >= cutoffMs;
+    });
+    const scopedEvents = recentEvents.length > 0 ? recentEvents : validEvents;
+
+    // Map each captured live node to the contributor key that created it so
+    // node accessCount rolls up into real recalls without N+1 queries.
+    const keyForEvent = (event: GraphEvent): { id: string; name: string; kind: "member" | "agent" } => {
+      const handle = (event.actorHandle ?? event.actorId ?? "").trim();
+      if (mode === "team") {
+        const name = formatMemberName({ handle });
+        return { id: handle || name.toLowerCase(), name, kind: "member" };
+      }
+      const rawKey = resolveAgentKey(handle, event.interfaceId);
+      const name = formatAgentName(rawKey);
+      return { id: name.toLowerCase().replace(/\s+/g, "-"), name, kind: "agent" };
+    };
+
+    const nodeCreatorKey = new Map<string, string>();
+    for (const event of validEvents) {
+      if (event.entityTable === "node" && event.action === "capture" && !nodeCreatorKey.has(event.entityId)) {
+        nodeCreatorKey.set(event.entityId, keyForEvent(event).id);
+      }
+    }
+
+    const nodeRecallsByKey = new Map<string, number>();
+    for (const [nodeId, creatorKey] of nodeCreatorKey) {
+      if (this.deletedNodeIds.has(nodeId)) continue;
+      const node = this.nodes.get(nodeId);
+      if (!node || node.accessCount <= 0) continue;
+      nodeRecallsByKey.set(creatorKey, (nodeRecallsByKey.get(creatorKey) ?? 0) + node.accessCount);
+    }
+
+    const buckets = new Map<
+      string,
+      { entry: LeaderboardEntry; days: Set<string> }
+    >();
+
+    for (const event of scopedEvents) {
+      const { id, name, kind } = keyForEvent(event);
+      let bucket = buckets.get(id);
+      if (!bucket) {
+        bucket = {
+          entry: {
+            id,
+            name,
+            kind,
+            memoriesSaved: 0,
+            recalls: nodeRecallsByKey.get(id) ?? 0,
+            sourcesAdded: 0,
+            activeDays: 0,
+            lastActiveAt: null,
+          },
+          days: new Set<string>(),
+        };
+        buckets.set(id, bucket);
+      }
+      if (LEADERBOARD_MEMORY_ACTIONS.has(event.action)) bucket.entry.memoriesSaved += 1;
+      else if (event.action === "ingest") bucket.entry.sourcesAdded += 1;
+      else if (event.action === "recall") bucket.entry.recalls += 1;
+
+      bucket.days.add(event.createdAt.slice(0, 10));
+      if (!bucket.entry.lastActiveAt || event.createdAt > bucket.entry.lastActiveAt) {
+        bucket.entry.lastActiveAt = event.createdAt;
+      }
+    }
+
+    const entries: LeaderboardEntry[] = [];
+    for (const bucket of buckets.values()) {
+      bucket.entry.activeDays = bucket.days.size;
+      entries.push(bucket.entry);
+    }
+
+    return sortLeaderboard(entries, limit);
   }
 
   lint(): GraphLintReport {

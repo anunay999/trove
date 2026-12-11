@@ -111,6 +111,38 @@ export type TopicBriefOpenQuestion = {
   message: string;
 };
 
+export type TopicBriefDigestCurrent = {
+  nodeId: string;
+  slug: string;
+  title: string;
+  takeaway: string;
+  cited: boolean;
+  updatedAt: string;
+};
+
+export type TopicBriefDigestChanged = {
+  title: string;
+  replacedBy?: string;
+};
+
+export type TopicBriefDigestIssue = {
+  title: string;
+  label: string;
+};
+
+export type TopicBriefDigestSource = {
+  sourceId: string;
+  title: string;
+};
+
+export type TopicBriefDigest = {
+  tldr: string;
+  current: TopicBriefDigestCurrent[];
+  changed: TopicBriefDigestChanged[];
+  issues: TopicBriefDigestIssue[];
+  sources: TopicBriefDigestSource[];
+};
+
 export type TopicBrief = {
   nodeId: string;
   slug: string;
@@ -124,6 +156,7 @@ export type TopicBrief = {
   cached: boolean;
   sourceFingerprint: string;
   markdown: string;
+  digest: TopicBriefDigest;
   activeBeliefs: TopicBriefItem[];
   supersededBeliefs: TopicBriefItem[];
   citations: TopicBriefCitation[];
@@ -229,10 +262,10 @@ function activityTotal(activity: MorningBriefingActivity): number {
   );
 }
 
-function windowLabel(windowHours: number): string {
-  if (windowHours <= 24) return "in the last 24h";
+function shortWindowPhrase(windowHours: number): string {
+  if (windowHours <= 24) return "today";
   const days = Math.round(windowHours / 24);
-  if (days === 7) return "in the last 7 days";
+  if (days === 7) return "this week";
   return `in the last ${days} days`;
 }
 
@@ -249,48 +282,41 @@ function composeHeadline(input: {
 }): string {
   const { nodeCount, windowHours, activity, vitality, attention } = input;
   if (nodeCount === 0) {
-    return "Your memory graph is empty — save your first durable fact from any connected agent.";
+    return "Your memory is empty — save your first note from any connected agent.";
   }
 
-  const conflicts = attention.filter(
-    (item) => item.kind === "contradiction" || item.kind === "revived_supersession" || item.kind === "duplicate",
-  ).length;
-  const fadingHubs = attention.filter((item) => item.kind === "fading_hub").length;
+  const issueCount = attention.length;
+  const activeCount = vitality.thriving + vitality.steady;
+  const span = shortWindowPhrase(windowHours);
 
-  const parts: string[] = [];
-  if (activity.newMemories > 0) parts.push(plural(activity.newMemories, "new memory", "new memories"));
-  if (activity.updatedMemories > 0) parts.push(plural(activity.updatedMemories, "update"));
-  if (activity.newSources > 0) parts.push(plural(activity.newSources, "source"));
-  if (activity.supersessions > 0) parts.push(plural(activity.supersessions, "supersession"));
-  if (activity.recalls > 0 && parts.length < 3) parts.push(plural(activity.recalls, "recalled memory", "recalled memories"));
+  const issueTail =
+    issueCount === 1
+      ? "1 needs a quick fix"
+      : issueCount > 1
+        ? `${issueCount} need a quick fix`
+        : "Everything looks clean";
 
-  const span = windowLabel(windowHours);
-
-  if (parts.length > 0) {
-    const activityPhrase =
-      parts.length === 1
-        ? parts[0]!
-        : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-    const lead = `${activityPhrase.charAt(0).toUpperCase()}${activityPhrase.slice(1)} ${span}`;
-    if (conflicts > 0) {
-      return `${lead}; ${plural(conflicts, "conflict")} need${conflicts === 1 ? "s" : ""} review.`;
-    }
-    if (fadingHubs > 0) {
-      return `${lead}, with ${plural(fadingHubs, "active hub")} starting to fade.`;
-    }
-    if (vitality.thriving > 0) {
-      return `${lead} across ${plural(vitality.thriving, "thriving memory", "thriving memories")}.`;
-    }
-    return `${lead}.`;
+  const savedCount = activity.newMemories + activity.updatedMemories;
+  if (savedCount > 0) {
+    const verb = activity.newMemories > 0 ? "saved" : "updated";
+    const count = activity.newMemories > 0 ? activity.newMemories : activity.updatedMemories;
+    return `${plural(count, "memory", "memories")} ${verb} ${span} · ${issueTail}`;
   }
 
-  if (conflicts > 0) {
-    return `Quiet ${windowHours <= 24 ? "day" : "week"} — ${plural(conflicts, "conflict")} in ${plural(nodeCount, "memory", "memories")} need${conflicts === 1 ? "s" : ""} review.`;
+  if (activity.newSources > 0) {
+    return `${plural(activity.newSources, "source")} added ${span} · ${issueTail}`;
   }
-  if (fadingHubs > 0) {
-    return `Quiet ${windowHours <= 24 ? "day" : "week"} — ${plural(vitality.steady + vitality.thriving, "active memory", "active memories")}, with ${plural(fadingHubs, "hub")} starting to fade.`;
+
+  if (activity.recalls > 0) {
+    return `${plural(activity.recalls, "memory", "memories")} recalled ${span} · ${issueTail}`;
   }
-  return `Quiet ${windowHours <= 24 ? "day" : "week"} — ${plural(nodeCount, "memory", "memories")} steady with no open conflicts.`;
+
+  if (issueCount > 0) {
+    const base = activeCount > 0 ? `${plural(activeCount, "memory", "memories")} active` : `${plural(nodeCount, "memory", "memories")} saved`;
+    return `${base} · ${issueTail}`;
+  }
+
+  return `Everything looks clean · ${plural(activeCount > 0 ? activeCount : nodeCount, "memory", "memories")} active`;
 }
 
 /**
@@ -445,10 +471,180 @@ export async function buildMorningBriefing(
   };
 }
 
+function truncateAtWord(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  const slice = text.slice(0, Math.max(1, maxLen - 1));
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(maxLen * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[,;:\-\s]+$/, "")}…`;
+}
+
+/**
+ * Strip YAML frontmatter, fenced code, headings, links, and markdown punctuation
+ * so topic digests read as crisp plain English rather than raw note dumps.
+ */
+function stripMarkdownNoise(text: string | null | undefined, maxLen = 200): string {
+  if (!text) return "";
+  const cleaned = text
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, " ")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, "")
+    .replace(/(\*\*|__|~~|`)/g, "")
+    .replace(/(^|\s)[*_]([^*_]+)[*_](?=\s|$|[.,!?;:])/g, "$1$2")
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  return truncateAtWord(cleaned, maxLen);
+}
+
+function takeSentences(text: string | null | undefined, maxSentences: number, maxLen: number): string {
+  const plain = stripMarkdownNoise(text, maxLen * 2);
+  if (!plain) return "";
+  const sentences = plain.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [plain];
+  const picked: string[] = [];
+  for (const raw of sentences) {
+    const sentence = raw.trim();
+    if (!sentence) continue;
+    const candidate = picked.length > 0 ? `${picked.join(" ")} ${sentence}` : sentence;
+    if (picked.length > 0 && candidate.length > maxLen) break;
+    picked.push(sentence);
+    if (picked.length >= maxSentences) break;
+  }
+  return truncateAtWord(picked.join(" "), maxLen);
+}
+
 function cleanLine(text: string | null | undefined, maxLen = 220): string {
-  const normalized = (text ?? "").replace(/\s+/g, " ").trim();
-  if (normalized.length <= maxLen) return normalized;
-  return `${normalized.slice(0, maxLen - 1).trimEnd()}…`;
+  return stripMarkdownNoise(text, maxLen);
+}
+
+function plainIssueLabel(kind: string): string {
+  switch (kind) {
+    case "reconcile_contradiction":
+    case "contradiction":
+      return "Conflicts with another note";
+    case "revised_after_superseded":
+    case "revived_supersession":
+      return "Edited after being replaced";
+    case "reconcile_duplicate":
+    case "duplicate":
+      return "Looks like a duplicate";
+    case "weak_evidence":
+      return "Weak source";
+    case "missing_evidence":
+      return "Needs a source";
+    case "fading_hub":
+      return "Not used recently";
+    case "question":
+      return "Open question";
+    default:
+      return "Needs review";
+  }
+}
+
+const DIGEST_VITALITY_RANK: Record<VitalityState, number> = {
+  thriving: 0,
+  steady: 1,
+  contested: 2,
+  fading: 3,
+  superseded: 4,
+};
+
+function buildTopicDigest(input: {
+  hub: GraphNode;
+  hubVitality: { state: VitalityState };
+  nodeById: Map<string, GraphNode>;
+  activeBeliefs: TopicBriefItem[];
+  supersededBeliefs: TopicBriefItem[];
+  openQuestions: TopicBriefOpenQuestion[];
+  citations: TopicBriefCitation[];
+  sourceIndexByNodeId: Map<string, number[]>;
+}): TopicBriefDigest {
+  const {
+    hub,
+    hubVitality,
+    nodeById,
+    activeBeliefs,
+    supersededBeliefs,
+    openQuestions,
+    citations,
+    sourceIndexByNodeId,
+  } = input;
+
+  let tldr = takeSentences(hub.summary, 2, 200) || takeSentences(hub.content, 2, 200);
+  if (!tldr) {
+    if (activeBeliefs.length === 1) {
+      tldr = truncateAtWord(`Tracks ${activeBeliefs[0]!.title}.`, 200);
+    } else if (activeBeliefs.length >= 2) {
+      const lead = activeBeliefs
+        .slice(0, 2)
+        .map((item) => item.title)
+        .join(" and ");
+      tldr = truncateAtWord(
+        `Covers ${lead}${activeBeliefs.length > 2 ? ` plus ${activeBeliefs.length - 2} more active notes` : ""}.`,
+        200,
+      );
+    } else {
+      tldr = "No active notes connected to this topic yet.";
+    }
+  }
+
+  const rankedCurrent = [...activeBeliefs].sort(
+    (left, right) =>
+      DIGEST_VITALITY_RANK[left.vitality] - DIGEST_VITALITY_RANK[right.vitality] ||
+      right.updatedAt.localeCompare(left.updatedAt) ||
+      left.title.localeCompare(right.title),
+  );
+
+  const current: TopicBriefDigestCurrent[] = rankedCurrent.slice(0, 5).map((item) => {
+    const rawNode = nodeById.get(item.nodeId);
+    const summaryLine = takeSentences(item.summary, 1, 120);
+    const contentLine = summaryLine ? "" : takeSentences(rawNode?.content, 1, 120);
+    const takeaway = summaryLine || contentLine || truncateAtWord(item.title, 120);
+    const cited = (sourceIndexByNodeId.get(item.nodeId)?.length ?? 0) > 0;
+    return {
+      nodeId: item.nodeId,
+      slug: item.slug,
+      title: item.title,
+      takeaway,
+      cited,
+      updatedAt: item.updatedAt,
+    };
+  });
+
+  const changed: TopicBriefDigestChanged[] = supersededBeliefs.slice(0, 3).map((item) => ({
+    title: item.title,
+    ...(item.supersededBy ? { replacedBy: item.supersededBy.title } : {}),
+  }));
+
+  const issues: TopicBriefDigestIssue[] = [];
+  const seenIssue = new Set<string>();
+  for (const q of openQuestions) {
+    if (issues.length >= 3) break;
+    const label = plainIssueLabel(q.kind);
+    const key = `${q.title.toLowerCase()}:${label}`;
+    if (seenIssue.has(key)) continue;
+    seenIssue.add(key);
+    issues.push({ title: q.title, label });
+  }
+  if (hubVitality.state === "fading" && issues.length < 3) {
+    const label = plainIssueLabel("fading_hub");
+    const key = `${hub.title.toLowerCase()}:${label}`;
+    if (!seenIssue.has(key)) {
+      issues.push({ title: hub.title, label });
+    }
+  }
+
+  const sources: TopicBriefDigestSource[] = citations.slice(0, 4).map((cite) => ({
+    sourceId: cite.sourceId,
+    title: stripMarkdownNoise(cite.title, 80) || "Cited source",
+  }));
+
+  return { tldr, current, changed, issues, sources };
 }
 
 function computeTopicBriefFingerprint(input: {
@@ -460,7 +656,7 @@ function computeTopicBriefFingerprint(input: {
   evidenceMap: Map<string, TextUnit[]>;
 }): string {
   const payload = {
-    v: 1,
+    v: 2,
     hub: {
       id: input.hub.id,
       revisionId: input.hub.revisionId,
@@ -507,7 +703,7 @@ function computeTopicBriefFingerprint(input: {
 
 function renderTopicBriefMarkdown(input: {
   hub: GraphNode;
-  hubVitality: { state: VitalityState; reason: string };
+  digest: TopicBriefDigest;
   activeBeliefs: TopicBriefItem[];
   supersededBeliefs: TopicBriefItem[];
   citations: TopicBriefCitation[];
@@ -516,7 +712,7 @@ function renderTopicBriefMarkdown(input: {
 }): string {
   const {
     hub,
-    hubVitality,
+    digest,
     activeBeliefs,
     supersededBeliefs,
     citations,
@@ -527,58 +723,44 @@ function renderTopicBriefMarkdown(input: {
   const lines: string[] = [
     `# ${hub.title}`,
     "",
-    `_${hub.type} · ${hubVitality.state} (${hubVitality.reason}) · ${activeBeliefs.length} active belief${activeBeliefs.length === 1 ? "" : "s"}${supersededBeliefs.length > 0 ? `, ${supersededBeliefs.length} superseded` : ""}_`,
-    "",
     "## Summary",
+    digest.tldr,
   ];
-
-  const hubSummary = cleanLine(hub.summary ?? hub.content, 480);
-  const hubCites = sourceIndexByNodeId.get(hub.id) ?? [];
-  const hubCiteTag = hubCites.length > 0 ? ` ${hubCites.map((idx) => `[${idx}]`).join("")}` : "";
-  if (hubSummary) {
-    lines.push(`${hubSummary}${hubCiteTag}`);
-  } else if (activeBeliefs.length > 0) {
-    lines.push(
-      `Hub tracking ${activeBeliefs.length} active connected belief${activeBeliefs.length === 1 ? "" : "s"} as of ${hub.updatedAt.slice(0, 10)}.`,
-    );
-  } else {
-    lines.push("No summary or connected beliefs recorded yet.");
-  }
 
   if (activeBeliefs.length > 0) {
     lines.push("", "## Active beliefs");
-    for (const item of activeBeliefs) {
+    for (const item of activeBeliefs.slice(0, 8)) {
       const cites = sourceIndexByNodeId.get(item.nodeId) ?? [];
-      const citeSuffix = cites.length > 0 ? ` ${cites.map((idx) => `[${idx}]`).join("")}` : " _(agent inference)_";
-      const summaryText = item.summary ? ` — ${cleanLine(item.summary, 200)}` : "";
-      const vitalityTag = item.vitality === "contested" ? " `[contested]`" : item.vitality === "fading" ? " `[fading]`" : "";
-      lines.push(`- **${item.title}** (\`${item.slug}\`, _${item.predicate}_)${vitalityTag}${summaryText}${citeSuffix}`);
+      const citeSuffix = cites.length > 0 ? ` ${cites.map((idx) => `[${idx}]`).join("")}` : "";
+      const takeaway = takeSentences(item.summary, 1, 120);
+      const summaryText =
+        takeaway && takeaway.toLowerCase() !== item.title.toLowerCase() ? ` — ${takeaway}` : "";
+      lines.push(`- **${item.title}**${summaryText}${citeSuffix}`);
     }
   }
 
   if (supersededBeliefs.length > 0) {
     lines.push("", "## Superseded history");
-    for (const item of supersededBeliefs) {
+    for (const item of supersededBeliefs.slice(0, 5)) {
       const replacement = item.supersededBy
-        ? ` — superseded by **${item.supersededBy.title}** (\`${item.supersededBy.slug}\`)`
-        : " — superseded";
-      lines.push(`- ~~${item.title}~~ (\`${item.slug}\`)${replacement}`);
+        ? ` → replaced by **${item.supersededBy.title}**`
+        : " — replaced";
+      lines.push(`- ~~${item.title}~~${replacement}`);
     }
   }
 
   if (openQuestions.length > 0) {
     lines.push("", "## Open questions & conflicts");
-    for (const item of openQuestions) {
-      lines.push(`- **${item.title}** (\`${item.slug}\`): ${cleanLine(item.message, 220)}`);
+    for (const item of openQuestions.slice(0, 5)) {
+      lines.push(`- **${item.title}**: ${plainIssueLabel(item.kind)}`);
     }
   }
 
   if (citations.length > 0) {
     lines.push("", "## Sources");
-    citations.forEach((cite, index) => {
-      const location = cite.uri ? ` — ${cite.uri}` : "";
-      const excerpt = cite.excerpt ? `\n  > ${cleanLine(cite.excerpt, 180)}` : "";
-      lines.push(`${index + 1}. **${cite.title}** (${cite.kind})${location}${excerpt}`);
+    citations.slice(0, 6).forEach((cite, index) => {
+      const title = stripMarkdownNoise(cite.title, 80) || "Cited source";
+      lines.push(`${index + 1}. **${title}**`);
     });
   }
 
@@ -836,6 +1018,17 @@ export async function buildTopicBrief(
     }
   }
 
+  const digest = buildTopicDigest({
+    hub,
+    hubVitality,
+    nodeById,
+    activeBeliefs,
+    supersededBeliefs,
+    openQuestions,
+    citations,
+    sourceIndexByNodeId,
+  });
+
   const scope = ownerScope(context);
   const cacheOwnerId = scope.scoped && scope.ownerId ? scope.ownerId : "";
   const sourceFingerprint = computeTopicBriefFingerprint({
@@ -865,6 +1058,7 @@ export async function buildTopicBrief(
       cached: true,
       sourceFingerprint,
       markdown: cachedEntry.markdown,
+      digest,
       activeBeliefs,
       supersededBeliefs,
       citations,
@@ -874,7 +1068,7 @@ export async function buildTopicBrief(
 
   const markdown = renderTopicBriefMarkdown({
     hub,
-    hubVitality,
+    digest,
     activeBeliefs,
     supersededBeliefs,
     citations,
@@ -910,6 +1104,7 @@ export async function buildTopicBrief(
     cached: false,
     sourceFingerprint,
     markdown,
+    digest,
     activeBeliefs,
     supersededBeliefs,
     citations,

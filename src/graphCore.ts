@@ -32,6 +32,9 @@ import type {
   UpdateInput,
 } from "./contracts.js";
 import type { TemporalScope } from "./temporalScope.js";
+import type { LeaderboardEntry, LeaderboardOptions } from "./leaderboard.js";
+
+export type { LeaderboardEntry, LeaderboardOptions };
 
 export type MaybePromise<T> = T | Promise<T>;
 
@@ -613,6 +616,8 @@ export type GraphStore = {
   timeline(context?: GraphOperationContext): MaybePromise<GraphEvent[]>;
   events(input?: EventFeedInput, context?: GraphOperationContext): MaybePromise<GraphEventFeed>;
   eventStats(context?: GraphOperationContext): MaybePromise<GraphEventStats>;
+  /** Aggregated contributor/agent activity leaderboard (single SQL rollup in Postgres). */
+  leaderboard(context?: GraphOperationContext, options?: LeaderboardOptions): MaybePromise<LeaderboardEntry[]>;
   /** UTC day buckets of first-written memories, ascending; empty days absent. */
   memoryDays(context?: GraphOperationContext): MaybePromise<MemoryDay[]>;
   lint(context?: GraphOperationContext): MaybePromise<GraphLintReport>;

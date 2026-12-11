@@ -54,6 +54,17 @@ export type Scope = "mine" | "team" | "all";
 
 export type CountRow = { key: string; count: number };
 
+export type LeaderboardEntry = {
+  id: string;
+  name: string;
+  kind: "member" | "agent";
+  memoriesSaved: number;
+  recalls: number;
+  sourcesAdded: number;
+  activeDays: number;
+  lastActiveAt: string | null;
+};
+
 export type Stats = {
   totals: {
     nodes: number;
@@ -125,6 +136,7 @@ export type Stats = {
       message: string;
     }>;
   };
+  leaderboard?: LeaderboardEntry[];
 };
 
 export type TextUnitEvidence = {
@@ -257,6 +269,30 @@ export type MorningBriefing = {
   }>;
 };
 
+export type TopicBriefDigest = {
+  tldr: string;
+  current: Array<{
+    nodeId: string;
+    slug: string;
+    title: string;
+    takeaway: string;
+    cited: boolean;
+    updatedAt: string;
+  }>;
+  changed: Array<{
+    title: string;
+    replacedBy?: string;
+  }>;
+  issues: Array<{
+    title: string;
+    label: string;
+  }>;
+  sources: Array<{
+    sourceId: string;
+    title: string;
+  }>;
+};
+
 export type TopicBrief = {
   nodeId: string;
   slug: string;
@@ -270,6 +306,7 @@ export type TopicBrief = {
   cached: boolean;
   sourceFingerprint: string;
   markdown: string;
+  digest?: TopicBriefDigest;
   activeBeliefs: Array<{
     nodeId: string;
     slug: string;
@@ -324,6 +361,11 @@ export const fetchBriefing = (scope: Exclude<Scope, "all"> = "mine"): Promise<Mo
 
 export const fetchTopicBrief = (slug: string, scope: Exclude<Scope, "all"> = "mine"): Promise<TopicBrief> =>
   getJson<TopicBrief>(scoped(`/v1/briefs/${encodeURIComponent(slug)}`, scope));
+
+export const fetchLeaderboard = (
+  scope: Exclude<Scope, "all"> = "mine",
+): Promise<{ scope: Exclude<Scope, "all">; days: number; entries: LeaderboardEntry[] }> =>
+  getJson(scoped("/v1/leaderboard", scope));
 
 /**
  * Subscribe to the live SSE event stream using fetch + authHeaders (EventSource
