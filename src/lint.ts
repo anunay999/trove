@@ -73,7 +73,25 @@ export type LintData = {
   cited: Array<{ id: string; title: string; nodeText: string; units: string[] }>;
   revivedSupersessions: Array<{ edgeId: string; fromTitle: string; toTitle: string }>;
   reconcileFlags: Array<{ code: ReconcileFlagCode; node: { id: string; title: string; slug: string }; other: { id: string; title: string; slug: string }; detail: string }>;
+  /** Reconcile jobs in the last day, and how many could not reach their judge. Absent where jobs are not kept. */
+  judgeRuns?: { total: number; unavailable: number };
 };
+
+/**
+ * The judge failing on most writes is an outage, not a fallback: it failed on
+ * every write for months while each job still succeeded and nothing said so.
+ */
+export function judgeOutageFinding(runs: { total: number; unavailable: number } | undefined): GraphLintFinding[] {
+  if (!runs || runs.total < 3 || runs.unavailable * 2 <= runs.total) return [];
+  return [{
+    severity: "warning",
+    code: "judge_unavailable",
+    count: runs.unavailable,
+    message:
+      `The reconcile judge could not be reached on ${runs.unavailable} of ${runs.total} writes in the last day, ` +
+      "so new notes are not checked for duplicates or supersessions. Check the LLM provider key (src/llmProvider.ts).",
+  }];
+}
 
 export function buildLintReport(data: LintData): GraphLintReport {
   const cap = <T>(rows: T[]) => rows.slice(0, LINT_FINDING_LIMIT);
@@ -105,6 +123,7 @@ export function buildLintReport(data: LintData): GraphLintReport {
     })),
     ...cap(data.revivedSupersessions).map(revisedAfterSupersededFinding),
     ...cap(data.reconcileFlags).map(reconcileLintFinding),
+    ...judgeOutageFinding(data.judgeRuns),
   ];
   return {
     generatedAt: new Date().toISOString(),
