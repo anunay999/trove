@@ -35,7 +35,7 @@ Rules:
 ## Components
 
 - **Bencho blocks** (`web/src/components/bencho/`), restated in Trove tokens: Copy field (`CopyCommand`), FAQ accordion (`Faq`), Tick and Glint sounds (`sounds.ts`, silent under reduced motion).
-- **Memory pool** (`web/src/components/landing/MemoryPool.tsx`): the landing hero. Facts are set as type on dark water and refracted through a real ripple simulation (WebGL, flat 2D fallback). The water moves only on story events: a drop of light falls and a fact surfaces (Remember), a correction lands on an old fact and pushes it underneath in amber (Update), a typed question sends one ring that dims everything but the answer (Recall). No dots, no tags, no idle rain. The pointer leaves a faint wake; the early-access form ripples it through `rippleHero()`.
+- **Handoff** (`web/src/components/landing/Handoff.tsx`): the landing hero. One agent is told a fact; Trove stores the distilled version with its source and strikes (never deletes) the old belief; days later a different agent asks and gets the answer in milliseconds with the receipt. Three scenes rotate. Hard edges (4 to 6px radii), hairlines, mono uppercase only for agent names, times and counts, snappy 140 to 300ms transitions.
 - **Graph modes** (`web/src/pages/GraphView.tsx`): a sliding Graph / Rings / 3D switch. **Rings** (`web/src/components/Rings.tsx`) is a radial tree around one note, adapted from Bencho's network graph.
 - **Ask the graph** (`web/src/components/GraphChat.tsx`, `chat.css`): Bencho AI chat input, Thinking trace and Cited answer. Citation chips are numbered in order of first appearance. Hovering one lifts a card and lights the node.
 
@@ -43,7 +43,7 @@ Rules:
 
 - Easing: `cubic-bezier(0.22, 1, 0.36, 1)` for anything that settles; linear only for progress fills and shimmer.
 - Durations: 150 to 250ms for state, 400 to 900ms for arrivals.
-- Every animation has a reduced-motion path: the pool shows the answered state as one still frame, the Rings flow and halo stop, the chat drops its blur-in.
+- Every animation has a reduced-motion path: the hero shows the answered state of the first scene, the Rings flow and halo stop, the chat drops its blur-in.
 
 ## Copy
 

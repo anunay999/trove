@@ -2,7 +2,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { ArrowUpRight } from "lucide-react";
 import { AgentLogos } from "@/components/AgentLogos";
 import { WaitlistForm } from "@/components/WaitlistForm";
-import { MemoryPool } from "@/components/landing/MemoryPool";
+import { Handoff } from "@/components/landing/Handoff";
 import { CopyCommand } from "@/components/bencho/CopyCommand";
 import { Faq } from "@/components/bencho/Faq";
 import { COMPARISON, DEFINITION, FAQ, PILLARS, SITE, STEPS, VERBS } from "@/content/landing";
@@ -80,7 +80,7 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
         </div>
 
         <motion.div {...enter(2)} className="min-w-0">
-          <MemoryPool />
+          <Handoff />
         </motion.div>
       </section>
 
