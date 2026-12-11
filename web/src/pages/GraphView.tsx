@@ -195,9 +195,9 @@ export function GraphView({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const graphRef = useRef<any>(null);
   const graph3DRef = useRef<Graph3DHandle>(null);
-  const [mode, setMode] = useState<"2d" | "rings" | "3d">("2d");
+  const [mode, setMode] = useState<"2d" | "rings" | "3d">("rings");
   const [threeDError, setThreeDError] = useState(false);
-  const on3DFailure = useCallback(() => { setMode("2d"); setThreeDError(true); }, []);
+  const on3DFailure = useCallback(() => { setMode("rings"); setThreeDError(true); }, []);
   const searchRef = useRef<HTMLInputElement>(null);
   const frameLabels = useRef<Array<{ text: string; x: number; y: number; priority: number; degree: number }>>([]);
   const didFitRef = useRef(false);
@@ -1307,8 +1307,8 @@ export function GraphView({
 }
 
 const MODES = [
-  { value: "2d", label: "Graph", hint: "Everything, laid out by its links" },
   { value: "rings", label: "Rings", hint: "One note and what it touches, in hops" },
+  { value: "2d", label: "Graph", hint: "Everything, laid out by its links" },
   { value: "3d", label: "3D", hint: "The whole graph in space" },
 ] as const;
 
