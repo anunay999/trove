@@ -86,7 +86,7 @@ import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
 import { buildMorningBriefing, buildTopicBrief } from "./briefing.js";
 import { createLiveEventStreamResponse, publishLiveEvent } from "./liveEvents.js";
-import { classifyGraphVitality, summarizeVitality } from "./vitality.js";
+import { buildCompositionSwarm, buildVitalitySwarm, classifyGraphVitality } from "./vitality.js";
 import { sourceDaySeries } from "./sourceStats.js";
 import { jobResultAs } from "./jobResults.js";
 import { flushTracing, startTracing, tracingEnabled } from "./tracing.js";
@@ -819,12 +819,13 @@ app.get("/v1/stats", async (context) => {
   if (scope instanceof Response) return scope;
   const owner = scope.team ?? scope.own;
   const leaderboardMode = scope.choice === "team" ? "team" : "agents";
-  const [snapshot, jobList, lintReport, sourceRows, memoryDays, eventStats, leaderboard] = await Promise.all([
+  const [snapshot, jobList, lintReport, sourceRows, memoryDays, memoryTimestamps, eventStats, leaderboard] = await Promise.all([
     store.exportGraph(owner, { includeContent: false }),
     store.jobs({ limit: 100 }, owner),
     store.lint(owner),
     store.sources({ limit: 5000 }, owner),
     store.memoryDays(owner),
+    store.memoryTimestamps(owner),
     store.eventStats(owner),
     store.leaderboard(owner, { mode: leaderboardMode, days: 30, limit: 8 }),
   ]);
@@ -887,6 +888,9 @@ app.get("/v1/stats", async (context) => {
   }
   recentEvents.splice(12);
 
+  const statsNow = new Date();
+  const vitalityResult = classifyGraphVitality(snapshot.nodes, snapshot.edges, lintReport.findings, statsNow);
+
   return context.json({
     totals: {
       nodes: snapshot.nodes.length,
@@ -920,7 +924,9 @@ app.get("/v1/stats", async (context) => {
       summary: lintReport.summary,
       findings: lintReport.findings.slice(0, 8),
     },
-    vitality: summarizeVitality(snapshot.nodes, snapshot.edges, lintReport.findings),
+    vitality: vitalityResult.summary,
+    compositionSwarm: buildCompositionSwarm(memoryTimestamps, statsNow),
+    vitalitySwarm: buildVitalitySwarm(vitalityResult.byNodeId),
     leaderboard,
   });
 });

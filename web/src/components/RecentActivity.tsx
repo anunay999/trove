@@ -1,4 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Archive,
+  FileText,
+  Link2,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -11,22 +21,41 @@ import { plainText, renderDocument } from "@/lib/markdown";
 import { formatWhen } from "@/lib/viz";
 import { fetchNode, fetchSource, type Stats } from "@/lib/api";
 
-type ActivityEvent = Stats["recentEvents"][number];
+export type ActivityEvent = Stats["recentEvents"][number];
 
-const ACTION_META: Record<string, { label: string; dotClass: string }> = {
-  capture: { label: "Saved", dotClass: "bg-[var(--cta-bg)]" },
-  create_node: { label: "Saved", dotClass: "bg-[var(--cta-bg)]" },
-  update: { label: "Updated", dotClass: "bg-foreground/60" },
-  update_node: { label: "Updated", dotClass: "bg-foreground/60" },
-  ingest: { label: "Added source", dotClass: "bg-[var(--cta-bg)]/80" },
-  link: { label: "Linked", dotClass: "bg-muted-foreground/70" },
-  annotate: { label: "Cited", dotClass: "bg-[var(--cta-bg)]/80" },
-  share: { label: "Shared", dotClass: "bg-[var(--cta-bg)]" },
-  unshare: { label: "Made private", dotClass: "bg-muted-foreground/70" },
-  invalidate_edge: { label: "Replaced", dotClass: "bg-[var(--signal)]" },
-  tombstone: { label: "Removed", dotClass: "bg-[var(--signal)]" },
-  restore: { label: "Restored", dotClass: "bg-[var(--cta-bg)]" },
+type ActionCategory = "all" | "saved" | "updated" | "linked" | "sources";
+type ActionTone = "emerald" | "amber" | "neutral";
+
+interface ActionMeta {
+  verb: string;
+  label: string;
+  category: Exclude<ActionCategory, "all">;
+  tone: ActionTone;
+  icon: LucideIcon;
+}
+
+const ACTION_META: Record<string, ActionMeta> = {
+  capture: { verb: "SAVED", label: "Saved", category: "saved", tone: "emerald", icon: Plus },
+  create_node: { verb: "SAVED", label: "Saved", category: "saved", tone: "emerald", icon: Plus },
+  restore: { verb: "RESTORED", label: "Restored", category: "saved", tone: "emerald", icon: Plus },
+  update: { verb: "UPDATED", label: "Updated", category: "updated", tone: "neutral", icon: RefreshCw },
+  update_node: { verb: "UPDATED", label: "Updated", category: "updated", tone: "neutral", icon: RefreshCw },
+  share: { verb: "SHARED", label: "Shared", category: "updated", tone: "emerald", icon: RefreshCw },
+  unshare: { verb: "PRIVATE", label: "Made private", category: "updated", tone: "neutral", icon: RefreshCw },
+  link: { verb: "LINKED", label: "Linked", category: "linked", tone: "neutral", icon: Link2 },
+  ingest: { verb: "INGESTED", label: "Added source", category: "sources", tone: "emerald", icon: FileText },
+  annotate: { verb: "CITED", label: "Cited", category: "sources", tone: "emerald", icon: FileText },
+  invalidate_edge: { verb: "REPLACED", label: "Replaced", category: "updated", tone: "amber", icon: Archive },
+  tombstone: { verb: "REMOVED", label: "Removed", category: "updated", tone: "amber", icon: Archive },
 };
+
+const FILTER_OPTIONS: ReadonlyArray<{ id: ActionCategory; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "saved", label: "Saved" },
+  { id: "updated", label: "Updated" },
+  { id: "linked", label: "Linked" },
+  { id: "sources", label: "Sources" },
+];
 
 const TARGET_LABEL: Record<string, string> = {
   node: "Memory",
@@ -58,17 +87,39 @@ function formatActorLabel(actorHandle: string | null, interfaceId: string | null
   return candidate.replace(/^mcp[-_]/i, "").replace(/[-_]+/g, " ");
 }
 
-function actionInfo(action: string): { label: string; dotClass: string } {
+function actionInfo(action: string): ActionMeta {
   return (
     ACTION_META[action] ?? {
+      verb: action.replaceAll("_", " ").toUpperCase(),
       label: action.replaceAll("_", " ").replace(/^\w/, (c) => c.toUpperCase()),
-      dotClass: "bg-muted-foreground/60",
+      category: "updated",
+      tone: "neutral",
+      icon: RefreshCw,
     }
   );
 }
 
 function targetLabel(entityTable: string): string {
   return TARGET_LABEL[entityTable] ?? entityTable.replaceAll("_", " ");
+}
+
+function toneClasses(tone: ActionTone): { badge: string; icon: string } {
+  if (tone === "amber") {
+    return {
+      badge: "border-[var(--signal)]/30 bg-[var(--signal)]/10 text-[var(--signal)]",
+      icon: "text-[var(--signal)]",
+    };
+  }
+  if (tone === "emerald") {
+    return {
+      badge: "border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 text-[var(--cta-bg)]",
+      icon: "text-[var(--cta-bg)]",
+    };
+  }
+  return {
+    badge: "border-border bg-secondary/70 text-muted-foreground",
+    icon: "text-muted-foreground",
+  };
 }
 
 type EventDetail =
@@ -130,16 +181,24 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
     };
   }, [event]);
 
+  const info = event ? actionInfo(event.action) : null;
+  const styles = info ? toneClasses(info.tone) : null;
+  const Icon = info?.icon ?? RefreshCw;
+
   return (
     <Dialog open={event !== null} onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <DialogContent className="max-h-[80vh] gap-0 overflow-hidden rounded-lg border bg-card p-0 shadow-none sm:max-w-xl">
-        {event ? (
+        {event && info && styles ? (
           <div className="flex max-h-[80vh] flex-col">
             <DialogHeader className="border-b px-5 pb-4 pt-5 text-left">
-              <DialogTitle className="flex items-center gap-2.5 text-sm font-medium">
-                <span className={`size-1.5 shrink-0 rounded-full ${actionInfo(event.action).dotClass}`} aria-hidden />
-                <span>{actionInfo(event.action).label}</span>
-                <span className="text-muted-foreground">{targetLabel(event.entityTable)}</span>
+              <DialogTitle className="flex items-center gap-2 text-sm font-medium">
+                <Icon className={`size-3.5 shrink-0 ${styles.icon}`} aria-hidden />
+                <span
+                  className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] ${styles.badge}`}
+                >
+                  {info.verb}
+                </span>
+                <span className="text-foreground">{targetLabel(event.entityTable)}</span>
               </DialogTitle>
               <DialogDescription className="pt-1 font-mono text-[11px]">
                 {formatActorLabel(event.actorHandle, event.interfaceId)} · {formatWhen(event.createdAt)} ·{" "}
@@ -162,7 +221,7 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
               ) : null}
               {detail.kind === "plain" ? (
                 <p className="text-sm text-muted-foreground">
-                  {actionInfo(event.action).label} {targetLabel(event.entityTable).toLowerCase()}.
+                  {info.label} {targetLabel(event.entityTable).toLowerCase()}.
                 </p>
               ) : null}
               {detail.kind === "node" ? (
@@ -203,11 +262,47 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
   );
 }
 
-export function RecentActivity({ stats, limit = 6 }: { stats: Stats; limit?: number }) {
-  const [selected, setSelected] = useState<ActivityEvent | null>(null);
-  const rows = stats.recentEvents.slice(0, limit);
+const EMPTY_EVENTS: ActivityEvent[] = [];
 
-  if (rows.length === 0) {
+export function RecentActivity({
+  stats,
+  events,
+  limit,
+  expanded = false,
+}: {
+  stats?: Stats;
+  events?: ActivityEvent[];
+  limit?: number;
+  expanded?: boolean;
+}) {
+  const [selected, setSelected] = useState<ActivityEvent | null>(null);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<ActionCategory>("all");
+
+  const sourceEvents = events ?? stats?.recentEvents ?? EMPTY_EVENTS;
+  const effectiveLimit = limit ?? (expanded ? 25 : 6);
+
+  const filtered = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    return sourceEvents
+      .filter((event) => {
+        const info = actionInfo(event.action);
+        if (expanded && category !== "all" && info.category !== category) return false;
+        if (!expanded || !normalized) return true;
+        const actor = formatActorLabel(event.actorHandle, event.interfaceId).toLowerCase();
+        const target = targetLabel(event.entityTable).toLowerCase();
+        return (
+          info.verb.toLowerCase().includes(normalized) ||
+          info.label.toLowerCase().includes(normalized) ||
+          target.includes(normalized) ||
+          actor.includes(normalized) ||
+          event.entityId.toLowerCase().includes(normalized)
+        );
+      })
+      .slice(0, effectiveLimit);
+  }, [sourceEvents, expanded, category, query, effectiveLimit]);
+
+  if (sourceEvents.length === 0) {
     return (
       <p className="text-[13px] leading-relaxed text-muted-foreground">
         No activity yet. Connect an agent and save your first memory to see live updates here.
@@ -217,34 +312,111 @@ export function RecentActivity({ stats, limit = 6 }: { stats: Stats; limit?: num
 
   return (
     <>
-      <ul className="divide-y divide-border/70">
-        {rows.map((event) => {
-          const info = actionInfo(event.action);
-          return (
-            <li key={event.id}>
+      {expanded ? (
+        <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1 sm:max-w-xs">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
+            <input
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Filter by action, target, or agent…"
+              aria-label="Filter activity events"
+              className="h-8 w-full rounded-md border bg-background pl-8 pr-7 text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
+            />
+            {query ? (
               <button
                 type="button"
-                onClick={() => setSelected(event)}
-                className="flex w-full items-center gap-3 py-2.5 text-left transition-colors hover:text-foreground"
+                onClick={() => setQuery("")}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               >
-                <span className={`size-1.5 shrink-0 rounded-full ${info.dotClass}`} aria-hidden />
-                <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">
-                  <span className="font-medium">{info.label}</span>{" "}
-                  <span className="text-muted-foreground">{targetLabel(event.entityTable).toLowerCase()}</span>
-                </span>
-                <span className="hidden max-w-28 shrink-0 truncate text-[12px] text-muted-foreground sm:inline">
-                  {formatActorLabel(event.actorHandle, event.interfaceId)}
-                </span>
-                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {formatWhen(event.createdAt)}
-                </span>
+                <X className="size-3.5" aria-hidden />
               </button>
-            </li>
-          );
-        })}
-      </ul>
+            ) : null}
+          </div>
+          <div role="tablist" aria-label="Filter activity category" className="flex flex-wrap items-center gap-1">
+            {FILTER_OPTIONS.map((option) => {
+              const active = category === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setCategory(option.id)}
+                  className={`rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                    active
+                      ? "border-foreground/30 bg-secondary text-foreground"
+                      : "border-transparent text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {filtered.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed px-4 py-6 text-[13px] text-muted-foreground">
+          <span>No matching activity events.</span>
+          <button
+            type="button"
+            onClick={() => {
+              setQuery("");
+              setCategory("all");
+            }}
+            className="font-mono text-[11px] uppercase tracking-[0.06em] text-foreground underline-offset-4 hover:underline"
+          >
+            Reset filters
+          </button>
+        </div>
+      ) : (
+        <ul className="divide-y divide-border/70">
+          {filtered.map((event) => {
+            const info = actionInfo(event.action);
+            const styles = toneClasses(info.tone);
+            const Icon = info.icon;
+            const actor = formatActorLabel(event.actorHandle, event.interfaceId);
+            return (
+              <li key={event.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelected(event)}
+                  className="group flex w-full items-center gap-3 py-2.5 text-left transition-colors hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <Icon className={`size-3.5 shrink-0 ${styles.icon}`} aria-hidden />
+                  <span
+                    className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] ${styles.badge}`}
+                  >
+                    {info.verb}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">
+                    <span className="font-medium">{targetLabel(event.entityTable)}</span>
+                    {expanded && event.entityId ? (
+                      <span className="ml-2 hidden font-mono text-[11px] text-muted-foreground sm:inline">
+                        {event.entityId.slice(0, 8)}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="hidden max-w-32 shrink-0 truncate font-mono text-[11.5px] text-muted-foreground sm:inline">
+                    {actor}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {formatWhen(event.createdAt)}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       <EventDialog event={selected} onClose={() => setSelected(null)} />
     </>
   );
 }
-

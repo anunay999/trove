@@ -39,7 +39,7 @@ import {
   reciprocalRankFusion,
   reportSearchArm,
 } from "./retrievalPolicy.js";
-import { isTextUnit, ownerScope, type OwnerScope, type SearchObserver, sha256, EdgeValidityConflictError, UnknownEvidenceReferenceError, type CleanupCandidatesResult, type DeleteSourcesResult, type ReconcileFlag, type ReconcileFlagCode, type GraphEvent, type GraphEventFeed, type EmbeddingCounts, type GraphEventStats, type MemoryDay, type GraphJob, type GraphOperationContext, type ShareableResult, type SimilarNote, type SpaceMoveResult, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodResult, type ProjectResult, type ReadResult, type RefreshEmbeddingsResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch, type TopicBriefCacheEntry } from "./graphCore.js";
+import { isTextUnit, ownerScope, type OwnerScope, type SearchObserver, sha256, EdgeValidityConflictError, UnknownEvidenceReferenceError, type CleanupCandidatesResult, type DeleteSourcesResult, type ReconcileFlag, type ReconcileFlagCode, type GraphEvent, type GraphEventFeed, type EmbeddingCounts, type GraphEventStats, type MemoryDay, type MemoryTimestamp, type GraphJob, type GraphOperationContext, type ShareableResult, type SimilarNote, type SpaceMoveResult, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodResult, type ProjectResult, type ReadResult, type RefreshEmbeddingsResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch, type TopicBriefCacheEntry } from "./graphCore.js";
 import {
   CLEANUP_MAX_NOTES,
   CLEANUP_MAX_SOURCES,
@@ -2475,6 +2475,23 @@ export class PgGraphStore implements GraphStore {
       [!scope.scoped, scope.ownerId],
     );
     return result.rows.map((row) => ({ date: String(row.date), memories: Number(row.memories) }));
+  }
+
+  async memoryTimestamps(context?: GraphOperationContext): Promise<MemoryTimestamp[]> {
+    const scope = ownerScope(context);
+    const result = await this.pool.query(
+      `select id, type, created_at
+       from node
+       where deleted_at is null
+         and ($1 or owner_id = $2)
+       order by created_at asc, id asc`,
+      [!scope.scoped, scope.ownerId],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      type: row.type as MemoryTimestamp["type"],
+      createdAt: toIso(row.created_at),
+    }));
   }
 
   async lint(context?: GraphOperationContext): Promise<GraphLintReport> {

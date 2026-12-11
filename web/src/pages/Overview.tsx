@@ -1,19 +1,29 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowRight, Check, Copy, GitFork, Plug, Sparkles, X } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  CheckCircle2,
+  GitFork,
+  Plug,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { WritesChart } from "@/components/WritesChart";
-import { RecentActivity } from "@/components/RecentActivity";
+import { ConnectAgentsGrid } from "@/components/bencho/ConnectAgentsGrid";
+import { TopicDigestViewer } from "@/components/TopicDigestViewer";
 import { RollingNumber } from "@/components/StatTile";
+import "@/components/writes-chart.css";
 import { formatWhen } from "@/lib/viz";
 import {
   fetchBriefing,
   fetchTopicBrief,
-  type LeaderboardEntry,
   type MorningBriefing,
   type Scope,
   type Stats,
   type TopicBrief,
-  type TopicBriefDigest,
   type VitalityAttentionKind,
   type VitalityCounts,
   type VitalityState,
@@ -25,32 +35,12 @@ const SKILLS_INSTALL = "npx skills add anunay999/trove -g";
 const MCP_URL = `${window.location.protocol}//${window.location.host.replace(/^app\./, "")}/mcp`;
 const CURATE_SKILL_URL = `${window.location.protocol}//${window.location.host.replace(/^app\./, "")}/skills/trove-curate.md`;
 
-const STATUS_META: Record<VitalityState, { label: string; dotClass: string; badgeClass: string }> = {
-  thriving: {
-    label: "Active",
-    dotClass: "bg-[var(--cta-bg)]",
-    badgeClass: "border-[var(--cta-bg)]/35 bg-[var(--cta-bg)]/10 text-[var(--cta-bg)]",
-  },
-  steady: {
-    label: "Active",
-    dotClass: "bg-[var(--cta-bg)]/70",
-    badgeClass: "border-border bg-secondary/60 text-foreground",
-  },
-  fading: {
-    label: "Going stale",
-    dotClass: "bg-[var(--signal)]",
-    badgeClass: "border-[var(--signal)]/35 bg-[var(--signal)]/10 text-[var(--signal)]",
-  },
-  contested: {
-    label: "Needs review",
-    dotClass: "bg-[var(--signal)]",
-    badgeClass: "border-[var(--signal)]/35 bg-[var(--signal)]/10 text-[var(--signal)]",
-  },
-  superseded: {
-    label: "Replaced",
-    dotClass: "bg-[var(--signal)]/70",
-    badgeClass: "border-[var(--signal)]/30 bg-[var(--signal)]/10 text-[var(--signal)]",
-  },
+const VITALITY_BAR: Record<VitalityState, { barClass: string; warningLabel?: string }> = {
+  thriving: { barClass: "bg-[var(--cta-bg)]/85" },
+  steady: { barClass: "bg-[var(--cta-bg)]/45" },
+  fading: { barClass: "bg-[var(--signal)]", warningLabel: "Going stale" },
+  contested: { barClass: "bg-[var(--signal)]", warningLabel: "Needs review" },
+  superseded: { barClass: "bg-[var(--signal)]/80", warningLabel: "Replaced" },
 };
 
 const ATTENTION_TAG: Record<VitalityAttentionKind, string> = {
@@ -76,34 +66,6 @@ function syncBriefUrl(slug: string | null): void {
   if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== next) {
     window.history.replaceState(null, "", next);
   }
-}
-
-function fallbackDigest(brief: TopicBrief): TopicBriefDigest {
-  return {
-    tldr: brief.activeBeliefs.length > 0
-      ? `Covers ${brief.activeBeliefs.slice(0, 2).map((b) => b.title).join(" and ")}.`
-      : "No active notes connected to this topic yet.",
-    current: brief.activeBeliefs.slice(0, 5).map((item) => ({
-      nodeId: item.nodeId,
-      slug: item.slug,
-      title: item.title,
-      takeaway: item.summary ?? item.title,
-      cited: false,
-      updatedAt: item.updatedAt,
-    })),
-    changed: brief.supersededBeliefs.slice(0, 3).map((item) => ({
-      title: item.title,
-      ...(item.supersededBy ? { replacedBy: item.supersededBy.title } : {}),
-    })),
-    issues: brief.openQuestions.slice(0, 3).map((q) => ({
-      title: q.title,
-      label: "Needs review",
-    })),
-    sources: brief.citations.slice(0, 4).map((c) => ({
-      sourceId: c.sourceId,
-      title: c.title,
-    })),
-  };
 }
 
 function buildCuratePrompt(input: {
@@ -151,6 +113,7 @@ export function Overview({
   scope = "mine",
   onScopeChange,
   onOpenGraph,
+  onExploreInGraph,
   onOpenAgents,
   onOpenUsage,
 }: {
@@ -160,6 +123,7 @@ export function Overview({
   /** Set only for team members; without it the scope control is hidden. */
   onScopeChange?: (scope: OverviewScope) => void;
   onOpenGraph?: () => void;
+  onExploreInGraph?: (nodeId: string) => void;
   onOpenAgents?: () => void;
   onOpenUsage?: () => void;
 }) {
@@ -202,6 +166,7 @@ export function Overview({
       scope={scope}
       onScopeChange={onScopeChange}
       onOpenGraph={onOpenGraph}
+      onExploreInGraph={onExploreInGraph}
       onOpenAgents={onOpenAgents}
       onOpenUsage={onOpenUsage}
     />
@@ -248,6 +213,7 @@ function MetricTile({
   label,
   value,
   meta,
+  metaIcon,
   accent,
   onClick,
   className = "",
@@ -255,6 +221,7 @@ function MetricTile({
   label: string;
   value: number | string;
   meta: string;
+  metaIcon?: React.ReactNode;
   accent?: "emerald" | "amber";
   onClick?: () => void;
   className?: string;
@@ -268,21 +235,22 @@ function MetricTile({
 
   const content = (
     <>
-      <p className="text-[12.5px] text-muted-foreground">{label}</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[12.5px] text-muted-foreground">{label}</p>
+        {onClick ? (
+          <ArrowUpRight
+            className="size-3.5 text-muted-foreground/60 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-foreground"
+            aria-hidden
+          />
+        ) : null}
+      </div>
       <p
         className={`mt-1.5 font-display text-[26px] font-medium leading-none tracking-[-0.03em] tabular-nums ${valueClass}`}
       >
         {typeof value === "number" ? <RollingNumber value={value} /> : value}
       </p>
-      <p className="mt-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">
-        {accent ? (
-          <span
-            className={`size-1.5 shrink-0 rounded-full ${
-              accent === "emerald" ? "bg-[var(--cta-bg)]" : "bg-[var(--signal)]"
-            }`}
-            aria-hidden
-          />
-        ) : null}
+      <p className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+        {metaIcon ?? null}
         <span>{meta}</span>
       </p>
     </>
@@ -293,7 +261,7 @@ function MetricTile({
       <button
         type="button"
         onClick={onClick}
-        className={`text-left transition-colors hover:bg-card/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${className}`}
+        className={`group text-left transition-colors hover:bg-card/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${className}`}
       >
         {content}
       </button>
@@ -437,371 +405,12 @@ function SectionHeader({
   );
 }
 
-function TopicDigestCard({
-  brief,
-  loading,
-  error,
-  selectedSlug,
-  onClose,
-  onFixTopic,
-  topicCopied,
-  onOpenGraph,
-}: {
-  brief: TopicBrief | null;
-  loading: boolean;
-  error: string | null;
-  selectedSlug: string;
-  onClose: () => void;
-  onFixTopic: (brief: TopicBrief) => void;
-  topicCopied: boolean;
-  onOpenGraph?: () => void;
-}) {
-  const status = brief ? STATUS_META[brief.vitality] : STATUS_META.steady;
-  const digest = brief ? brief.digest ?? fallbackDigest(brief) : null;
-
-  return (
-    <div
-      aria-label="Topic digest"
-      className="mt-4 rounded-lg border bg-card p-5"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <span className={`size-2 shrink-0 rounded-full ${status.dotClass}`} aria-hidden />
-          <h3 className="truncate font-display text-[17px] font-medium tracking-[-0.02em] text-foreground">
-            {brief ? brief.title : selectedSlug}
-          </h3>
-          {brief ? (
-            <span
-              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${status.badgeClass}`}
-            >
-              {status.label}
-            </span>
-          ) : null}
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close digest"
-          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        >
-          <X className="size-4" aria-hidden />
-        </button>
-      </div>
-
-      {loading ? (
-        <div className="mt-4 flex flex-col gap-2.5">
-          <Skeleton className="h-4 w-5/6" />
-          <Skeleton className="h-4 w-full" />
-          <Skeleton className="h-4 w-2/3" />
-        </div>
-      ) : error ? (
-        <p className="mt-3 text-[13px] text-muted-foreground">{error}</p>
-      ) : brief && digest ? (
-        <>
-          <p className="mt-3 text-[13.5px] leading-relaxed text-foreground/90">
-            {digest.tldr}
-          </p>
-
-          {digest.current.length > 0 ? (
-            <div className="mt-4">
-              <p className="text-[11.5px] font-medium text-muted-foreground">Current</p>
-              <ul className="mt-2 flex flex-col gap-2">
-                {digest.current.map((item) => {
-                  const showTakeaway =
-                    item.takeaway &&
-                    item.takeaway.trim().toLowerCase() !== item.title.trim().toLowerCase();
-                  return (
-                    <li key={item.nodeId} className="flex items-start gap-2.5 text-[13px] leading-snug">
-                      <span
-                        className="mt-1.5 size-1.5 shrink-0 rounded-full bg-[var(--cta-bg)]"
-                        aria-hidden
-                      />
-                      <div className="min-w-0 flex-1">
-                        <span className="font-medium text-foreground">{item.title}</span>
-                        {showTakeaway ? (
-                          <span className="text-muted-foreground"> — {item.takeaway}</span>
-                        ) : null}
-                      </div>
-                      {item.cited ? (
-                        <span
-                          title="Backed by a source"
-                          className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--cta-bg)]"
-                        >
-                          <Check className="size-3" aria-hidden />
-                          <span className="hidden sm:inline">Cited</span>
-                        </span>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ) : null}
-
-          {digest.changed.length > 0 ? (
-            <div className="mt-4 border-t border-border/70 pt-3.5">
-              <p className="text-[11.5px] font-medium text-muted-foreground">Replaced</p>
-              <ul className="mt-2 flex flex-col gap-1.5">
-                {digest.changed.map((item, idx) => (
-                  <li
-                    key={`${item.title}-${idx}`}
-                    className="flex items-start gap-2.5 text-[12.5px] leading-snug text-muted-foreground"
-                  >
-                    <span
-                      className="mt-1.5 size-1.5 shrink-0 rounded-full bg-[var(--signal)]"
-                      aria-hidden
-                    />
-                    <span className="min-w-0">
-                      <span className="line-through">{item.title}</span>
-                      {item.replacedBy ? (
-                        <span className="text-foreground/85"> → {item.replacedBy}</span>
-                      ) : null}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-
-          {digest.issues.length > 0 ? (
-            <div className="mt-4 border-t border-border/70 pt-3.5">
-              <p className="text-[11.5px] font-medium text-[var(--signal)]">Needs review</p>
-              <ul className="mt-2 flex flex-col gap-1.5">
-                {digest.issues.map((issue, idx) => (
-                  <li
-                    key={`${issue.title}-${idx}`}
-                    className="flex items-center justify-between gap-2 text-[12.5px]"
-                  >
-                    <span className="flex min-w-0 items-center gap-2 text-foreground">
-                      <span
-                        className="size-1.5 shrink-0 rounded-full bg-[var(--signal)]"
-                        aria-hidden
-                      />
-                      <span className="truncate">{issue.title}</span>
-                    </span>
-                    <span className="shrink-0 text-[11.5px] text-[var(--signal)]">
-                      {issue.label}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-
-          {digest.sources.length > 0 ? (
-            <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-3.5">
-              <span className="mr-1 text-[11.5px] text-muted-foreground">Sources</span>
-              {digest.sources.map((src) => (
-                <span
-                  key={src.sourceId}
-                  className="max-w-52 truncate rounded-md border border-border/80 bg-background/70 px-2 py-0.5 text-[11.5px] text-muted-foreground"
-                >
-                  {src.title}
-                </span>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3.5">
-            <button
-              type="button"
-              onClick={() => onFixTopic(brief)}
-              className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--cta-bg)] transition-opacity hover:opacity-85"
-            >
-              {topicCopied ? (
-                <>
-                  <Check className="size-3.5" aria-hidden />
-                  Copied prompt for Claude
-                </>
-              ) : (
-                <>
-                  <Sparkles className="size-3.5" aria-hidden />
-                  Fix this topic in Claude
-                </>
-              )}
-            </button>
-            {onOpenGraph ? (
-              <button
-                type="button"
-                onClick={onOpenGraph}
-                className="inline-flex items-center gap-1 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
-              >
-                Explore in Graph
-                <ArrowRight className="size-3.5" aria-hidden />
-              </button>
-            ) : null}
-          </div>
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-function LeaderboardPanel({
-  scope,
-  entries,
-  onOpenAgents,
-}: {
-  scope: OverviewScope;
-  entries: LeaderboardEntry[];
-  onOpenAgents?: () => void;
-}) {
-  const [skillCopied, setSkillCopied] = useState(false);
-
-  const maxScore = useMemo(() => {
-    let peak = 1;
-    for (const row of entries) {
-      const score = row.memoriesSaved * 3 + row.recalls + row.sourcesAdded * 2;
-      if (score > peak) peak = score;
-    }
-    return peak;
-  }, [entries]);
-
-  const copyInstall = useCallback(async () => {
-    if (await copyText(SKILLS_INSTALL)) {
-      setSkillCopied(true);
-      window.setTimeout(() => setSkillCopied(false), 1800);
-    }
-  }, []);
-
-  const isTeam = scope === "team";
-
-  return (
-    <div className="flex flex-col gap-5">
-      <div>
-        <SectionHeader
-          title={isTeam ? "Team leaderboard" : "Connected agents"}
-          meta={entries.length > 0 ? "last 30 days" : undefined}
-        />
-
-        {entries.length > 0 ? (
-          <ol className="mt-4 flex flex-col gap-3.5">
-            {entries.slice(0, 6).map((entry, index) => {
-              const score = entry.memoriesSaved * 3 + entry.recalls + entry.sourcesAdded * 2;
-              const pct = Math.max(8, Math.round((score / maxScore) * 100));
-              const isLeader = index === 0;
-              return (
-                <li key={entry.id} className="flex flex-col gap-1.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <div className="flex min-w-0 items-baseline gap-2.5">
-                      <span
-                        className={`w-5 shrink-0 font-mono text-[11px] tabular-nums ${
-                          isLeader ? "font-semibold text-[var(--cta-bg)]" : "text-muted-foreground"
-                        }`}
-                      >
-                        #{index + 1}
-                      </span>
-                      <span className="truncate text-[13px] font-medium text-foreground">
-                        {entry.name}
-                      </span>
-                    </div>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {entry.memoriesSaved} saved
-                      {entry.recalls > 0 ? ` · ${entry.recalls} recalls` : ""}
-                      {entry.activeDays > 0 ? ` · ${entry.activeDays}d` : ""}
-                    </span>
-                  </div>
-                  <div className="ml-7 h-1.5 overflow-hidden rounded-full bg-secondary">
-                    <div
-                      className={`h-full rounded-full transition-[width] duration-300 ${
-                        isLeader ? "bg-[var(--cta-bg)]" : "bg-[var(--cta-bg)]/55"
-                      }`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        ) : (
-          <div className="mt-4 rounded-lg border border-dashed bg-card/40 p-4">
-            <p className="text-[13px] leading-relaxed text-muted-foreground">
-              {isTeam
-                ? "No team activity recorded yet. Share memories from any connected agent to start the leaderboard."
-                : "No agent activity yet. Connect Claude Code, Cursor, or Codex to see saves and recalls here."}
-            </p>
-            {!isTeam && onOpenAgents ? (
-              <button
-                type="button"
-                onClick={onOpenAgents}
-                className="mt-3 inline-flex items-center gap-1 text-[12.5px] font-medium text-[var(--cta-bg)] transition-opacity hover:opacity-85"
-              >
-                Connect an agent
-                <ArrowRight className="size-3.5" aria-hidden />
-              </button>
-            ) : null}
-          </div>
-        )}
-
-        {isTeam && entries.length === 1 ? (
-          <p className="mt-4 rounded-lg border bg-card/50 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted-foreground">
-            Invite teammates or share notes from your agent to see everyone’s saves and recalls side by side.
-          </p>
-        ) : null}
-      </div>
-
-      {!isTeam ? (
-        <div className="rounded-lg border bg-card p-4">
-          <div className="flex items-center gap-2">
-            <span className="size-1.5 shrink-0 rounded-full bg-[var(--cta-bg)]" aria-hidden />
-            <h3 className="text-[13px] font-medium text-foreground">
-              Auto-fix memories with Claude Code
-            </h3>
-          </div>
-          <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
-            Install the Trove skill so Claude resolves conflicts, merges duplicates, and keeps your digests clean.
-          </p>
-          <div className="mt-3 flex items-center gap-2 rounded-md border bg-background px-3 py-1.5">
-            <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-foreground">
-              {SKILLS_INSTALL}
-            </code>
-            <button
-              type="button"
-              onClick={() => void copyInstall()}
-              className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-            >
-              {skillCopied ? (
-                <>
-                  <Check className="size-3 text-[var(--cta-bg)]" aria-hidden />
-                  Copied
-                </>
-              ) : (
-                <>
-                  <Copy className="size-3" aria-hidden />
-                  Copy
-                </>
-              )}
-            </button>
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
-            <span>
-              Then run{" "}
-              <code className="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground">
-                /mcp__trove__trove-curate
-              </code>
-            </span>
-            {onOpenAgents ? (
-              <button
-                type="button"
-                onClick={onOpenAgents}
-                className="inline-flex items-center gap-1 text-foreground/85 transition-colors hover:text-foreground"
-              >
-                Setup
-                <ArrowRight className="size-3" aria-hidden />
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function OverviewBody({
   stats,
   scope,
   onScopeChange,
   onOpenGraph,
+  onExploreInGraph,
   onOpenAgents,
   onOpenUsage,
 }: {
@@ -809,6 +418,7 @@ function OverviewBody({
   scope: OverviewScope;
   onScopeChange?: (scope: OverviewScope) => void;
   onOpenGraph?: () => void;
+  onExploreInGraph?: (nodeId: string) => void;
   onOpenAgents?: () => void;
   onOpenUsage?: () => void;
 }) {
@@ -821,6 +431,7 @@ function OverviewBody({
   const [briefError, setBriefError] = useState<string | null>(null);
   const [copiedBanner, setCopiedBanner] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [installCopied, setInstallCopied] = useState(false);
 
   // Sync ?brief= changes from browser back/forward navigation.
   useEffect(() => {
@@ -884,17 +495,35 @@ function OverviewBody({
     };
   }, [selectedSlug, scope]);
 
-  const toggleTopicBrief = useCallback((slug: string) => {
-    setSelectedSlug((current) => {
-      const next = current === slug ? null : slug;
-      syncBriefUrl(next);
-      return next;
-    });
+  const openTopicBrief = useCallback((slug: string) => {
+    setSelectedSlug(slug);
+    syncBriefUrl(slug);
   }, []);
 
   const closeTopicBrief = useCallback(() => {
     setSelectedSlug(null);
     syncBriefUrl(null);
+  }, []);
+
+  const handleExploreInGraph = useCallback(
+    (nodeId: string) => {
+      closeTopicBrief();
+      if (onExploreInGraph) {
+        onExploreInGraph(nodeId);
+      } else {
+        onOpenGraph?.();
+      }
+    },
+    [closeTopicBrief, onExploreInGraph, onOpenGraph],
+  );
+
+  const handleCopyInstall = useCallback(() => {
+    void copyText(SKILLS_INSTALL).then((ok) => {
+      if (ok) {
+        setInstallCopied(true);
+        window.setTimeout(() => setInstallCopied(false), 1800);
+      }
+    });
   }, []);
 
   const triggerClaudePrompt = useCallback(
@@ -914,6 +543,11 @@ function OverviewBody({
     },
     [],
   );
+
+  const activeDays30 = useMemo(() => {
+    if (!stats) return 0;
+    return stats.eventsPerDay.slice(-30).filter((d) => d.total > 0).length;
+  }, [stats]);
 
   if (!stats) {
     return (
@@ -939,7 +573,8 @@ function OverviewBody({
   const activeCount = vitalityCounts ? vitalityCounts.thriving + vitalityCounts.steady : stats.totals.nodes;
   const attentionItems = (briefing?.attention ?? stats.vitality?.attention ?? []).slice(0, 3);
   const issueCount = briefing?.attention.length ?? stats.vitality?.attention.length ?? stats.lint.summary.findings;
-  const topics = (briefing?.topics ?? []).slice(0, 6);
+  const allTopics = briefing?.topics ?? [];
+  const topics = allTopics.slice(0, 6);
   const leaderboard = stats.leaderboard ?? [];
   const topUsed = stats.topAccessed.slice(0, 5);
   const maxUsedCount = topUsed[0]?.accessCount ?? 1;
@@ -1012,14 +647,15 @@ function OverviewBody({
             </button>
           ) : null}
 
-          {onOpenAgents ? (
+          {onOpenUsage ? (
             <button
               type="button"
-              onClick={onOpenAgents}
+              onClick={onOpenUsage}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-3 text-[12.5px] font-medium text-foreground transition-colors hover:border-foreground/30"
             >
-              <Plug className="size-3.5 text-muted-foreground" aria-hidden />
-              Connect agent
+              <Activity className="size-3.5 text-muted-foreground" aria-hidden />
+              Usage &amp; activity
+              <ArrowRight className="size-3 text-muted-foreground" aria-hidden />
             </button>
           ) : null}
         </div>
@@ -1054,31 +690,41 @@ function OverviewBody({
         </div>
       ) : null}
 
-      {/* 4-stat hairline metric strip */}
+      {/* 4-stat hairline metric strip (zero dots) */}
       <div className="grid border-y sm:grid-cols-2 xl:grid-cols-4">
         <MetricTile
           label="Memories"
           value={stats.totals.nodes}
           meta={activeCount > 0 ? `${activeCount.toLocaleString()} active` : "saved notes"}
           accent={activeCount > 0 ? "emerald" : undefined}
+          onClick={onOpenGraph}
           className="py-5 pr-6 sm:border-r"
         />
         <MetricTile
           label="Recalls"
           value={stats.totals.totalRecalls}
           meta="used by agents"
+          onClick={onOpenUsage}
           className="border-t py-5 sm:border-t-0 sm:pl-6 xl:border-r xl:pr-6"
         />
         <MetricTile
           label="Sources"
           value={stats.totals.ingests}
           meta="backing documents"
+          onClick={onOpenUsage}
           className="border-t py-5 pr-6 sm:border-r xl:border-t-0 xl:pl-6"
         />
         <MetricTile
           label="Health"
           value={issueCount === 0 ? "All clean" : `${issueCount} to fix`}
           meta={issueCount === 0 ? "no conflicts or gaps" : "fix with Claude"}
+          metaIcon={
+            issueCount === 0 ? (
+              <CheckCircle2 className="size-3.5 shrink-0 text-[var(--cta-bg)]" aria-hidden />
+            ) : (
+              <AlertTriangle className="size-3.5 shrink-0 text-[var(--signal)]" aria-hidden />
+            )
+          }
           accent={issueCount === 0 ? "emerald" : "amber"}
           onClick={issueCount > 0 ? handleGlobalClaudeFix : undefined}
           className="border-t py-5 sm:pl-6 xl:border-t-0"
@@ -1088,9 +734,9 @@ function OverviewBody({
       {/* Interactive segmented vitality bar */}
       {vitalityCounts ? <VitalityStrip counts={vitalityCounts} /> : null}
 
-      {/* Above-the-fold 2-column command grid */}
-      <div className="grid border-b xl:grid-cols-5">
-        {/* Left column (3/5): Needs attention + Living topic digests */}
+      {/* Main 2-column command grid */}
+      <div className="grid xl:grid-cols-5">
+        {/* Left column (3/5): Needs attention + Topic digests + Most used memories */}
         <div className="flex min-w-0 flex-col gap-6 py-6 xl:col-span-3 xl:pr-8">
           {attentionItems.length > 0 ? (
             <section aria-label="Needs attention">
@@ -1098,7 +744,7 @@ function OverviewBody({
                 title="Needs attention"
                 meta={`${issueCount} total`}
               />
-              <ul className="mt-3 divide-y divide-border/70 rounded-lg border bg-card/50">
+              <ul className="mt-3 divide-y divide-border/70 overflow-hidden rounded-lg border border-l-2 border-l-amber-500/60 bg-card/50">
                 {attentionItems.map((item) => {
                   const tag = ATTENTION_TAG[item.kind];
                   const itemKey = `att-${item.nodeId}`;
@@ -1107,18 +753,14 @@ function OverviewBody({
                       key={`${item.nodeId}-${item.kind}`}
                       className="flex items-center gap-3 px-3.5 py-2.5"
                     >
-                      <span
-                        className="size-1.5 shrink-0 rounded-full bg-[var(--signal)]"
-                        aria-hidden
-                      />
                       <button
                         type="button"
-                        onClick={() => toggleTopicBrief(item.slug)}
+                        onClick={() => openTopicBrief(item.slug)}
                         className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-foreground transition-colors hover:text-[var(--cta-bg)]"
                       >
                         {item.title}
                       </button>
-                      <span className="shrink-0 rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--signal)]">
+                      <span className="shrink-0 rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--signal)]">
                         {tag}
                       </span>
                       <button
@@ -1149,33 +791,54 @@ function OverviewBody({
           <section aria-label="Topic digests">
             <SectionHeader
               title="Topic digests"
-              meta={topics.length > 0 ? "pick a topic for a quick summary" : undefined}
+              meta={topics.length > 0 ? "click to open brief" : undefined}
             />
 
             {topics.length > 0 ? (
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
                 {topics.map((topic) => {
                   const active = selectedSlug === topic.slug;
-                  const meta = STATUS_META[topic.vitality];
+                  const vitality = VITALITY_BAR[topic.vitality];
                   return (
                     <button
                       key={topic.nodeId}
                       type="button"
-                      onClick={() => toggleTopicBrief(topic.slug)}
+                      onClick={() => openTopicBrief(topic.slug)}
                       aria-expanded={active}
-                      className={`flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                      className={`group relative flex flex-col overflow-hidden rounded-lg border text-left transition-colors ${
                         active
                           ? "border-[var(--cta-bg)]/60 bg-card text-foreground"
                           : "border-border/80 bg-card/35 text-foreground/90 hover:border-foreground/25 hover:bg-card"
                       }`}
                     >
-                      <span className={`size-1.5 shrink-0 rounded-full ${meta.dotClass}`} aria-hidden />
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
-                        {topic.title}
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {topic.nodeCount} {topic.nodeCount === 1 ? "note" : "notes"}
-                      </span>
+                      <span
+                        className={`block h-[2px] w-full ${vitality.barClass}`}
+                        aria-hidden
+                      />
+                      <div className="flex flex-col gap-1.5 px-3.5 py-2.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground group-hover:text-foreground">
+                            {topic.title}
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                            {topic.nodeCount} {topic.nodeCount === 1 ? "note" : "notes"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10.5px] text-muted-foreground">
+                            Updated {formatWhen(topic.updatedAt)}
+                          </span>
+                          {vitality.warningLabel ? (
+                            <span className="rounded border border-[var(--signal)]/30 bg-[var(--signal)]/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--signal)]">
+                              {vitality.warningLabel}
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-muted-foreground/80">
+                              {topic.type}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </button>
                   );
                 })}
@@ -1185,51 +848,6 @@ function OverviewBody({
                 Save a few connected memories and clean, one-glance topic digests appear here automatically.
               </p>
             )}
-
-            {selectedSlug ? (
-              <TopicDigestCard
-                brief={brief}
-                loading={briefLoading}
-                error={briefError}
-                selectedSlug={selectedSlug}
-                onClose={closeTopicBrief}
-                topicCopied={copiedKey === `topic-${selectedSlug}`}
-                onFixTopic={(currentBrief) =>
-                  void triggerClaudePrompt(
-                    `topic-${currentBrief.slug}`,
-                    buildCuratePrompt({
-                      scope,
-                      issueCount,
-                      topicTitle: currentBrief.title,
-                      topicSlug: currentBrief.slug,
-                    }),
-                    `Copied prompt for "${currentBrief.title}" — paste in Claude Code`,
-                  )
-                }
-                onOpenGraph={onOpenGraph}
-              />
-            ) : null}
-          </section>
-        </div>
-
-        {/* Right column (2/5): Team leaderboard OR Connected agents + Claude Power-Up */}
-        <div className="border-t py-6 xl:col-span-2 xl:border-l xl:border-t-0 xl:pl-8">
-          <LeaderboardPanel
-            scope={scope}
-            entries={leaderboard}
-            onOpenAgents={onOpenAgents}
-          />
-        </div>
-      </div>
-
-      {/* Lower fold (2 columns, zero clutter): Activity + Most used on left, Recent activity on right */}
-      <div className="grid xl:grid-cols-5">
-        <div className="flex min-w-0 flex-col gap-6 py-6 xl:col-span-3 xl:pr-8">
-          <section aria-label="Memory activity">
-            <SectionHeader title="Memory activity" meta="saved over time" />
-            <div className="mt-4">
-              <WritesChart stats={stats} />
-            </div>
           </section>
 
           <section aria-label="Most used memories" className="border-t pt-6">
@@ -1257,7 +875,7 @@ function OverviewBody({
                     <li key={row.id} className="flex items-center gap-3 py-2.5">
                       <button
                         type="button"
-                        onClick={() => toggleTopicBrief(row.slug)}
+                        onClick={() => openTopicBrief(row.slug)}
                         className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-foreground transition-colors hover:text-[var(--cta-bg)]"
                       >
                         {row.title}
@@ -1288,28 +906,54 @@ function OverviewBody({
           </section>
         </div>
 
-        <div className="flex min-w-0 flex-col justify-between border-t py-6 xl:col-span-2 xl:border-l xl:border-t-0 xl:pl-8">
-          <section aria-label="Recent activity">
-            <SectionHeader title="Recent activity" meta="latest updates" />
-            <div className="mt-3">
-              <RecentActivity stats={stats} limit={6} />
-            </div>
-          </section>
+        {/* Right column (2/5): Connected Agents Grid + Usage & Activity bridge */}
+        <div className="flex min-w-0 flex-col gap-6 border-t py-6 xl:col-span-2 xl:border-l xl:border-t-0 xl:pl-8">
+          <ConnectAgentsGrid
+            entries={leaderboard}
+            scope={scope}
+            onOpenAgents={onOpenAgents}
+            onCopyInstall={handleCopyInstall}
+            installCopied={installCopied}
+          />
 
           {onOpenUsage ? (
-            <div className="mt-6 border-t pt-4">
-              <button
-                type="button"
-                onClick={onOpenUsage}
-                className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
-              >
-                View usage & plan
-                <ArrowRight className="size-3.5" aria-hidden />
-              </button>
+            <div className="rounded-lg border bg-card/45 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[13px] font-medium text-foreground">Usage &amp; activity</p>
+                  <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                    {stats.totals.events.toLocaleString()} events · {activeDays30} active{" "}
+                    {activeDays30 === 1 ? "day" : "days"} (30d)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenUsage}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border bg-background px-3 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/30"
+                >
+                  Open
+                  <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden />
+                </button>
+              </div>
             </div>
           ) : null}
         </div>
       </div>
+
+      {/* Futuristic 2-pane Topic Digest Viewer modal/sheet */}
+      <TopicDigestViewer
+        open={selectedSlug !== null}
+        onOpenChange={(open) => {
+          if (!open) closeTopicBrief();
+        }}
+        topics={allTopics}
+        selectedSlug={selectedSlug}
+        onSelectSlug={openTopicBrief}
+        brief={brief}
+        loading={briefLoading}
+        error={briefError}
+        onExploreInGraph={handleExploreInGraph}
+      />
     </div>
   );
 }

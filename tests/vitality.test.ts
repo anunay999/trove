@@ -2,7 +2,13 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { GraphEdge, GraphNode } from "../src/contracts.js";
 import type { GraphLintFinding } from "../src/graphCore.js";
-import { classifyGraphVitality, summarizeVitality } from "../src/vitality.js";
+import {
+  buildCompositionSwarm,
+  buildVitalitySwarm,
+  classifyGraphVitality,
+  summarizeVitality,
+} from "../src/vitality.js";
+import { InMemoryGraphStore } from "../src/store.js";
 
 let seq = 0;
 function makeNode(overrides: Partial<GraphNode> = {}): GraphNode {
@@ -202,5 +208,173 @@ describe("atom vitality engine", () => {
     ];
     const { byNodeId } = classifyGraphVitality([newer, revived], [edge], findings, now);
     assert.equal(byNodeId.get(revived.id)?.state, "contested");
+  });
+
+  it("builds vitalitySwarm across 4 tracks and 24 score buckets with exact totals", () => {
+    const thriving = makeNode({
+      title: "Hot hub",
+      accessCount: 18,
+      lastAccessedAt: "2026-11-12T10:00:00.000Z",
+      updatedAt: "2026-11-12T08:00:00.000Z",
+    });
+    const steady = makeNode({
+      title: "Steady note",
+      accessCount: 1,
+      lastAccessedAt: "2026-11-05T00:00:00.000Z",
+      updatedAt: "2026-11-10T00:00:00.000Z",
+    });
+    const fading = makeNode({
+      title: "Old draft",
+      accessCount: 0,
+      lastAccessedAt: null,
+      updatedAt: "2026-08-15T00:00:00.000Z",
+    });
+    const contested = makeNode({
+      title: "Conflicted claim",
+      accessCount: 3,
+      lastAccessedAt: "2026-11-11T00:00:00.000Z",
+      updatedAt: "2026-11-10T00:00:00.000Z",
+    });
+    const superseded = makeNode({
+      title: "Replaced claim",
+      accessCount: 8,
+      lastAccessedAt: "2026-11-11T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+
+    const edges: GraphEdge[] = [
+      makeEdge(thriving, superseded, "supersedes", { recordedAt: "2026-11-10T00:00:00.000Z" }),
+    ];
+    const findings: GraphLintFinding[] = [
+      {
+        severity: "warning",
+        code: "reconcile_contradiction",
+        entityTable: "node",
+        entityId: contested.id,
+        message: "Contradicts another claim.",
+      },
+    ];
+
+    const { byNodeId, summary } = classifyGraphVitality(
+      [thriving, steady, fading, contested, superseded],
+      edges,
+      findings,
+      now,
+    );
+    const swarm = buildVitalitySwarm(byNodeId);
+
+    assert.equal(swarm.labels.length, 24);
+    assert.equal(swarm.labels[0], "0–4%");
+    assert.equal(swarm.labels[23], "96–100%");
+    assert.deepEqual(
+      swarm.series.map((s) => s.key),
+      ["thriving", "steady", "fading", "attention"],
+    );
+
+    const byKey = new Map(swarm.series.map((s) => [s.key, s]));
+    assert.equal(byKey.get("thriving")?.total, summary.counts.thriving);
+    assert.equal(byKey.get("steady")?.total, summary.counts.steady);
+    assert.equal(byKey.get("fading")?.total, summary.counts.fading);
+    assert.equal(
+      byKey.get("attention")?.total,
+      summary.counts.contested + summary.counts.superseded,
+    );
+
+    for (const track of swarm.series) {
+      assert.equal(track.buckets.length, 24);
+      const sum = track.buckets.reduce((a, b) => a + b, 0);
+      assert.equal(sum, track.total, `track ${track.key} bucket sum must match total`);
+    }
+
+    // Thriving node lands in high score buckets (>= 15); fading lands in low buckets (< 6).
+    const thrivingBucket = byKey.get("thriving")!.buckets.findIndex((n) => n > 0);
+    const fadingBucket = byKey.get("fading")!.buckets.findIndex((n) => n > 0);
+    assert.ok(thrivingBucket >= 15, `expected thriving in upper score bands, got bucket ${thrivingBucket}`);
+    assert.ok(fadingBucket >= 0 && fadingBucket < 6, `expected fading in low score bands, got bucket ${fadingBucket}`);
+  });
+
+  it("builds compositionSwarm with top 3 + Other when >4 types exist and preserves exact totals", () => {
+    const swarmNow = new Date("2026-12-11T12:00:00.000Z");
+    const rows: Array<{ type: GraphNode["type"]; createdAt: string }> = [
+      { type: "claim", createdAt: "2026-11-20T10:00:00.000Z" },
+      { type: "claim", createdAt: "2026-11-25T10:00:00.000Z" },
+      { type: "claim", createdAt: "2026-12-01T10:00:00.000Z" },
+      { type: "claim", createdAt: "2026-12-11T09:00:00.000Z" },
+      { type: "entity", createdAt: "2026-11-22T10:00:00.000Z" },
+      { type: "entity", createdAt: "2026-12-04T10:00:00.000Z" },
+      { type: "entity", createdAt: "2026-12-10T10:00:00.000Z" },
+      { type: "decision", createdAt: "2026-11-28T10:00:00.000Z" },
+      { type: "decision", createdAt: "2026-12-09T10:00:00.000Z" },
+      { type: "project", createdAt: "2026-11-19T10:00:00.000Z" },
+      { type: "task", createdAt: "2026-12-06T10:00:00.000Z" },
+    ];
+
+    const swarm = buildCompositionSwarm(rows, swarmNow);
+    assert.equal(swarm.axisLabel, "Last 24 days");
+    assert.equal(swarm.labels.length, 24);
+    assert.equal(swarm.labels[0], "Nov 18");
+    assert.equal(swarm.labels[23], "Dec 11");
+    assert.deepEqual(
+      swarm.series.map((s) => ({ key: s.key, label: s.label, total: s.total })),
+      [
+        { key: "claim", label: "Claim", total: 4 },
+        { key: "entity", label: "Entity", total: 3 },
+        { key: "decision", label: "Decision", total: 2 },
+        { key: "other", label: "Other", total: 2 },
+      ],
+    );
+    for (const track of swarm.series) {
+      assert.equal(track.buckets.length, 24);
+      assert.equal(track.buckets.reduce((a, b) => a + b, 0), track.total);
+    }
+    assert.equal(
+      swarm.series.reduce((sum, s) => sum + s.total, 0),
+      rows.length,
+    );
+  });
+
+  it("adapts compositionSwarm axis for hourly, multi-day, multi-month, and empty graphs", () => {
+    const swarmNow = new Date("2026-12-11T12:30:00.000Z");
+
+    const empty = buildCompositionSwarm([], swarmNow);
+    assert.equal(empty.labels.length, 24);
+    assert.deepEqual(empty.series, []);
+
+    const hourly = buildCompositionSwarm(
+      [
+        { type: "claim", createdAt: "2026-12-11T08:15:00.000Z" },
+        { type: "entity", createdAt: "2026-12-11T12:15:00.000Z" },
+      ],
+      swarmNow,
+    );
+    assert.equal(hourly.axisLabel, "Last 24 hours");
+    assert.equal(hourly.series.length, 2);
+    assert.equal(hourly.series[0]!.buckets.reduce((a, b) => a + b, 0), 1);
+
+    const multiMonth = buildCompositionSwarm(
+      [
+        { type: "claim", createdAt: "2026-09-01T00:00:00.000Z" },
+        { type: "claim", createdAt: "2026-10-15T00:00:00.000Z" },
+        { type: "project", createdAt: "2026-12-10T00:00:00.000Z" },
+      ],
+      swarmNow,
+    );
+    assert.equal(multiMonth.axisLabel, "Sep 1 – Dec 11");
+    assert.equal(multiMonth.labels.length, 24);
+    assert.equal(multiMonth.series.reduce((sum, s) => sum + s.total, 0), 3);
+
+    // InMemoryGraphStore.memoryTimestamps matches live non-deleted nodes.
+    const store = new InMemoryGraphStore();
+    const extra = store.capture({
+      title: "Swarm check",
+      type: "claim",
+      summary: "Check memoryTimestamps",
+      content: "Content",
+      evidence: [],
+      links: [],
+    });
+    const ts = store.memoryTimestamps();
+    assert.equal(ts.length, store.exportGraph().nodes.length);
+    assert.ok(ts.some((row) => row.id === extra.id && row.type === "claim"));
   });
 });

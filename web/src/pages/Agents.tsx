@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fetchKeys, fetchSkillBody, type Stats } from "@/lib/api";
 import { STATUS } from "@/lib/viz";
@@ -288,24 +289,35 @@ export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?
             </span>
             {counts.length > 0 ? (
               <ul className="flex flex-wrap gap-2">
-                {counts.map((row) => (
-                  <li
-                    key={row.code}
-                    className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] leading-none"
-                  >
-                    <span
-                      className="size-1.5 shrink-0 rounded-full"
-                      style={{ background: row.code === "dangling_edge" ? STATUS.critical : STATUS.warning }}
-                      aria-hidden
-                    />
-                    <span className="tabular-nums text-foreground">{row.count}</span>
-                    <span className="text-muted-foreground">{row.label}</span>
-                  </li>
-                ))}
+                {counts.map((row) => {
+                  const isAlert =
+                    row.code === "dangling_edge" ||
+                    row.code === "reconcile_contradiction" ||
+                    row.code === "missing_evidence" ||
+                    row.code === "weak_evidence";
+                  return (
+                    <li
+                      key={row.code}
+                      className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[12px] leading-none"
+                    >
+                      {isAlert ? (
+                        <AlertTriangle
+                          className="size-3.5 shrink-0"
+                          style={{ color: row.code === "dangling_edge" ? STATUS.critical : "var(--signal)" }}
+                          aria-hidden
+                        />
+                      ) : (
+                        <Info className="size-3.5 shrink-0 text-[var(--signal)]" aria-hidden />
+                      )}
+                      <span className="font-mono tabular-nums text-foreground">{row.count}</span>
+                      <span className="text-muted-foreground">{row.label}</span>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
-              <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                <span className="size-1.5 shrink-0 rounded-full" style={{ background: STATUS.good }} aria-hidden />
+              <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+                <CheckCircle2 className="size-3.5 shrink-0 text-[var(--cta-bg)]" aria-hidden />
                 The graph is clean. The prompt still runs a pass for anything lint cannot see.
               </span>
             )}
