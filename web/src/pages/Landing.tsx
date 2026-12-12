@@ -3,10 +3,8 @@ import { motion, useReducedMotion } from "motion/react";
 import { ArrowUpRight, Check, Copy, Terminal } from "lucide-react";
 import { AgentLogos } from "@/components/AgentLogos";
 import { Faq } from "@/components/bencho/Faq";
-import { playGlint, playTick } from "@/components/bencho/sounds";
+import { playGlint } from "@/components/bencho/sounds";
 import { HeroStage } from "@/components/landing/HeroStage";
-import { MemorySphere, type SphereShape } from "@/components/landing/MemorySphere";
-import { MemoryPipeline } from "@/components/landing/MemoryPipeline";
 import { FeatureShowcase } from "@/components/landing/FeatureShowcase";
 import { ComparisonSection } from "@/components/landing/ComparisonSection";
 import { LoopsWaitlistForm } from "@/components/landing/LoopsWaitlistForm";
@@ -21,12 +19,6 @@ type LandingProps = {
 };
 
 const EASE = [0.22, 1, 0.36, 1] as const;
-
-const SPHERE_SHAPES: ReadonlyArray<{ id: SphereShape; label: string }> = [
-  { id: "globe", label: "Constellation" },
-  { id: "sphere", label: "Sphere" },
-  { id: "ring", label: "Ring" },
-];
 
 function McpCommandStrip() {
   const [copied, setCopied] = useState(false);
@@ -83,7 +75,6 @@ function McpCommandStrip() {
 export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
   const reduceMotion = useReducedMotion();
   const heroRef = useRef<HTMLElement>(null);
-  const [sphereShape, setSphereShape] = useState<SphereShape>("globe");
 
   const enter = (i: number) => ({
     initial: reduceMotion ? false : { opacity: 0, y: 12 },
@@ -101,39 +92,8 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
       >
         <div aria-hidden className="hero-atmosphere pointer-events-none absolute inset-0" />
         <div aria-hidden className="hero-grid pointer-events-none absolute inset-0" />
-        <MemorySphere shape={sphereShape} listenRef={heroRef} />
 
-        <div className="relative mx-auto w-full max-w-7xl px-6 py-12 lg:py-16 2xl:max-w-[88rem]">
-          {/* Subtle optional desktop backdrop geometry control (0px vertical height in hero stack) */}
-          <div
-            role="group"
-            aria-label="Hero constellation geometry"
-            className="hidden lg:inline-flex absolute right-6 top-5 z-10 items-center rounded-full border border-[var(--border)] bg-[#080a0f]/80 p-0.5 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100 focus-within:opacity-100"
-          >
-            {SPHERE_SHAPES.map((opt) => {
-              const active = sphereShape === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    if (opt.id === sphereShape) return;
-                    setSphereShape(opt.id);
-                    playTick(0.45);
-                  }}
-                  className={`rounded-full px-2.5 py-0.5 font-mono text-[10.5px] transition-colors ${
-                    active
-                      ? "bg-[var(--signal)]/16 text-[var(--signal-strong)]"
-                      : "text-muted-foreground/80 hover:text-foreground"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
+        <div className="relative mx-auto w-full max-w-7xl px-6 py-10 lg:py-12 2xl:max-w-[88rem]">
           <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1.08fr)] lg:items-center lg:gap-8">
             {/* Left column: left-aligned razor-clean copy, waitlist, compatibility & MCP strip */}
             <div className="flex flex-col items-start text-left">
@@ -191,16 +151,13 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
               </motion.div>
             </div>
 
-            {/* Right column: containerless, floating Variation B orbital graph */}
+            {/* Right column: singular, containerless, floating 3D Living MemorySphere */}
             <motion.div {...enter(2)} className="w-full">
-              <HeroStage />
+              <HeroStage listenRef={heroRef} />
             </motion.div>
           </div>
         </div>
       </section>
-
-      {/* ── Interactive Multi-Agent Memory Pipeline (#architecture) ── */}
-      <MemoryPipeline />
 
       {/* ── Interactive Capability Showcase (#features) ── */}
       <FeatureShowcase />
