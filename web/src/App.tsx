@@ -112,6 +112,10 @@ export default function App() {
   const [graphFocusNodeId, setGraphFocusNodeId] = useState<string | null>(() =>
     nodeIdFromSearch(window.location.search),
   );
+  const graphFocusNodeIdRef = useRef<string | null>(graphFocusNodeId);
+  useEffect(() => {
+    graphFocusNodeIdRef.current = graphFocusNodeId;
+  }, [graphFocusNodeId]);
   // A "view as" that the API refused bounces back to yourself on reload; this
   // carries the reason across so the switcher is not silently inert.
   const [error, setError] = useState<string | null>(() => takeImpersonationBounce());
@@ -223,7 +227,11 @@ export default function App() {
     const seq = (graphSeq.current += 1);
     setError(null);
     try {
-      const graphResult = await fetchGraph(snapshotScope);
+      const focus = nodeIdFromSearch(window.location.search) ?? graphFocusNodeIdRef.current;
+      const graphResult = await fetchGraph(snapshotScope, {
+        limit: 180,
+        ...(focus ? { focus } : {}),
+      });
       if (seq !== graphSeq.current) return;
       setSnapshot(graphResult);
     } catch (cause) {
@@ -325,7 +333,10 @@ export default function App() {
   // forward walk the tabs instead of walking out of the app.
   const selectTab = useCallback((next: Tab, hash = "") => {
     setTab(next);
-    if (next === "graph") setGraphFocusNodeId(null);
+    if (next === "graph") {
+      graphFocusNodeIdRef.current = null;
+      setGraphFocusNodeId(null);
+    }
     const nextPath = pathForTab(next);
     const nextSearch = next === "overview" || next === "usage"
       ? (overviewScope === "team" ? "?scope=team" : "")
@@ -344,6 +355,7 @@ export default function App() {
 
   const exploreInGraph = useCallback((nodeId: string) => {
     if (statsScope === "team" && hasTeam) setGraphScope("team");
+    graphFocusNodeIdRef.current = nodeId;
     setGraphFocusNodeId(nodeId);
     setTab("graph");
     const nextUrl = `/graph?node=${encodeURIComponent(nodeId)}`;
@@ -377,7 +389,9 @@ export default function App() {
     const onPopState = () => {
       setTab(tabFromPath(window.location.pathname));
       setOverviewScope(overviewScopeFromSearch(window.location.search));
-      setGraphFocusNodeId(nodeIdFromSearch(window.location.search));
+      const nextNode = nodeIdFromSearch(window.location.search);
+      graphFocusNodeIdRef.current = nextNode;
+      setGraphFocusNodeId(nextNode);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);

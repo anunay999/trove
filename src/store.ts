@@ -68,7 +68,47 @@ import {
   reciprocalRankFusion,
   reportSearchArm,
 } from "./retrievalPolicy.js";
-import { isTextUnit, type SearchObserver, sha256, type CleanupCandidatesResult, type DeleteSourcesResult, type GraphEvent, type GraphEventFeed, type GraphEventStats, type MemoryDay, type MemoryTimestamp, type ReconcileFlag, type GraphJob, type GraphOperationContext, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodNode, type NeighborhoodResult, type ProjectResult, type ReadResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch } from "./graphCore.js";
+import {
+  classifySkeletonNodeVitality,
+  isTextUnit,
+  selectSkeletonNodeIds,
+  type ExpandGraphOptions,
+  type ExpandGraphResult,
+  type GraphSkeletonEdge,
+  type GraphSkeletonNode,
+  type GraphSkeletonOptions,
+  type GraphSkeletonResult,
+  type GraphTotals,
+  type LightweightSupersession,
+  type SearchGraphStubsOptions,
+  type SearchObserver,
+  sha256,
+  type CleanupCandidatesResult,
+  type DeleteSourcesResult,
+  type GraphEvent,
+  type GraphEventFeed,
+  type GraphEventStats,
+  type MemoryDay,
+  type MemoryTimestamp,
+  type ReconcileFlag,
+  type ReconcileFlagCode,
+  type GraphJob,
+  type GraphOperationContext,
+  type GraphLintReport,
+  type GraphSnapshot,
+  type GraphStore,
+  type GraphViewSnapshot,
+  type GrepMatch,
+  type GrepResult,
+  type NeighborhoodNode,
+  type NeighborhoodResult,
+  type ProjectResult,
+  type ReadResult,
+  type RecallResult,
+  type RecallTrace,
+  type SearchResult,
+  type TextQuoteMatch,
+} from "./graphCore.js";
 import {
   CLEANUP_MAX_NOTES,
   CLEANUP_MAX_SOURCES,
@@ -1425,6 +1465,281 @@ export class InMemoryGraphStore implements GraphStore {
       ? [...this.graphViews.values()].sort((left, right) => left.slug.localeCompare(right.slug))
       : [];
     return { nodes, edges, views };
+  }
+
+  private buildLiveGraphIndex() {
+    const liveNodes = [...this.nodes.values()].filter((node) => !this.deletedNodeIds.has(node.id));
+    const liveNodeById = new Map(liveNodes.map((node) => [node.id, node]));
+    const activeEdges = [...this.edges.values()].filter(
+      (edge) =>
+        edge.expiredAt === null &&
+        liveNodeById.has(edge.fromNodeId) &&
+        liveNodeById.has(edge.toNodeId),
+    );
+    const degree = new Map<string, number>();
+    const supersessionsByTarget = new Map<string, LightweightSupersession[]>();
+    for (const edge of activeEdges) {
+      if (edge.fromNodeId !== edge.toNodeId) {
+        degree.set(edge.fromNodeId, (degree.get(edge.fromNodeId) ?? 0) + 1);
+        degree.set(edge.toNodeId, (degree.get(edge.toNodeId) ?? 0) + 1);
+      }
+      if (edge.predicate === "supersedes") {
+        const fromNode = liveNodeById.get(edge.fromNodeId);
+        if (fromNode) {
+          const list = supersessionsByTarget.get(edge.toNodeId);
+          const entry: LightweightSupersession = { recordedAt: edge.recordedAt, fromTitle: fromNode.title };
+          if (list) list.push(entry);
+          else supersessionsByTarget.set(edge.toNodeId, [entry]);
+        }
+      }
+    }
+
+    const flagCodesFor = (nodeId: string): ReconcileFlagCode[] => {
+      const raw = this.reconcileFlags.get(nodeId);
+      if (!raw || raw.length === 0) return [];
+      const codes: ReconcileFlagCode[] = [];
+      for (const flag of raw) {
+        if (liveNodeById.has(flag.otherNodeId)) codes.push(flag.code);
+      }
+      return codes;
+    };
+
+    const resolveRef = (ref: string | undefined): string | null => {
+      if (!ref) return null;
+      const trimmed = ref.trim();
+      if (!trimmed) return null;
+      if (liveNodeById.has(trimmed)) return trimmed;
+      const bySlug = this.slugIndex.get(trimmed);
+      return bySlug && liveNodeById.has(bySlug) ? bySlug : null;
+    };
+
+    const nowMs = Date.now();
+    const toSkeletonNode = (node: GraphNode): GraphSkeletonNode => {
+      const deg = degree.get(node.id) ?? 0;
+      const vitality = classifySkeletonNodeVitality({
+        node,
+        degree: deg,
+        reconcileFlagCodes: flagCodesFor(node.id),
+        supersessions: supersessionsByTarget.get(node.id),
+        nowMs,
+      });
+      return {
+        id: node.id,
+        type: node.type,
+        slug: node.slug,
+        title: node.title,
+        updatedAt: node.updatedAt,
+        accessCount: node.accessCount,
+        lastAccessedAt: node.lastAccessedAt,
+        degree: deg,
+        vitality,
+      };
+    };
+
+    const toSkeletonEdge = (edge: GraphEdge): GraphSkeletonEdge => ({
+      id: edge.id,
+      fromNodeId: edge.fromNodeId,
+      toNodeId: edge.toNodeId,
+      predicate: edge.predicate,
+      weight: edge.weight,
+    });
+
+    return {
+      liveNodes,
+      liveNodeById,
+      activeEdges,
+      degree,
+      resolveRef,
+      toSkeletonNode,
+      toSkeletonEdge,
+    };
+  }
+
+  graphSkeleton(_context?: GraphOperationContext, options?: GraphSkeletonOptions): GraphSkeletonResult {
+    const limit = Math.max(1, Math.min(1000, Math.trunc(options?.limit ?? 180)));
+    const {
+      liveNodes,
+      liveNodeById,
+      activeEdges,
+      resolveRef,
+      toSkeletonNode,
+      toSkeletonEdge,
+    } = this.buildLiveGraphIndex();
+
+    const byType: Record<string, number> = {};
+    let orphans = 0;
+    let review = 0;
+    const skeletonById = new Map<string, GraphSkeletonNode>();
+    const candidates = liveNodes.map((node) => {
+      byType[node.type] = (byType[node.type] ?? 0) + 1;
+      const stub = toSkeletonNode(node);
+      skeletonById.set(node.id, stub);
+      if (stub.degree === 0) orphans += 1;
+      const isReview =
+        node.type !== "view" &&
+        (stub.vitality === "fading" || stub.vitality === "contested" || stub.vitality === "superseded");
+      if (isReview) review += 1;
+      return {
+        id: node.id,
+        degree: stub.degree,
+        accessCount: node.accessCount,
+        updatedAt: node.updatedAt,
+        isReview,
+      };
+    });
+
+    const totals: GraphTotals = {
+      nodes: liveNodes.length,
+      edges: activeEdges.length,
+      review,
+      orphans,
+      byType,
+    };
+
+    const focusId = resolveRef(options?.focus);
+    const selectedIds = selectSkeletonNodeIds({
+      nodes: candidates,
+      edges: activeEdges,
+      limit,
+      focusId,
+      totalNodes: liveNodes.length,
+    });
+    const selectedSet = new Set(selectedIds);
+
+    const nodes = selectedIds
+      .filter((id) => liveNodeById.has(id))
+      .map((id) => skeletonById.get(id)!);
+    const edges = activeEdges
+      .filter((edge) => edge.fromNodeId !== edge.toNodeId && selectedSet.has(edge.fromNodeId) && selectedSet.has(edge.toNodeId))
+      .sort((left, right) => `${left.predicate}:${left.id}`.localeCompare(`${right.predicate}:${right.id}`))
+      .map(toSkeletonEdge);
+
+    return {
+      nodes,
+      edges,
+      truncated: nodes.length < totals.nodes,
+      totals,
+    };
+  }
+
+  searchGraphStubs(_context?: GraphOperationContext, options?: SearchGraphStubsOptions): GraphSkeletonNode[] {
+    const q = (options?.q ?? "").trim().toLowerCase();
+    if (q.length < 2) return [];
+    const limit = Math.max(1, Math.min(50, Math.trunc(options?.limit ?? 12)));
+    const { liveNodes, degree, toSkeletonNode } = this.buildLiveGraphIndex();
+
+    const matched: Array<{ node: GraphNode; rank: number; deg: number }> = [];
+    for (const node of liveNodes) {
+      const titleLower = node.title.toLowerCase();
+      const slugLower = node.slug.toLowerCase();
+      let rank = -1;
+      if (titleLower === q || slugLower === q) rank = 0;
+      else if (titleLower.startsWith(q) || slugLower.startsWith(q)) rank = 1;
+      else if (titleLower.includes(q) || slugLower.includes(q)) rank = 2;
+      if (rank >= 0) {
+        matched.push({ node, rank, deg: degree.get(node.id) ?? 0 });
+      }
+    }
+
+    matched.sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        b.deg - a.deg ||
+        b.node.accessCount - a.node.accessCount ||
+        b.node.updatedAt.localeCompare(a.node.updatedAt) ||
+        a.node.id.localeCompare(b.node.id),
+    );
+
+    return matched.slice(0, limit).map((entry) => toSkeletonNode(entry.node));
+  }
+
+  expandGraph(_context?: GraphOperationContext, options?: ExpandGraphOptions): ExpandGraphResult {
+    const focusRef = options?.focus?.trim() || undefined;
+    const rawIds = options?.ids ?? [];
+    const depth: 1 | 2 = options?.depth ?? (focusRef ? 2 : 1);
+    const limit = Math.max(1, Math.min(300, Math.trunc(options?.limit ?? 80)));
+
+    const {
+      liveNodeById,
+      activeEdges,
+      degree,
+      resolveRef,
+      toSkeletonNode,
+      toSkeletonEdge,
+    } = this.buildLiveGraphIndex();
+
+    const seedIds: string[] = [];
+    const seedSet = new Set<string>();
+    const addSeed = (ref: string | undefined) => {
+      const resolved = resolveRef(ref);
+      if (resolved && !seedSet.has(resolved)) {
+        seedSet.add(resolved);
+        seedIds.push(resolved);
+      }
+    };
+    addSeed(focusRef);
+    for (const id of rawIds) addSeed(id);
+    if (seedIds.length === 0) return { nodes: [], edges: [] };
+
+    const adj = new Map<string, Array<{ to: string; weight: number }>>();
+    for (const edge of activeEdges) {
+      if (edge.fromNodeId === edge.toNodeId) continue;
+      let fromList = adj.get(edge.fromNodeId);
+      if (!fromList) {
+        fromList = [];
+        adj.set(edge.fromNodeId, fromList);
+      }
+      fromList.push({ to: edge.toNodeId, weight: edge.weight });
+      let toList = adj.get(edge.toNodeId);
+      if (!toList) {
+        toList = [];
+        adj.set(edge.toNodeId, toList);
+      }
+      toList.push({ to: edge.fromNodeId, weight: edge.weight });
+    }
+
+    const selected = new Set<string>();
+    for (const seedId of seedIds) {
+      if (selected.size >= limit) break;
+      selected.add(seedId);
+    }
+
+    let frontier = [...selected];
+    for (let hop = 0; hop < depth && selected.size < limit && frontier.length > 0; hop += 1) {
+      const candidateWeight = new Map<string, number>();
+      for (const nodeId of frontier) {
+        for (const edge of adj.get(nodeId) ?? []) {
+          if (selected.has(edge.to)) continue;
+          const prev = candidateWeight.get(edge.to);
+          if (prev === undefined || edge.weight > prev) candidateWeight.set(edge.to, edge.weight);
+        }
+      }
+      const ranked = [...candidateWeight.entries()]
+        .map(([id, weight]) => ({ node: liveNodeById.get(id)!, weight, deg: degree.get(id) ?? 0 }))
+        .sort(
+          (a, b) =>
+            b.weight - a.weight ||
+            b.deg - a.deg ||
+            b.node.accessCount - a.node.accessCount ||
+            b.node.updatedAt.localeCompare(a.node.updatedAt) ||
+            a.node.id.localeCompare(b.node.id),
+        );
+      const nextFrontier: string[] = [];
+      for (const entry of ranked) {
+        if (selected.size >= limit) break;
+        selected.add(entry.node.id);
+        nextFrontier.push(entry.node.id);
+      }
+      frontier = nextFrontier;
+    }
+
+    const nodes = [...selected].map((id) => toSkeletonNode(liveNodeById.get(id)!));
+    const edges = activeEdges
+      .filter((edge) => edge.fromNodeId !== edge.toNodeId && selected.has(edge.fromNodeId) && selected.has(edge.toNodeId))
+      .sort((left, right) => `${left.predicate}:${left.id}`.localeCompare(`${right.predicate}:${right.id}`))
+      .map(toSkeletonEdge);
+
+    return { nodes, edges };
   }
 
   createView(input: CreateViewInput, context?: GraphOperationContext): GraphViewSnapshot {

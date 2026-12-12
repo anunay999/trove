@@ -625,6 +625,7 @@ export function GraphChat({
   onHighlights,
   onFocusNode,
   onHoverNode,
+  onNodesSeen,
   onPacked,
   onStages,
   onClose,
@@ -640,6 +641,8 @@ export function GraphChat({
   onFocusNode: (nodeId: string) => void;
   /** A citation or source under the pointer, so the canvas can light it. */
   onHoverNode?: (nodeId: string | null) => void;
+  /** Fired immediately when SSE events carry node ids so missing nodes can be injected before replay lights them. */
+  onNodesSeen?: (nodeIds: string[]) => void;
   /** The pack landed: these are the nodes the answer was actually built from. */
   onPacked: (nodeIds: string[]) => void;
   /** The stage list, for the HUD GraphView draws over the canvas. */
@@ -676,10 +679,22 @@ export function GraphChat({
   const replayTurnIdRef = useRef<string | null>(null);
   const turnsRef = useRef<ChatTurn[]>(turns);
   const setTurnsRef = useRef(setTurns);
+  const onNodesSeenRef = useRef(onNodesSeen);
   useLayoutEffect(() => {
     turnsRef.current = turns;
     setTurnsRef.current = setTurns;
-  }, [turns, setTurns]);
+    onNodesSeenRef.current = onNodesSeen;
+  }, [turns, setTurns, onNodesSeen]);
+  const reportNodesSeen = useCallback((ids: Iterable<string>) => {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      unique.push(id);
+    }
+    if (unique.length > 0) onNodesSeenRef.current?.(unique);
+  }, []);
   const scrollRef = useRef<HTMLDivElement>(null);
   const prevTurnCountRef = useRef(turns.length);
   const reduced = usePrefersReducedMotion();
@@ -773,9 +788,12 @@ export function GraphChat({
     (turn: ChatTurn) => {
       if (busy || turn.running) return;
       setActiveTurnId(turn.id);
+      if (turn.highlights && turn.highlights.size > 0) {
+        reportNodesSeen(turn.highlights.keys());
+      }
       onHighlights(turn.highlights ? new Map(turn.highlights) : null);
     },
-    [busy, onHighlights],
+    [busy, onHighlights, reportNodesSeen],
   );
 
   const reset = useCallback(() => {
@@ -858,6 +876,7 @@ export function GraphChat({
           case "start":
             break;
           case "seeds": {
+            reportNodesSeen(event.nodes.map((node) => node.id));
             const nodes = event.nodes.map(
               (node): ReplayPromotion => ({
                 id: node.id,
@@ -879,6 +898,7 @@ export function GraphChat({
             break;
           }
           case "fused": {
+            reportNodesSeen(event.nodes.map((node) => node.id));
             const nodes = event.nodes.map(
               (node): ReplayPromotion => ({ id: node.id, state: "seed", hops: 0 }),
             );
@@ -895,6 +915,7 @@ export function GraphChat({
             break;
           }
           case "expand": {
+            reportNodesSeen([event.seedNodeId, ...event.nodes.map((node) => node.id)]);
             expandedNodes += event.nodes.length;
             const nodes = event.nodes.map(
               (node): ReplayPromotion => ({ id: node.id, state: "expanded", hops: node.hops }),
@@ -912,6 +933,7 @@ export function GraphChat({
             break;
           }
           case "rank":
+            reportNodesSeen(event.nodes.map((node) => node.id));
             push({
               stage: {
                 key: "rank",
@@ -923,6 +945,7 @@ export function GraphChat({
             });
             break;
           case "pack": {
+            reportNodesSeen(event.atoms.map((atom) => atom.id));
             const nodes = event.atoms.map(
               (atom): ReplayPromotion => ({ id: atom.id, state: "packed", hops: atom.hops }),
             );
@@ -967,6 +990,11 @@ export function GraphChat({
             break;
           case "done": {
             sawDone = true;
+            const doneIds: string[] = [...event.citedNodeIds];
+            for (const citation of event.citations) {
+              if (citation.nodeId) doneIds.push(citation.nodeId);
+            }
+            reportNodesSeen(doneIds);
             posthog.capture("graph_chat_answer_completed", {
               finish: event.finish,
               cited_note_count: event.citedNodeIds.length,
@@ -1046,7 +1074,7 @@ export function GraphChat({
         finish: turn.finish ?? (controller.signal.aborted ? "stopped" : null),
       }));
     }
-  }, [question, running, begin, push, onPacked, setTurns, updateTurn]);
+  }, [question, running, begin, push, onPacked, reportNodesSeen, setTurns, updateTurn]);
 
   return (
     <div className={`chat ${dark ? "dark" : ""}`}>

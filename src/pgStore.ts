@@ -39,7 +39,58 @@ import {
   reciprocalRankFusion,
   reportSearchArm,
 } from "./retrievalPolicy.js";
-import { isTextUnit, ownerScope, type OwnerScope, type SearchObserver, sha256, EdgeValidityConflictError, UnknownEvidenceReferenceError, type CleanupCandidatesResult, type DeleteSourcesResult, type ReconcileFlag, type ReconcileFlagCode, type GraphEvent, type GraphEventFeed, type EmbeddingCounts, type GraphEventStats, type MemoryDay, type MemoryTimestamp, type GraphJob, type GraphOperationContext, type ShareableResult, type SimilarNote, type SpaceMoveResult, type GraphLintReport, type GraphSnapshot, type GraphStore, type GraphViewSnapshot, type GrepMatch, type GrepResult, type NeighborhoodResult, type ProjectResult, type ReadResult, type RefreshEmbeddingsResult, type RecallResult, type RecallTrace, type SearchResult, type TextQuoteMatch, type TopicBriefCacheEntry } from "./graphCore.js";
+import {
+  classifySkeletonNodeVitality,
+  isTextUnit,
+  ownerScope,
+  selectSkeletonNodeIds,
+  UUID_PATTERN,
+  type ExpandGraphOptions,
+  type ExpandGraphResult,
+  type GraphSkeletonEdge,
+  type GraphSkeletonNode,
+  type GraphSkeletonOptions,
+  type GraphSkeletonResult,
+  type GraphTotals,
+  type LightweightSupersession,
+  type LightweightVitalityNode,
+  type OwnerScope,
+  type SearchGraphStubsOptions,
+  type SearchObserver,
+  sha256,
+  EdgeValidityConflictError,
+  UnknownEvidenceReferenceError,
+  type CleanupCandidatesResult,
+  type DeleteSourcesResult,
+  type ReconcileFlag,
+  type ReconcileFlagCode,
+  type GraphEvent,
+  type GraphEventFeed,
+  type EmbeddingCounts,
+  type GraphEventStats,
+  type MemoryDay,
+  type MemoryTimestamp,
+  type GraphJob,
+  type GraphOperationContext,
+  type ShareableResult,
+  type SimilarNote,
+  type SpaceMoveResult,
+  type GraphLintReport,
+  type GraphSnapshot,
+  type GraphStore,
+  type GraphViewSnapshot,
+  type GrepMatch,
+  type GrepResult,
+  type NeighborhoodResult,
+  type ProjectResult,
+  type ReadResult,
+  type RefreshEmbeddingsResult,
+  type RecallResult,
+  type RecallTrace,
+  type SearchResult,
+  type TextQuoteMatch,
+  type TopicBriefCacheEntry,
+} from "./graphCore.js";
 import {
   CLEANUP_MAX_NOTES,
   CLEANUP_MAX_SOURCES,
@@ -2741,6 +2792,612 @@ export class PgGraphStore implements GraphStore {
     };
   }
 
+  private async fetchGlobalDegrees(nodeIds: string[], scope: OwnerScope): Promise<Map<string, number>> {
+    const degrees = new Map<string, number>();
+    if (nodeIds.length === 0) return degrees;
+    const result = await this.pool.query(
+      `select node_id, count(*)::int as degree
+       from (
+         select e.from_node_id as node_id
+         from edge e
+         join node fn on fn.id = e.from_node_id and fn.deleted_at is null
+         join node tn on tn.id = e.to_node_id and tn.deleted_at is null
+         where e.deleted_at is null and e.expired_at is null
+           and e.from_node_id <> e.to_node_id
+           and ($2 or e.owner_id = $3)
+           and e.from_node_id = any($1::uuid[])
+         union all
+         select e.to_node_id as node_id
+         from edge e
+         join node fn on fn.id = e.from_node_id and fn.deleted_at is null
+         join node tn on tn.id = e.to_node_id and tn.deleted_at is null
+         where e.deleted_at is null and e.expired_at is null
+           and e.from_node_id <> e.to_node_id
+           and ($2 or e.owner_id = $3)
+           and e.to_node_id = any($1::uuid[])
+       ) d
+       group by node_id`,
+      [nodeIds, !scope.scoped, scope.ownerId],
+    );
+    for (const row of result.rows) {
+      degrees.set(String(row.node_id), Number(row.degree ?? 0));
+    }
+    return degrees;
+  }
+
+  private async hydrateSkeletonNodes(
+    rows: LightweightVitalityNode[],
+    scope: OwnerScope,
+    knownDegrees?: Map<string, number>,
+  ): Promise<GraphSkeletonNode[]> {
+    if (rows.length === 0) return [];
+    const nodeIds = rows.map((row) => row.id);
+    const missingDegreeIds = knownDegrees
+      ? nodeIds.filter((id) => !knownDegrees.has(id))
+      : nodeIds;
+
+    const [fetchedDegrees, flagsResult, supersedesResult] = await Promise.all([
+      missingDegreeIds.length > 0 ? this.fetchGlobalDegrees(missingDegreeIds, scope) : Promise.resolve(new Map<string, number>()),
+      this.pool.query(
+        `select f.node_id, f.code
+         from reconcile_flag f
+         join node o on o.id = f.other_node_id and o.deleted_at is null
+         where f.node_id = any($1::uuid[])
+           and ($2 or f.owner_id = $3)`,
+        [nodeIds, !scope.scoped, scope.ownerId],
+      ),
+      this.pool.query(
+        `select e.to_node_id, e.created_at, fn.title as from_title
+         from edge e
+         join node fn on fn.id = e.from_node_id and fn.deleted_at is null
+         where e.predicate = 'supersedes'
+           and e.deleted_at is null and e.expired_at is null
+           and e.to_node_id = any($1::uuid[])
+           and ($2 or e.owner_id = $3)`,
+        [nodeIds, !scope.scoped, scope.ownerId],
+      ),
+    ]);
+
+    const flagsByNode = new Map<string, ReconcileFlagCode[]>();
+    for (const row of flagsResult.rows) {
+      const id = String(row.node_id);
+      const code = row.code as ReconcileFlagCode;
+      const list = flagsByNode.get(id);
+      if (list) list.push(code);
+      else flagsByNode.set(id, [code]);
+    }
+
+    const supersessionsByNode = new Map<string, LightweightSupersession[]>();
+    for (const row of supersedesResult.rows) {
+      const id = String(row.to_node_id);
+      const entry: LightweightSupersession = {
+        recordedAt: toIso(row.created_at),
+        fromTitle: String(row.from_title ?? ""),
+      };
+      const list = supersessionsByNode.get(id);
+      if (list) list.push(entry);
+      else supersessionsByNode.set(id, [entry]);
+    }
+
+    const nowMs = Date.now();
+    return rows.map((node) => {
+      const degree = knownDegrees?.get(node.id) ?? fetchedDegrees.get(node.id) ?? 0;
+      const vitality = classifySkeletonNodeVitality({
+        node,
+        degree,
+        reconcileFlagCodes: flagsByNode.get(node.id),
+        supersessions: supersessionsByNode.get(node.id),
+        nowMs,
+      });
+      return {
+        id: node.id,
+        type: node.type,
+        slug: node.slug,
+        title: node.title,
+        updatedAt: node.updatedAt,
+        accessCount: node.accessCount,
+        lastAccessedAt: node.lastAccessedAt,
+        degree,
+        vitality,
+      };
+    });
+  }
+
+  private async fetchSkeletonEdges(nodeIds: string[], scope: OwnerScope): Promise<GraphSkeletonEdge[]> {
+    if (nodeIds.length === 0) return [];
+    const result = await this.pool.query(
+      `select e.id, e.from_node_id, e.to_node_id, e.predicate, e.weight
+       from edge e
+       where e.deleted_at is null
+         and e.expired_at is null
+         and e.from_node_id <> e.to_node_id
+         and ($2 or e.owner_id = $3)
+         and e.from_node_id = any($1::uuid[])
+         and e.to_node_id = any($1::uuid[])
+       order by e.predicate, e.id`,
+      [nodeIds, !scope.scoped, scope.ownerId],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      fromNodeId: String(row.from_node_id),
+      toNodeId: String(row.to_node_id),
+      predicate: String(row.predicate),
+      weight: Number(row.weight),
+    }));
+  }
+
+  private async walkLightweightNeighborhood(
+    seedRefs: string[],
+    scope: OwnerScope,
+    depth: 1 | 2,
+    limit: number,
+  ): Promise<LightweightVitalityNode[]> {
+    const uuidSeeds: string[] = [];
+    const slugSeeds: string[] = [];
+    for (const raw of seedRefs) {
+      const ref = raw.trim();
+      if (!ref) continue;
+      if (UUID_PATTERN.test(ref)) uuidSeeds.push(ref);
+      else slugSeeds.push(ref);
+    }
+    if (uuidSeeds.length === 0 && slugSeeds.length === 0) return [];
+
+    const seedResult = await this.pool.query(
+      `select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at
+       from node n
+       where n.deleted_at is null
+         and ($1 or n.owner_id = $2)
+         and (
+           (cardinality($3::uuid[]) > 0 and n.id = any($3::uuid[]))
+           or (cardinality($4::text[]) > 0 and n.slug = any($4::text[]))
+         )
+       order by n.access_count desc, n.updated_at desc, n.id asc
+       limit $5`,
+      [!scope.scoped, scope.ownerId, uuidSeeds, slugSeeds, limit],
+    );
+
+    const selectedRows: LightweightVitalityNode[] = [];
+    const selectedIds = new Set<string>();
+    for (const row of seedResult.rows) {
+      const mapped = mapLightweightNode(row);
+      if (!selectedIds.has(mapped.id)) {
+        selectedIds.add(mapped.id);
+        selectedRows.push(mapped);
+      }
+    }
+    if (selectedRows.length === 0) return [];
+
+    let frontier = selectedRows.map((row) => row.id);
+    for (let hop = 0; hop < depth && selectedRows.length < limit && frontier.length > 0; hop += 1) {
+      const remaining = limit - selectedRows.length;
+      const hopResult = await this.pool.query(
+        `with nbr_edges as (
+           select e.to_node_id as nbr_id, e.weight
+           from edge e
+           where e.deleted_at is null and e.expired_at is null
+             and e.from_node_id <> e.to_node_id
+             and ($2 or e.owner_id = $3)
+             and e.from_node_id = any($1::uuid[])
+             and not (e.to_node_id = any($4::uuid[]))
+           union all
+           select e.from_node_id as nbr_id, e.weight
+           from edge e
+           where e.deleted_at is null and e.expired_at is null
+             and e.from_node_id <> e.to_node_id
+             and ($2 or e.owner_id = $3)
+             and e.to_node_id = any($1::uuid[])
+             and not (e.from_node_id = any($4::uuid[]))
+         ),
+         best_nbr as (
+           select nbr_id, max(weight) as best_weight
+           from nbr_edges
+           group by nbr_id
+         )
+         select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at
+         from best_nbr b
+         join node n on n.id = b.nbr_id
+         where n.deleted_at is null and ($2 or n.owner_id = $3)
+         order by b.best_weight desc, n.access_count desc, n.updated_at desc, n.id asc
+         limit $5`,
+        [frontier, !scope.scoped, scope.ownerId, [...selectedIds], remaining],
+      );
+      const nextFrontier: string[] = [];
+      for (const row of hopResult.rows) {
+        if (selectedRows.length >= limit) break;
+        const mapped = mapLightweightNode(row);
+        if (!selectedIds.has(mapped.id)) {
+          selectedIds.add(mapped.id);
+          selectedRows.push(mapped);
+          nextFrontier.push(mapped.id);
+        }
+      }
+      frontier = nextFrontier;
+    }
+
+    return selectedRows;
+  }
+
+  async graphSkeleton(
+    context?: GraphOperationContext,
+    options?: GraphSkeletonOptions,
+  ): Promise<GraphSkeletonResult> {
+    const scope = ownerScope(context);
+    const limit = Math.max(1, Math.min(1000, Math.trunc(options?.limit ?? 180)));
+    const focusRef = options?.focus?.trim() || undefined;
+    const nowIso = new Date().toISOString();
+    const hubLimit = Math.min(limit, Math.max(24, Math.ceil(limit / 3)));
+    const focusCap = Math.min(limit, 60);
+
+    const [totalsResult, candidatesResult, focusRows] = await Promise.all([
+      this.pool.query(
+        `with live_nodes as (
+           select n.id, n.type, n.updated_at, n.access_count, n.last_accessed_at
+           from node n
+           where n.deleted_at is null and ($1 or n.owner_id = $2)
+         ),
+         active_edges as (
+           select e.id, e.from_node_id, e.to_node_id
+           from edge e
+           join node fn on fn.id = e.from_node_id and fn.deleted_at is null
+           join node tn on tn.id = e.to_node_id and tn.deleted_at is null
+           where e.deleted_at is null and e.expired_at is null and ($1 or e.owner_id = $2)
+         ),
+         deg as (
+           select node_id, count(*)::int as degree
+           from (
+             select from_node_id as node_id from active_edges where from_node_id <> to_node_id
+             union all
+             select to_node_id as node_id from active_edges where from_node_id <> to_node_id
+           ) endpoints
+           group by node_id
+         ),
+         superseded_ids as (
+           select distinct e.to_node_id as node_id
+           from edge e
+           join node fn on fn.id = e.from_node_id and fn.deleted_at is null
+           where e.predicate = 'supersedes'
+             and e.deleted_at is null and e.expired_at is null
+             and ($1 or e.owner_id = $2)
+         ),
+         flagged_ids as (
+           select distinct f.node_id
+           from reconcile_flag f
+           join node o on o.id = f.other_node_id and o.deleted_at is null
+           where ($1 or f.owner_id = $2)
+         ),
+         scored as (
+           select
+             ln.id,
+             ln.type,
+             coalesce(d.degree, 0) as degree,
+             (
+               ln.type <> 'view' and (
+                 si.node_id is not null
+                 or fi.node_id is not null
+                 or (
+                   case
+                     when ln.last_accessed_at is null
+                       then greatest(0.0, extract(epoch from ($3::timestamptz - ln.updated_at)))
+                     else least(
+                       greatest(0.0, extract(epoch from ($3::timestamptz - ln.last_accessed_at))),
+                       greatest(0.0, extract(epoch from ($3::timestamptz - ln.updated_at)))
+                     )
+                   end >= 60 * 86400.0
+                 )
+                 or (
+                   ln.access_count <= 1 and
+                   case
+                     when ln.last_accessed_at is null
+                       then greatest(0.0, extract(epoch from ($3::timestamptz - ln.updated_at)))
+                     else least(
+                       greatest(0.0, extract(epoch from ($3::timestamptz - ln.last_accessed_at))),
+                       greatest(0.0, extract(epoch from ($3::timestamptz - ln.updated_at)))
+                     )
+                   end >= 30 * 86400.0
+                 )
+                 or (
+                   greatest(0.0,
+                     least(1.0, greatest(0.0,
+                       0.45 * greatest(
+                         case
+                           when ln.last_accessed_at is null then 0.0
+                           else exp(-greatest(0.0, extract(epoch from ($3::timestamptz - ln.last_accessed_at))) / (14 * 86400.0))
+                         end,
+                         exp(-greatest(0.0, extract(epoch from ($3::timestamptz - ln.updated_at))) / (21 * 86400.0)) * 0.85
+                       )
+                       + 0.40 * least(1.0, ln(1.0 + greatest(0, ln.access_count)) / ln(21.0))
+                       + least(0.15, (ln(1.0 + greatest(0, coalesce(d.degree, 0))) / ln(21.0)) * 0.15)
+                     ))
+                     - case when coalesce(d.degree, 0) = 0 then 0.08 else 0.0 end
+                   ) < 0.25
+                 )
+               )
+             ) as is_review
+           from live_nodes ln
+           left join deg d on d.node_id = ln.id
+           left join superseded_ids si on si.node_id = ln.id
+           left join flagged_ids fi on fi.node_id = ln.id
+         )
+         select
+           (select count(*)::int from live_nodes) as total_nodes,
+           (select count(*)::int from active_edges) as total_edges,
+           (select count(*)::int from scored where degree = 0) as total_orphans,
+           (select count(*)::int from scored where is_review) as total_review,
+           coalesce(
+             (select jsonb_object_agg(type, cnt) from (select type, count(*)::int as cnt from live_nodes group by type) t),
+             '{}'::jsonb
+           ) as by_type`,
+        [!scope.scoped, scope.ownerId, nowIso],
+      ),
+      this.pool.query(
+        `with live_nodes as (
+           select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at
+           from node n
+           where n.deleted_at is null and ($1 or n.owner_id = $2)
+         ),
+         active_edges as (
+           select e.from_node_id, e.to_node_id, e.weight
+           from edge e
+           join live_nodes fn on fn.id = e.from_node_id
+           join live_nodes tn on tn.id = e.to_node_id
+           where e.deleted_at is null and e.expired_at is null
+             and e.from_node_id <> e.to_node_id
+             and ($1 or e.owner_id = $2)
+         ),
+         deg as (
+           select node_id, count(*)::int as degree
+           from (
+             select from_node_id as node_id from active_edges
+             union all
+             select to_node_id as node_id from active_edges
+           ) endpoints
+           group by node_id
+         ),
+         ranked_connected as (
+           select ln.id, d.degree, ln.access_count, ln.updated_at
+           from live_nodes ln
+           join deg d on d.node_id = ln.id
+           order by d.degree desc, ln.access_count desc, ln.updated_at desc, ln.id asc
+         ),
+         top_hubs as (
+           select id from ranked_connected limit $3
+         ),
+         hub_neighbors as (
+           select nbr_id as id
+           from (
+             select
+               hub_id,
+               nbr_id,
+               row_number() over (
+                 partition by hub_id
+                 order by weight desc, coalesce(nd.degree, 0) desc, n.access_count desc, n.updated_at desc, n.id asc
+               ) as rn
+             from (
+               select h.id as hub_id, e.to_node_id as nbr_id, e.weight
+               from top_hubs h
+               join active_edges e on e.from_node_id = h.id
+               union all
+               select h.id as hub_id, e.from_node_id as nbr_id, e.weight
+               from top_hubs h
+               join active_edges e on e.to_node_id = h.id
+             ) pairs
+             join live_nodes n on n.id = pairs.nbr_id
+             left join deg nd on nd.node_id = pairs.nbr_id
+           ) ranked
+           where rn <= 6
+         ),
+         fallback_connected as (
+           select id from ranked_connected limit $4
+         ),
+         recent_orphans as (
+           select ln.id
+           from live_nodes ln
+           left join deg d on d.node_id = ln.id
+           where coalesce(d.degree, 0) = 0
+           order by ln.updated_at desc, ln.access_count desc, ln.id asc
+           limit $4
+         ),
+         review_orphans as (
+           select ln.id
+           from live_nodes ln
+           left join deg d on d.node_id = ln.id
+           where coalesce(d.degree, 0) = 0
+             and (
+               ln.updated_at <= ($5::timestamptz - interval '30 days')
+               or exists (
+                 select 1 from reconcile_flag f
+                 join node o on o.id = f.other_node_id and o.deleted_at is null
+                 where f.node_id = ln.id and ($1 or f.owner_id = $2)
+               )
+               or exists (
+                 select 1 from edge se
+                 join node fn on fn.id = se.from_node_id and fn.deleted_at is null
+                 where se.predicate = 'supersedes' and se.to_node_id = ln.id
+                   and se.deleted_at is null and se.expired_at is null
+                   and ($1 or se.owner_id = $2)
+               )
+             )
+           order by ln.updated_at desc, ln.access_count desc, ln.id asc
+           limit 12
+         ),
+         candidate_ids as (
+           select id from top_hubs
+           union
+           select id from hub_neighbors
+           union
+           select id from fallback_connected
+           union
+           select id from recent_orphans
+           union
+           select id from review_orphans
+         )
+         select ln.id, ln.type, ln.slug, ln.title, ln.updated_at, ln.access_count, ln.last_accessed_at,
+                coalesce(d.degree, 0) as degree
+         from candidate_ids c
+         join live_nodes ln on ln.id = c.id
+         left join deg d on d.node_id = ln.id`,
+        [!scope.scoped, scope.ownerId, hubLimit, limit, nowIso],
+      ),
+      focusRef ? this.walkLightweightNeighborhood([focusRef], scope, 2, focusCap) : Promise.resolve([]),
+    ]);
+
+    const tRow = totalsResult.rows[0] ?? {};
+    const rawByType = (tRow.by_type && typeof tRow.by_type === "object" ? tRow.by_type : {}) as Record<string, unknown>;
+    const byType: Record<string, number> = {};
+    for (const [key, val] of Object.entries(rawByType)) {
+      byType[key] = Number(val ?? 0);
+    }
+    const totals: GraphTotals = {
+      nodes: Number(tRow.total_nodes ?? 0),
+      edges: Number(tRow.total_edges ?? 0),
+      review: Number(tRow.total_review ?? 0),
+      orphans: Number(tRow.total_orphans ?? 0),
+      byType,
+    };
+
+    if (totals.nodes === 0) {
+      return { nodes: [], edges: [], truncated: false, totals };
+    }
+
+    const candidateById = new Map<string, LightweightVitalityNode>();
+    const knownDegrees = new Map<string, number>();
+    for (const row of candidatesResult.rows) {
+      const mapped = mapLightweightNode(row);
+      candidateById.set(mapped.id, mapped);
+      knownDegrees.set(mapped.id, Number(row.degree ?? 0));
+    }
+    for (const row of focusRows) {
+      if (!candidateById.has(row.id)) candidateById.set(row.id, row);
+    }
+
+    const focusId = focusRows[0]?.id ?? null;
+    const candidateIds = [...candidateById.keys()];
+    const candidateEdges = await this.fetchSkeletonEdges(candidateIds, scope);
+
+    const missingFocusDegrees = candidateIds.filter((id) => !knownDegrees.has(id));
+    if (missingFocusDegrees.length > 0) {
+      const extraDegrees = await this.fetchGlobalDegrees(missingFocusDegrees, scope);
+      for (const [id, deg] of extraDegrees) knownDegrees.set(id, deg);
+      for (const id of missingFocusDegrees) {
+        if (!knownDegrees.has(id)) knownDegrees.set(id, 0);
+      }
+    }
+
+    const nowMs = Date.now();
+    const candidates = [...candidateById.values()].map((node) => {
+      const deg = knownDegrees.get(node.id) ?? 0;
+      const idleMs = Math.min(
+        node.lastAccessedAt ? Math.max(0, nowMs - Date.parse(node.lastAccessedAt)) : Infinity,
+        Math.max(0, nowMs - Date.parse(node.updatedAt)),
+      );
+      return {
+        id: node.id,
+        degree: deg,
+        accessCount: node.accessCount,
+        updatedAt: node.updatedAt,
+        isReview: node.type !== "view" && idleMs >= 30 * 24 * 60 * 60 * 1000,
+      };
+    });
+
+    const selectedIds = selectSkeletonNodeIds({
+      nodes: candidates,
+      edges: candidateEdges,
+      limit,
+      focusId,
+      totalNodes: totals.nodes,
+    });
+    const selectedSet = new Set(selectedIds);
+    const selectedRows = selectedIds
+      .map((id) => candidateById.get(id))
+      .filter((row): row is LightweightVitalityNode => row !== undefined);
+
+    const nodes = await this.hydrateSkeletonNodes(selectedRows, scope, knownDegrees);
+    const edges = candidateEdges.filter(
+      (edge) => selectedSet.has(edge.fromNodeId) && selectedSet.has(edge.toNodeId),
+    );
+
+    return {
+      nodes,
+      edges,
+      truncated: nodes.length < totals.nodes,
+      totals,
+    };
+  }
+
+  async searchGraphStubs(
+    context?: GraphOperationContext,
+    options?: SearchGraphStubsOptions,
+  ): Promise<GraphSkeletonNode[]> {
+    const q = (options?.q ?? "").trim();
+    if (q.length < 2) return [];
+    const limit = Math.max(1, Math.min(50, Math.trunc(options?.limit ?? 12)));
+    const scope = ownerScope(context);
+    const escaped = q.replace(/[\\%_]/g, "\\$&");
+    const prefixPattern = `${escaped}%`;
+    const containsPattern = `%${escaped}%`;
+    const fetchCap = Math.min(60, limit * 3);
+
+    const result = await this.pool.query(
+      `select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at,
+              case
+                when lower(n.title) = lower($3) or lower(n.slug) = lower($3) then 0
+                when n.title ilike $4 escape '\\' or n.slug ilike $4 escape '\\' then 1
+                else 2
+              end as match_rank
+       from node n
+       where n.deleted_at is null
+         and ($1 or n.owner_id = $2)
+         and (n.title ilike $5 escape '\\' or n.slug ilike $5 escape '\\')
+       order by match_rank asc, n.access_count desc, n.updated_at desc, n.id asc
+       limit $6`,
+      [!scope.scoped, scope.ownerId, q, prefixPattern, containsPattern, fetchCap],
+    );
+    if (result.rows.length === 0) return [];
+
+    const rankById = new Map<string, number>();
+    const rawNodes: LightweightVitalityNode[] = [];
+    for (const row of result.rows) {
+      const mapped = mapLightweightNode(row);
+      rankById.set(mapped.id, Number(row.match_rank ?? 2));
+      rawNodes.push(mapped);
+    }
+
+    const hydrated = await this.hydrateSkeletonNodes(rawNodes, scope);
+    hydrated.sort(
+      (a, b) =>
+        (rankById.get(a.id) ?? 2) - (rankById.get(b.id) ?? 2) ||
+        b.degree - a.degree ||
+        b.accessCount - a.accessCount ||
+        b.updatedAt.localeCompare(a.updatedAt) ||
+        a.id.localeCompare(b.id),
+    );
+    return hydrated.slice(0, limit);
+  }
+
+  async expandGraph(
+    context?: GraphOperationContext,
+    options?: ExpandGraphOptions,
+  ): Promise<ExpandGraphResult> {
+    const focusRef = options?.focus?.trim() || undefined;
+    const rawIds = options?.ids ?? [];
+    const depth: 1 | 2 = options?.depth ?? (focusRef ? 2 : 1);
+    const limit = Math.max(1, Math.min(300, Math.trunc(options?.limit ?? 80)));
+    const seedRefs = [...(focusRef ? [focusRef] : []), ...rawIds];
+    if (seedRefs.length === 0) return { nodes: [], edges: [] };
+
+    const scope = ownerScope(context);
+    const rows = await this.walkLightweightNeighborhood(seedRefs, scope, depth, limit);
+    if (rows.length === 0) return { nodes: [], edges: [] };
+
+    const nodeIds = rows.map((row) => row.id);
+    const [nodes, edges] = await Promise.all([
+      this.hydrateSkeletonNodes(rows, scope),
+      this.fetchSkeletonEdges(nodeIds, scope),
+    ]);
+
+    return { nodes, edges };
+  }
+
   async createView(input: CreateViewInput, context?: GraphOperationContext): Promise<GraphViewSnapshot> {
     const client = await this.pool.connect();
     try {
@@ -4745,6 +5402,20 @@ const CITED_TEXT_SQL = `(select string_agg(tu.text, E'\\n') from annotation a jo
 
 // ponytail: set from a 30-note sample, where 0.23-0.31 held most same-lesson pairs mixed with merely related ones. Good enough to suggest, never to merge.
 const SAME_FACT_MAX_DISTANCE = 0.35;
+
+function mapLightweightNode(row: Record<string, unknown>): LightweightVitalityNode {
+  return {
+    id: String(row.id),
+    type: row.type as GraphNode["type"],
+    slug: String(row.slug),
+    title: String(row.title),
+    updatedAt: toIso(row.updated_at),
+    accessCount: Number(row.access_count ?? 0),
+    lastAccessedAt: row.last_accessed_at === null || row.last_accessed_at === undefined
+      ? null
+      : toIso(row.last_accessed_at),
+  };
+}
 
 function mapNode(row: Record<string, unknown>): GraphNode {
   return {

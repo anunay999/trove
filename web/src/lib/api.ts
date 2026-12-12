@@ -19,12 +19,13 @@ export type GraphNode = {
   type: NodeType;
   slug: string;
   title: string;
-  summary: string | null;
-  content: string | null;
-  revisionId: string;
+  summary?: string | null;
+  content?: string | null;
+  revisionId?: string;
   updatedAt: string;
   accessCount: number;
   lastAccessedAt: string | null;
+  degree?: number;
   vitality?: VitalityState;
 };
 
@@ -34,19 +35,29 @@ export type GraphEdge = {
   toNodeId: string;
   predicate: string;
   weight: number;
-  recordedAt: string;
-  validFrom: string | null;
-  validUntil: string | null;
-  expiredAt: string | null;
-  invalidatedBy: string | null;
-  invalidationReason: "superseded" | "invalidated" | "tombstoned" | null;
+  recordedAt?: string;
+  validFrom?: string | null;
+  validUntil?: string | null;
+  expiredAt?: string | null;
+  invalidatedBy?: string | null;
+  invalidationReason?: "superseded" | "invalidated" | "tombstoned" | null;
 };
+
+export interface GraphTotals {
+  nodes: number;
+  edges: number;
+  review: number;
+  orphans: number;
+  byType: Record<string, number>;
+}
 
 export type GraphSnapshot = {
   nodes: GraphNode[];
   edges: GraphEdge[];
   /** Present for the team and all scopes: which nodes live in the team's shared space. */
   teamNodeIds?: string[];
+  truncated?: boolean;
+  totals?: GraphTotals;
 };
 
 /** Whose memories a dashboard read shows. Overview takes mine or team; Graph also takes all. */
@@ -165,6 +176,9 @@ export type TextUnitEvidence = {
 
 export type NodeDetail = {
   node: GraphNode & {
+    summary: string | null;
+    content: string | null;
+    revisionId: string;
     evidence: Array<TextUnitEvidence | { id: string; title: string; kind: string }>;
     annotations: Array<{ id: string; motivation: string; sourceId: string | null; textUnitId: string | null }>;
   };
@@ -219,15 +233,15 @@ export class HttpError extends Error {
   }
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: await authHeaders() });
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { headers: await authHeaders(), ...(signal ? { signal } : {}) });
   if (!response.ok) {
     throw new HttpError(path, response.status);
   }
   return response.json() as Promise<T>;
 }
 
-async function sendJson<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
+async function sendJson<T>(path: string, options: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const response = await fetch(path, {
     method: options.method ?? "POST",
     headers: {
@@ -235,6 +249,7 @@ async function sendJson<T>(path: string, options: { method?: string; body?: unkn
       ...(await authHeaders()),
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) {
     throw new Error(`${path} failed: ${response.status}`);
@@ -252,7 +267,58 @@ export async function fetchSkillBody(name: string): Promise<string> {
   const raw = await response.text();
   return raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
 }
-export const fetchGraph = (scope: Scope = "mine"): Promise<GraphSnapshot> => getJson<GraphSnapshot>(scoped("/v1/graph", scope));
+export type FetchGraphOptions = {
+  limit?: number;
+  focus?: string | null;
+};
+
+export function fetchGraph(scope: Scope = "mine", opts?: FetchGraphOptions): Promise<GraphSnapshot> {
+  const params = new URLSearchParams();
+  if (scope !== "mine") params.set("scope", scope);
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.focus) params.set("focus", opts.focus);
+  const qs = params.toString();
+  return getJson<GraphSnapshot>(qs ? `/v1/graph?${qs}` : "/v1/graph");
+}
+
+export type GraphSearchResponse = {
+  nodes: GraphNode[];
+  teamNodeIds?: string[];
+};
+
+export function searchGraphNodes(
+  q: string,
+  scope: Scope = "mine",
+  limit = 12,
+  signal?: AbortSignal,
+): Promise<GraphSearchResponse> {
+  const params = new URLSearchParams();
+  params.set("q", q);
+  if (scope !== "mine") params.set("scope", scope);
+  if (limit !== undefined) params.set("limit", String(limit));
+  return getJson<GraphSearchResponse>(`/v1/graph/search?${params.toString()}`, signal);
+}
+
+export type ExpandGraphParams = {
+  scope?: Scope;
+  focus?: string;
+  ids?: string[];
+  depth?: 1 | 2;
+  limit?: number;
+};
+
+export type GraphExpandResponse = {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  teamNodeIds?: string[];
+};
+
+export function expandGraphNodes(
+  params: ExpandGraphParams,
+  signal?: AbortSignal,
+): Promise<GraphExpandResponse> {
+  return sendJson<GraphExpandResponse>("/v1/graph/expand", { body: params, signal });
+}
 
 // ---- Living memory: morning briefing, topic briefs, live event stream ----
 
