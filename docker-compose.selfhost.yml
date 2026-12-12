@@ -1,0 +1,55 @@
+# Self-hosted Trove stack (API + web dashboard + Postgres/pgvector).
+#
+# Quick start:
+#   curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compose.selfhost.yml
+#   docker compose -f docker-compose.selfhost.yml up -d
+#   # Dashboard & MCP endpoint: http://127.0.0.1:8787
+#
+# By default, Trove binds only to 127.0.0.1 with auth disabled for zero-friction
+# solo use. Before exposing Trove beyond localhost (reverse proxy, Tailscale, LAN),
+# generate a bearer token (`openssl rand -hex 16`) and uncomment TROVE_SERVICE_TOKENS.
+
+services:
+  trove:
+    image: ghcr.io/anunay999/trove:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8787}:8787"
+    environment:
+      PORT: 8787
+      DATABASE_URL: postgres://trove:${POSTGRES_PASSWORD:-trove}@postgres:5432/trove
+      # Safe ONLY while bound to 127.0.0.1 above. Before exposing Trove beyond
+      # localhost (reverse proxy, Tailscale, LAN), remove this line (or set to 0)
+      # and uncomment TROVE_SERVICE_TOKENS with a token from `openssl rand -hex 16`.
+      TROVE_ALLOW_UNAUTHENTICATED: ${TROVE_ALLOW_UNAUTHENTICATED:-1}
+      # Format: token|actor-name|scopes  (separate multiple tokens with ;)
+      # TROVE_SERVICE_TOKENS: "trove_<token>|my-agent|graph:read,graph:write,graph:export"
+      #
+      # Optional: enable semantic (pgvector) recall alongside built-in lexical search.
+      # TROVE_EMBEDDING_PROVIDER: openai
+      # TROVE_EMBEDDING_MODEL: text-embedding-3-small
+      # TROVE_EMBEDDING_DIMENSIONS: "1536"
+      # OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      # Optional: OpenAI-compatible 1536-dim embedding gateway.
+      # OPENAI_BASE_URL: "${OPENAI_BASE_URL:-}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: trove
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trove}
+      POSTGRES_DB: trove
+    volumes:
+      - trove-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trove -d trove"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  trove-postgres:

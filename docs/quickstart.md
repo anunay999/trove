@@ -4,6 +4,26 @@ Get Trove running locally, generate a key, connect your agents, and import your 
 
 ## Run it locally
 
+### Option 1: Docker (fastest way to self-host)
+
+Requirements: Docker (multi-arch `linux/amd64` and `linux/arm64` images are published at `ghcr.io/anunay999/trove`).
+
+**Persistent self-host (Trove + Postgres/pgvector):**
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compose.selfhost.yml && docker compose -f docker-compose.selfhost.yml up -d
+```
+
+Open **http://127.0.0.1:8787** — Trove automatically bootstraps the schema and applies migrations on first start, binds only to `127.0.0.1`, and opts into localhost-only unauthenticated mode (`TROVE_ALLOW_UNAUTHENTICATED=1`) for zero-friction local use. Before exposing it beyond localhost, remove `TROVE_ALLOW_UNAUTHENTICATED` (or set it to `0`), generate a token (`openssl rand -hex 16`), and uncomment `TROVE_SERVICE_TOKENS` in `docker-compose.selfhost.yml`.
+
+**Zero-DB tryout (ephemeral in-memory store, localhost-only):**
+
+```bash
+docker run --rm -p 127.0.0.1:8787:8787 -e TROVE_ALLOW_UNAUTHENTICATED=1 ghcr.io/anunay999/trove
+```
+
+### Option 2: From source (development)
+
 Requirements: Node 22+, Docker.
 
 ```bash

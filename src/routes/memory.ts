@@ -1,0 +1,177 @@
+import { Hono, type Context as HonoContext } from "hono";
+import { z } from "zod";
+import { forget, remember } from "../agentOps.js";
+import { operationContextFromAuth, type AuthContext, type TroveScope } from "../auth.js";
+import {
+  forgetInputSchema,
+  invalidateEdgeInputSchema,
+  linkInputSchema,
+  neighborhoodInputSchema,
+  readInputSchema,
+  recallInputSchema,
+  rememberInputSchema,
+  searchInputSchema,
+} from "../contracts.js";
+import { EdgeValidityConflictError, type GraphStore } from "../graphCore.js";
+import { publishLiveEvent } from "../liveEvents.js";
+
+export type MemoryRouteDeps = {
+  store: GraphStore;
+  authorizeRequest: (headers: Headers, scopes: TroveScope[]) => Promise<AuthContext | Response>;
+  assertRoomToWrite: (
+    auth: AuthContext | undefined,
+    write: { space?: string | undefined; revises: boolean; importBytes?: number },
+  ) => Promise<void>;
+  assertRoomToRecall: (auth: AuthContext | undefined) => Promise<void>;
+  onForgetTombstoned?: (auth: AuthContext) => void;
+};
+
+export function liveOwnerForOperation(
+  op: ReturnType<typeof operationContextFromAuth>,
+  space?: "mine" | "team",
+): string | null {
+  if (space === "team" && op.sharedOwnerIds?.[0]) return op.sharedOwnerIds[0];
+  return op.ownerId ?? null;
+}
+
+export async function parseJsonOrThrow<T extends z.ZodType>(
+  jsonPromise: Promise<unknown>,
+  schema: T,
+): Promise<z.infer<T>> {
+  const json = await jsonPromise;
+  return schema.parse(json);
+}
+
+// A write that would give one link two versions at the same world-time
+// instant, or end a version before it began, is the caller's conflict (409),
+// not a server failure. The body names the edge that owns the interval.
+async function withEdgeValidityConflict<T>(
+  context: HonoContext,
+  run: () => T | Promise<T>,
+): Promise<T | Response> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof EdgeValidityConflictError) {
+      return context.json({ error: error.message, conflictingEdgeId: error.conflictingEdgeId }, 409);
+    }
+    throw error;
+  }
+}
+
+export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
+  const { store, authorizeRequest, assertRoomToWrite, assertRoomToRecall, onForgetTombstoned } = deps;
+  const router = new Hono();
+
+  router.post("/v1/search", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+    if (auth instanceof Response) return auth;
+    const input = await parseJsonOrThrow(context.req.json(), searchInputSchema);
+    return context.json(await store.search(input, operationContextFromAuth(auth)));
+  });
+
+  router.post("/v1/read", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+    if (auth instanceof Response) return auth;
+    const input = await parseJsonOrThrow(context.req.json(), readInputSchema);
+    const node = await store.read(input, operationContextFromAuth(auth));
+    if (!node) return context.json({ error: "Node not found" }, 404);
+    return context.json({ node });
+  });
+
+  router.post("/v1/neighborhood", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+    if (auth instanceof Response) return auth;
+    const input = await parseJsonOrThrow(context.req.json(), neighborhoodInputSchema);
+    return context.json(await store.neighborhood(input, operationContextFromAuth(auth)));
+  });
+
+  router.post("/v1/recall", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+    if (auth instanceof Response) return auth;
+    const input = await parseJsonOrThrow(context.req.json(), recallInputSchema);
+    await assertRoomToRecall(auth);
+    const op = operationContextFromAuth(auth);
+    const result = await store.recall(input, op);
+    publishLiveEvent(liveOwnerForOperation(op), {
+      type: "recall",
+      actorId: auth.actorId,
+      nodeIds: result.atoms.map((atom) => atom.node.id),
+      count: result.atoms.length,
+      title: input.query,
+    });
+    return context.json(result);
+  });
+
+  router.post("/v1/invalidate-edge", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
+    if (auth instanceof Response) return auth;
+    const input = await parseJsonOrThrow(context.req.json(), invalidateEdgeInputSchema);
+    const edge = await withEdgeValidityConflict(context, () => store.invalidateEdge(input, operationContextFromAuth(auth)));
+    if (edge instanceof Response) return edge;
+    if (!edge) return context.json({ error: "Edge not found" }, 404);
+    return context.json({ edge });
+  });
+
+  router.post("/v1/link", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
+    if (auth instanceof Response) return auth;
+    const input = await parseJsonOrThrow(context.req.json(), linkInputSchema);
+    const op = operationContextFromAuth(auth);
+    const edge = await withEdgeValidityConflict(context, () => store.link(input, op));
+    if (edge instanceof Response) return edge;
+    if (!edge) return context.json({ error: "Unable to resolve link endpoints" }, 404);
+    publishLiveEvent(liveOwnerForOperation(op), {
+      type: "link",
+      actorId: auth.actorId,
+      nodeIds: [edge.fromNodeId, edge.toNodeId],
+      title: edge.predicate,
+    });
+    return context.json({ edge }, 201);
+  });
+
+  router.post("/v1/remember", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:capture"]);
+    if (auth instanceof Response) return auth;
+    const input = await parseJsonOrThrow(context.req.json(), rememberInputSchema);
+    await assertRoomToWrite(auth, { space: input.space, revises: !!(input.nodeId || input.slug) });
+    const op = operationContextFromAuth(auth);
+    const result = await remember(store, input, op);
+    publishLiveEvent(liveOwnerForOperation(op, result.space ?? input.space), {
+      type: "remember",
+      actorId: auth.actorId,
+      nodeIds: [result.node.id],
+      title: result.node.title,
+    });
+    return context.json(result, 201);
+  });
+
+  router.post("/v1/forget", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
+    if (auth instanceof Response) return auth;
+    const input = await parseJsonOrThrow(context.req.json(), forgetInputSchema);
+    const op = operationContextFromAuth(auth);
+    const result = await forget(store, input, op);
+    if (!result.dryRun) {
+      if (result.tombstoned > 0) {
+        onForgetTombstoned?.(auth);
+      }
+      const affectedIds = [
+        ...result.nodes.map((node) => node.nodeId),
+        ...result.edges.flatMap((edge) =>
+          [edge.fromNodeId, edge.toNodeId].filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      publishLiveEvent(liveOwnerForOperation(op), {
+        type: "forget",
+        actorId: auth.actorId,
+        nodeIds: affectedIds,
+        count: result.tombstoned + result.retired,
+        title: result.nodes[0]?.title ?? null,
+      });
+    }
+    return context.json(result);
+  });
+
+  return router;
+}

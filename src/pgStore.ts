@@ -106,10 +106,15 @@ import {
   reconcileRequest,
   runJobKind,
   TERMINAL_JOB_RETENTION_DAYS,
+  type DreamModel,
   type JobHost,
+  type JobKindResult,
   type JobRequest,
   type JobRunner,
 } from "./jobs.js";
+import { LIVE_EVENTS_INSTANCE_ID, liveEventTypeFromAction } from "./liveEvents.js";
+import { PG_CHANNEL_EVENT, PG_CHANNEL_JOB } from "./pgNotify.js";
+import { encodeNotifyPayload, ownerFilter, safePgNotify, withTransaction } from "./pg/helpers.js";
 import {
   capEventPayload,
   eventPruneMaxRows,
@@ -136,7 +141,6 @@ import { ActivationBuffer, type ActivationBump } from "./activation.js";
 import { createEmbeddingProviderFromEnv, vectorLiteral, type EmbeddingProvider } from "./embeddings.js";
 import { createRecallRerankerFromEnv, type Reranker } from "./rerank.js";
 import { createReconcileJudgeFromEnv, type ReconcileJudge } from "./reconcile.js";
-import type { GraphJobResult } from "./jobResults.js";
 import { slugify } from "./slug.js";
 import { looksLikeCredential, TeamSpaceError } from "./spaces.js";
 
@@ -614,6 +618,8 @@ type PgStoreOptions = {
   reranker?: Reranker | null;
   /** Embedding provider; defaults to the environment's. */
   embeddings?: EmbeddingProvider | null;
+  /** Optional pluggable LLM hook for Hybrid Dream v2. */
+  dreamModel?: DreamModel | null;
   jobRunner?: JobRunner;
 };
 
@@ -622,6 +628,7 @@ export class PgGraphStore implements GraphStore {
   private reconcileJudge: ReconcileJudge | null;
   private reranker: Reranker | null;
   private embeddings: EmbeddingProvider | null;
+  private dreamModel: DreamModel | null;
   private jobRunner: JobRunner;
   /**
    * Session-served provenance log (backlog #9b). In-process by design — the
@@ -660,6 +667,7 @@ export class PgGraphStore implements GraphStore {
     this.reconcileJudge = options.reconcileJudge === undefined ? createReconcileJudgeFromEnv() : options.reconcileJudge;
     this.reranker = options.reranker === undefined ? createRecallRerankerFromEnv() : options.reranker;
     this.embeddings = options.embeddings === undefined ? createEmbeddingProviderFromEnv() : options.embeddings;
+    this.dreamModel = options.dreamModel ?? null;
     this.jobRunner = options.jobRunner ?? runJobKind;
     // Idle clients dropped by the pooler (e.g. Supabase) emit 'error'; without
     // a listener that unhandled event kills the whole process.
@@ -3522,19 +3530,10 @@ export class PgGraphStore implements GraphStore {
   }
 
   async enqueueJob(input: EnqueueJobInput, context?: GraphOperationContext): Promise<GraphJob> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("begin");
+    return withTransaction(this.pool, async (client) => {
       const actorUuid = await this.actorUuidForContext(client, context);
-      const job = await this.enqueueJobWithClient(client, input, context, actorUuid);
-      await client.query("commit");
-      return job;
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
-    } finally {
-      client.release();
-    }
+      return this.enqueueJobWithClient(client, input, context, actorUuid);
+    });
   }
 
   async jobs(input: ListJobsInput = { limit: 25 }, context?: GraphOperationContext): Promise<GraphJob[]> {
@@ -3543,15 +3542,16 @@ export class PgGraphStore implements GraphStore {
     // listed only to unscoped callers, so a lint over the whole graph never
     // shows one tenant another tenant's node titles.
     const scope = ownerScope(context);
+    const ownerClause = ownerFilter(scope, 4);
     const result = await this.pool.query(
       `select ${JOB_COLUMNS}
        from graph_job
        where ($1::text is null or status = $1)
          and ($2::text is null or kind = $2)
-         and ($4 or owner_id = $5)
+         and ${ownerClause.sql}
        order by created_at desc
        limit $3`,
-      [input.status ?? null, input.kind ?? null, input.limit ?? 25, !scope.scoped, scope.ownerId],
+      [input.status ?? null, input.kind ?? null, input.limit ?? 25, ...ownerClause.params],
     );
     return result.rows.map(mapJob);
   }
@@ -3567,7 +3567,7 @@ export class PgGraphStore implements GraphStore {
     // JOB_LEASE_SECONDS, got reclaimed, and ran twice. The heartbeat renews
     // under this claim only; once another worker holds the row it stops.
     const heartbeat = this.startLeaseHeartbeat(claimed.job.id, claimed.claimant);
-    let outcome: { status: "succeeded"; result: GraphJobResult } | { status: "failed"; error: string };
+    let outcome: { status: "succeeded"; result: JobKindResult } | { status: "failed"; error: string };
     try {
       outcome = { status: "succeeded", result: await this.jobRunner(this.jobHost(), claimed.job) };
     } catch (error) {
@@ -4168,6 +4168,7 @@ export class PgGraphStore implements GraphStore {
       context,
       actorUuid,
     );
+    await safePgNotify(client, PG_CHANNEL_JOB, job.kind);
     return job;
   }
 
@@ -4178,9 +4179,7 @@ export class PgGraphStore implements GraphStore {
    * A job returned without a claimant was merely looked up (not runnable now).
    */
   private async claimJob(jobId?: string): Promise<{ job: GraphJob; claimant: string | null } | null> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("begin");
+    return withTransaction(this.pool, async (client) => {
       // Retire lease-expired rows that have spent their attempts. Without this
       // the lease below leaves a hole exactly the shape of the bug it fixes: a
       // job that hangs often enough to exhaust `attempts` stops matching
@@ -4277,7 +4276,6 @@ export class PgGraphStore implements GraphStore {
            where id = $1`,
           [jobId],
         ) : { rows: [], rowCount: 0 };
-        await client.query("commit");
         return (existing.rowCount ?? 0) > 0 ? { job: mapJob(existing.rows[0]), claimant: null } : null;
       }
 
@@ -4296,14 +4294,8 @@ export class PgGraphStore implements GraphStore {
          returning ${JOB_COLUMNS}`,
         [result.rows[0].id, claimant],
       );
-      await client.query("commit");
       return { job: mapJob(claimed.rows[0]), claimant };
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
@@ -4317,6 +4309,7 @@ export class PgGraphStore implements GraphStore {
     return {
       store: this,
       reconcileJudge: this.reconcileJudge,
+      dreamModel: this.dreamModel,
       prune: async () => ({ jobs: await this.pruneTerminalJobs(), events: await this.pruneEvents() }),
       refreshEmbeddings: (owner, limit) => this.refreshEmbeddings(owner, limit),
     };
@@ -5132,11 +5125,13 @@ export class PgGraphStore implements GraphStore {
     context: GraphOperationContext | undefined,
     actorUuid: string | null,
   ): Promise<void> {
+    const eventId = randomUUID();
+    const ownerId = ownerScope(context).ownerId;
     await client.query(
       `insert into graph_event (id, actor_id, interface_id, action, entity_table, entity_id, before, after, request_id, owner_id)
        values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10)`,
       [
-        randomUUID(),
+        eventId,
         actorUuid,
         context?.interfaceId ?? null,
         action,
@@ -5148,9 +5143,49 @@ export class PgGraphStore implements GraphStore {
         before === null ? null : JSON.stringify(capEventPayload(before)),
         after === null ? null : JSON.stringify(capEventPayload(after)),
         context?.requestId ?? null,
-        ownerScope(context).ownerId,
+        ownerId,
       ],
     );
+
+    // Emit compact cross-replica live-event pulse for graph mutations (never for
+    // internal job lifecycle events, which use the dedicated `trove_job` channel).
+    const liveType = liveEventTypeFromAction(action);
+    if (!liveType) return;
+
+    const afterObj = after && typeof after === "object" && !Array.isArray(after)
+      ? (after as Record<string, unknown>)
+      : null;
+    const nodeIds: string[] = [];
+    if (entityTable === "node") {
+      nodeIds.push(entityId);
+    } else if (entityTable === "edge" && afterObj) {
+      if (typeof afterObj.fromNodeId === "string") nodeIds.push(afterObj.fromNodeId);
+      if (typeof afterObj.toNodeId === "string") nodeIds.push(afterObj.toNodeId);
+    }
+    const rawTitle = afterObj && typeof afterObj.title === "string" ? afterObj.title.trim().slice(0, 200) : undefined;
+    const at = new Date().toISOString();
+    const minimal = {
+      instanceId: LIVE_EVENTS_INSTANCE_ID,
+      id: eventId,
+      type: liveType,
+      action,
+      entityTable,
+      entityId,
+      ownerId,
+      at,
+    };
+    const encoded = encodeNotifyPayload(
+      {
+        ...minimal,
+        actorId: context?.actorId ?? null,
+        nodeIds: nodeIds.slice(0, 25),
+        ...(rawTitle ? { title: rawTitle } : {}),
+      },
+      minimal,
+    );
+    if (encoded) {
+      await safePgNotify(client, PG_CHANNEL_EVENT, encoded);
+    }
   }
 
   // Slugs are unique per owner, so two owners can each hold `project-x`. A
