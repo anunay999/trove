@@ -52,6 +52,8 @@ const TEST_SEAMS = new Set([
   // reads it, because reading this file should not suggest turning it off.
   "TROVE_TEMPORAL_SCOPE",
   "TROVE_SKILLS_DIR",
+  // Opt-in file path override for GitOps/Docker workspace policy seeding (Layer 3).
+  "TROVE_POLICY_FILE",
 ]);
 
 /**

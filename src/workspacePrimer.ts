@@ -4,6 +4,7 @@ import type { GraphNode } from "./contracts.js";
 import { isDreamPage } from "./dream.js";
 import type { GraphLintFinding, GraphOperationContext, GraphSnapshot, GraphStore } from "./graphCore.js";
 import { classifyGraphVitality } from "./vitality.js";
+import type { PolicyProposal, ResolvedWorkspacePolicy } from "./workspacePolicy.js";
 import { HUB_TYPES } from "./writeGuardrails.js";
 
 /**
@@ -101,6 +102,10 @@ export type WorkspacePrimerOptions = {
   maxPredicates?: number;
   maxAttention?: number;
   operationContext?: GraphOperationContext;
+  /** Optional resolved Living Workspace Policy to inject kinds, anchors, rules, and predicates. */
+  policy?: ResolvedWorkspacePolicy | undefined;
+  /** Optional pending policy proposals surfaced by dream/discovery passes. */
+  pendingProposals?: PolicyProposal[] | undefined;
 };
 
 export type WorkspacePrimer = {
@@ -118,6 +123,12 @@ export type WorkspacePrimer = {
   isEmpty: boolean;
   needsStarterSeed: boolean;
   starterTemplates?: WorkspaceStarterTemplate[];
+  enforcement?: "nudge" | "strict";
+  pinnedAnchors?: string[];
+  registeredKinds?: string[];
+  workspaceRules?: string[];
+  pendingProposalCount?: number;
+  pendingProposals?: PolicyProposal[];
   generatedAt: string;
 };
 
@@ -299,9 +310,15 @@ export function renderWorkspacePrimer(
 
   const activeNodes = contentNodes.filter((node) => !superseded.has(node.id) && !isDreamPage(node));
 
+  const policy = options.policy;
+  const pendingProposals = (options.pendingProposals ?? []).filter((p) => p.status === "pending");
+
   const hubs: WorkspacePrimerHub[] = activeNodes
     .filter((node) => HUB_TYPES.has(node.type))
     .sort((left, right) => {
+      const anchorDiff =
+        (policy?.anchorSet.has(right.slug) ? 1 : 0) - (policy?.anchorSet.has(left.slug) ? 1 : 0);
+      if (anchorDiff !== 0) return anchorDiff;
       const degreeDiff = (degree.get(right.id) ?? 0) - (degree.get(left.id) ?? 0);
       if (degreeDiff !== 0) return degreeDiff;
       const accessDiff = right.accessCount - left.accessCount;
@@ -344,12 +361,31 @@ export function renderWorkspacePrimer(
       accessCount: node.accessCount,
     }));
 
-  const commonPredicates: string[] = predicateCounts.size > 0
-    ? [...predicateCounts.entries()]
-        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
-        .slice(0, maxPredicates)
-        .map(([predicate]) => predicate)
-    : [...CANONICAL_PREDICATES];
+  let commonPredicates: string[];
+  if (policy) {
+    const observed = [...predicateCounts.entries()]
+      .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+      .map(([predicate]) => predicate);
+    const merged: string[] = [];
+    const seenPredicates = new Set<string>();
+    const seedOrder = observed.length > 0
+      ? [...policy.customPredicates, ...observed]
+      : policy.predicates;
+    for (const pred of seedOrder) {
+      if (seenPredicates.has(pred)) continue;
+      seenPredicates.add(pred);
+      merged.push(pred);
+      if (merged.length >= maxPredicates) break;
+    }
+    commonPredicates = merged;
+  } else {
+    commonPredicates = predicateCounts.size > 0
+      ? [...predicateCounts.entries()]
+          .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+          .slice(0, maxPredicates)
+          .map(([predicate]) => predicate)
+      : [...CANONICAL_PREDICATES];
+  }
 
   const { summary: vitalitySummary } = classifyGraphVitality(contentNodes, snapshot.edges, lintFindings, now);
   const orphanFindings = lintFindings.filter((finding) => finding.code === "orphan_node");
@@ -392,62 +428,128 @@ export function renderWorkspacePrimer(
   // Build crisp, token-budgeted markdown (~220–350 tokens).
   // Intentionally omits wall-clock timestamps so repeated SEP-2640 digest checks
   // remain byte-identical until the underlying graph changes.
-  const lines: string[] = ["## Live Workspace Primer"];
+  const kindEntries = policy ? Object.entries(policy.kinds) : [];
+  const aliasEntries = policy ? Object.entries(policy.predicateAliases) : [];
+  const pinnedAnchors = policy ? policy.anchors : [];
+  const workspaceRules = policy ? policy.rules : [];
+  const hasPolicyContent =
+    policy?.enforcement === "strict" ||
+    kindEntries.length > 0 ||
+    pinnedAnchors.length > 0 ||
+    workspaceRules.length > 0 ||
+    aliasEntries.length > 0 ||
+    pendingProposals.length > 0;
 
-  if (isEmpty) {
-    lines.push("Graph: empty (0 notes, 0 links). Bootstrap hubs before saving standalone notes.");
-  } else {
-    lines.push(
-      `Graph: ${contentNodes.length} note${contentNodes.length === 1 ? "" : "s"}, ${activeEdges.length} link${activeEdges.length === 1 ? "" : "s"}. Attach new notes to an existing hub below via \`links: [{ toSlug, predicate }]\`.`,
-    );
-  }
+  const buildLines = (hubCap: number, patternCap: number): string[] => {
+    const lines: string[] = ["## Live Workspace Primer"];
+    const policyTag = policy?.enforcement === "strict" ? " Policy: strict." : "";
 
-  if (hubs.length > 0) {
-    lines.push("", "### Top Hubs");
-    for (const hub of hubs) {
-      const linkWord = hub.degree === 1 ? "link" : "links";
-      lines.push(`- \`${hub.slug}\` (${hub.type}, ${hub.degree} ${linkWord}) — ${cleanInline(hub.title, 54)}`);
-    }
-  }
-
-  if (topPatterns.length > 0) {
-    lines.push("", "### Active Rules & Patterns");
-    for (const pattern of topPatterns) {
-      const summary = cleanInline(pattern.summary, 68);
-      const reads = pattern.accessCount > 0 ? `, ${pattern.accessCount}×` : "";
-      lines.push(
-        `- \`${pattern.slug}\` (${pattern.type}${reads}) — ${cleanInline(pattern.title, 44)}${summary ? `: ${summary}` : ""}`,
-      );
-    }
-  }
-
-  lines.push(
-    "",
-    "### Common Predicates",
-    commonPredicates.map((predicate) => `\`${predicate}\``).join(", "),
-  );
-
-  if (!isEmpty) {
-    lines.push("", "### Graph Health");
-    if (attentionCount === 0) {
-      lines.push("Clean — 0 orphans, 0 review items.");
+    if (isEmpty) {
+      lines.push(`Graph: empty (0 notes, 0 links). Bootstrap hubs before saving standalone notes.${policyTag}`);
     } else {
       lines.push(
-        `${orphanCount} orphan${orphanCount === 1 ? "" : "s"}, ${reviewCount} review item${reviewCount === 1 ? "" : "s"}.`,
+        `Graph: ${contentNodes.length} note${contentNodes.length === 1 ? "" : "s"}, ${activeEdges.length} link${activeEdges.length === 1 ? "" : "s"}. Attach new notes to an existing hub below via \`links: [{ toSlug, predicate }]\`.${policyTag}`,
       );
-      for (const item of attention) {
-        lines.push(`- [${item.kind}] \`${item.slug}\`: ${cleanInline(item.message, 84)}`);
+    }
+
+    if (pinnedAnchors.length > 0) {
+      lines.push("", "### Pinned Anchors", pinnedAnchors.slice(0, 6).map((slug) => `\`${slug}\``).join(", "));
+    }
+
+    if (hubs.length > 0) {
+      lines.push("", "### Top Hubs");
+      for (const hub of hubs.slice(0, hubCap)) {
+        const linkWord = hub.degree === 1 ? "link" : "links";
+        lines.push(`- \`${hub.slug}\` (${hub.type}, ${hub.degree} ${linkWord}) — ${cleanInline(hub.title, 54)}`);
       }
     }
-  }
 
-  if (needsStarterSeed) {
+    if (kindEntries.length > 0) {
+      lines.push("", "### Kinds");
+      for (const [kindName, spec] of kindEntries.slice(0, 5)) {
+        const hubNote = spec.defaultHub ? ` → hub \`${spec.defaultHub}\`` : "";
+        const citedNote = spec.requireCitation ? " [cited]" : "";
+        lines.push(`- \`${kindName}\` (${spec.baseType}${citedNote})${hubNote}`);
+      }
+    }
+
+    if (workspaceRules.length > 0) {
+      lines.push("", "### Workspace Rules");
+      for (const rule of workspaceRules.slice(0, 4)) {
+        lines.push(`- ${cleanInline(rule, 84)}`);
+      }
+    }
+
+    if (topPatterns.length > 0 && patternCap > 0) {
+      lines.push("", "### Active Rules & Patterns");
+      for (const pattern of topPatterns.slice(0, patternCap)) {
+        const summary = cleanInline(pattern.summary, 68);
+        const reads = pattern.accessCount > 0 ? `, ${pattern.accessCount}×` : "";
+        lines.push(
+          `- \`${pattern.slug}\` (${pattern.type}${reads}) — ${cleanInline(pattern.title, 44)}${summary ? `: ${summary}` : ""}`,
+        );
+      }
+    }
+
     lines.push(
       "",
-      "### Starter Seed Guide",
-      "Fewer than 3 hubs exist. Seed 4–6 anchor hubs first (`project`, `infrastructure`, `domain`, `person` — e.g. `core-project`, `runtime-infrastructure`, `architecture`, `conventions`, `owner-preferences`).",
-      "Repo bootstrap: scan `README.md`, `AGENTS.md`/`CLAUDE.md`, and key docs → `ingest` them → `remember` 5–10 atomic facts/decisions linked to those hubs (`part_of` / `decided_for`).",
+      "### Common Predicates",
+      commonPredicates.map((predicate) => `\`${predicate}\``).join(", "),
     );
+    if (aliasEntries.length > 0) {
+      lines.push(
+        `Aliases: ${aliasEntries.slice(0, 4).map(([from, to]) => `\`${from}\`→\`${to}\``).join(", ")}`,
+      );
+    }
+
+    if (!isEmpty) {
+      lines.push("", "### Graph Health");
+      const proposalNote =
+        pendingProposals.length > 0
+          ? ` ${pendingProposals.length} pending policy proposal${pendingProposals.length === 1 ? "" : "s"}.`
+          : "";
+      if (attentionCount === 0) {
+        lines.push(`Clean — 0 orphans, 0 review items.${proposalNote}`);
+      } else {
+        lines.push(
+          `${orphanCount} orphan${orphanCount === 1 ? "" : "s"}, ${reviewCount} review item${reviewCount === 1 ? "" : "s"}.${proposalNote}`,
+        );
+        for (const item of attention) {
+          lines.push(`- [${item.kind}] \`${item.slug}\`: ${cleanInline(item.message, 84)}`);
+        }
+      }
+    } else if (pendingProposals.length > 0) {
+      lines.push(
+        "",
+        "### Policy Proposals",
+        `${pendingProposals.length} pending policy proposal${pendingProposals.length === 1 ? "" : "s"} awaiting approval.`,
+      );
+    }
+
+    if (needsStarterSeed) {
+      lines.push(
+        "",
+        "### Starter Seed Guide",
+        "Fewer than 3 hubs exist. Seed 4–6 anchor hubs first (`project`, `infrastructure`, `domain`, `person` — e.g. `core-project`, `runtime-infrastructure`, `architecture`, `conventions`, `owner-preferences`).",
+        "Repo bootstrap: scan `README.md`, `AGENTS.md`/`CLAUDE.md`, and key docs → `ingest` them → `remember` 5–10 atomic facts/decisions linked to those hubs (`part_of` / `decided_for`).",
+      );
+    }
+
+    return lines;
+  };
+
+  let lines = buildLines(hubs.length, topPatterns.length);
+  if (hasPolicyContent && lines.join("\n").length > PRIMER_MAX_CHARS) {
+    // Trim graph-derived hub/pattern lists before dropping policy sections or proposals.
+    const reductions: Array<[number, number]> = [
+      [Math.min(hubs.length, 5), Math.min(topPatterns.length, 3)],
+      [Math.min(hubs.length, 3), Math.min(topPatterns.length, 2)],
+      [Math.min(hubs.length, 3), 0],
+    ];
+    for (const [hCap, pCap] of reductions) {
+      lines = buildLines(hCap, pCap);
+      if (lines.join("\n").length <= PRIMER_MAX_CHARS) break;
+    }
   }
 
   const primer = enforceCharBudget(lines, PRIMER_MAX_CHARS);
@@ -466,6 +568,16 @@ export function renderWorkspacePrimer(
     isEmpty,
     needsStarterSeed,
     ...(includeStarter ? { starterTemplates: WORKSPACE_STARTER_TEMPLATES.map((t) => ({ ...t, hubs: [...t.hubs], bootstrapSteps: [...t.bootstrapSteps] })) } : {}),
+    ...(policy ? { enforcement: policy.enforcement } : {}),
+    ...(pinnedAnchors.length > 0 ? { pinnedAnchors: [...pinnedAnchors] } : {}),
+    ...(kindEntries.length > 0 ? { registeredKinds: kindEntries.map(([k]) => k) } : {}),
+    ...(workspaceRules.length > 0 ? { workspaceRules: [...workspaceRules] } : {}),
+    ...(options.pendingProposals !== undefined
+      ? {
+          pendingProposalCount: pendingProposals.length,
+          pendingProposals: pendingProposals.map((p) => structuredClone(p)),
+        }
+      : {}),
     generatedAt: now.toISOString(),
   };
 }

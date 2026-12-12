@@ -77,7 +77,8 @@ jobs:
           test "$status" = "200"
           grep -qiE "<!doctype html|<html" /tmp/mem-index.html
 
-          docker logs trove-smoke-mem | grep -q "Skipping DB migrations"
+          docker logs trove-smoke-mem >/tmp/mem-app.log 2>&1
+          grep -q "Skipping DB migrations" /tmp/mem-app.log
 
       - name: Smoke test fresh empty Postgres bootstrap + migrations
         run: |
@@ -143,8 +144,9 @@ jobs:
           test "$status" = "200"
           grep -qiE "<!doctype html|<html" /tmp/pg-index.html
 
-          docker logs trove-smoke-pg-app | grep -q "Bootstrapped base schema"
-          docker logs trove-smoke-pg-app | grep -q "Applied migration"
+          docker logs trove-smoke-pg-app >/tmp/pg-app.log 2>&1
+          grep -q "Bootstrapped base schema" /tmp/pg-app.log
+          grep -q "Applied migration" /tmp/pg-app.log
 
   publish:
     name: publish multi-arch image

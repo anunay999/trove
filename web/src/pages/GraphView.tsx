@@ -13,8 +13,10 @@ import {
   expandGraphNodes,
   fetchDocument,
   fetchNode,
+  fetchRecallReceipt,
   fetchSource,
   fetchSourceAsset,
+  HttpError,
   searchGraphNodes,
   streamLiveEvents,
   type GraphEdge,
@@ -23,6 +25,7 @@ import {
   type LiveEvent,
   type NodeDetail,
   type NodeType,
+  type RecallReplay,
   type Scope,
   type SourceAsset,
   type SourceDocument,
@@ -258,6 +261,30 @@ function readNodeParam(search: string): string | null {
   return value && value.trim() ? value.trim() : null;
 }
 
+function readReceiptParam(search: string): string | null {
+  const value = new URLSearchParams(search).get("receipt");
+  return value && value.trim() ? value.trim() : null;
+}
+
+function clearReceiptParam(): void {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("receipt")) return;
+  url.searchParams.delete("receipt");
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+function formatReplayTimestamp(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return iso;
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(parsed));
+}
+
 function writeNodeParam(nodeId: string | null): void {
   if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
@@ -322,6 +349,7 @@ export function GraphView({
   const pendingChatIdsRef = useRef<Set<string>>(new Set());
   const chatBatchTimerRef = useRef<number | null>(null);
   const pendingFitIdsRef = useRef<string[] | null>(null);
+  const appliedReceiptKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     snapshotGenRef.current += 1;
@@ -330,6 +358,7 @@ export function GraphView({
     attemptedDeepLinksRef.current.clear();
     pendingChatIdsRef.current.clear();
     pendingFitIdsRef.current = null;
+    appliedReceiptKeyRef.current = null;
     if (chatBatchTimerRef.current !== null) {
       window.clearTimeout(chatBatchTimerRef.current);
       chatBatchTimerRef.current = null;
@@ -377,6 +406,15 @@ export function GraphView({
   const [urlNodeParam, setUrlNodeParam] = useState<string | null>(() =>
     typeof window !== "undefined" ? readNodeParam(window.location.search) : null,
   );
+  const [urlReceiptParam, setUrlReceiptParam] = useState<string | null>(() =>
+    typeof window !== "undefined" ? readReceiptParam(window.location.search) : null,
+  );
+  const [receiptReplayState, setReceiptReplayState] = useState<{
+    id: string;
+    status: "ready" | "error";
+    replay: RecallReplay | null;
+    error: string | null;
+  } | null>(null);
   const [userSelection, setUserSelection] = useState<{ key: string; id: string | null } | null>(null);
   const [chatCitationHoverId, setChatCitationHoverId] = useState<string | null>(null);
   const [focusType, setFocusType] = useState<NodeType | null>(null);
@@ -403,20 +441,55 @@ export function GraphView({
   const [livePulses, setLivePulses] = useState<Map<string, number>>(() => new Map());
   const [livePulseVersion, setLivePulseVersion] = useState(0);
 
+  const activeReceiptReplay =
+    urlReceiptParam && receiptReplayState?.id === urlReceiptParam ? receiptReplayState : null;
+  const receiptReplayLoading = Boolean(urlReceiptParam && !activeReceiptReplay);
+
+  const clearReceiptReplay = useCallback(() => {
+    clearReceiptParam();
+    setUrlReceiptParam(null);
+    setReceiptReplayState(null);
+    appliedReceiptKeyRef.current = null;
+    pendingFitIdsRef.current = null;
+  }, []);
+
+  const receiptHighlights = useMemo<ChatHighlights>(() => {
+    if (!urlReceiptParam || activeReceiptReplay?.status !== "ready" || !activeReceiptReplay.replay) {
+      return null;
+    }
+    const replay = activeReceiptReplay.replay;
+    const supersededSet = new Set(replay.supersededNow.map((item) => item.nodeId));
+    const atomIds =
+      replay.receipt.atomIds.length > 0
+        ? replay.receipt.atomIds
+        : replay.nodes.map((node) => node.id);
+    const map: NonNullable<ChatHighlights> = new Map();
+    for (const nodeId of atomIds) {
+      map.set(nodeId, {
+        state: supersededSet.has(nodeId) ? "cited" : "packed",
+        hops: 0,
+        at: 0,
+      });
+    }
+    return map;
+  }, [urlReceiptParam, activeReceiptReplay]);
+
+  const effectiveHighlights = highlights ?? receiptHighlights;
+
   // Latest live-promoted hop node from GraphChat replay (at > 0 distinguishes
   // live streaming hops from static historical turns inspected later).
   const chatFocusId = useMemo(() => {
-    if (!highlights || highlights.size === 0) return null;
+    if (!effectiveHighlights || effectiveHighlights.size === 0) return null;
     let latestId: string | null = null;
     let latestAt = 0;
-    for (const [id, entry] of highlights) {
+    for (const [id, entry] of effectiveHighlights) {
       if (entry.at > 0 && entry.at >= latestAt) {
         latestAt = entry.at;
         latestId = id;
       }
     }
     return latestId;
-  }, [highlights]);
+  }, [effectiveHighlights]);
 
   // Subscribe to the live SSE event stream only while mounted AND tab is visible.
   useEffect(() => {
@@ -642,10 +715,42 @@ export function GraphView({
       } else {
         setUserSelection(null);
       }
+      const nextReceipt = readReceiptParam(window.location.search);
+      setUrlReceiptParam(nextReceipt);
+      if (!nextReceipt) {
+        setReceiptReplayState(null);
+        appliedReceiptKeyRef.current = null;
+        pendingFitIdsRef.current = null;
+      }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, [initialTarget]);
+
+  // Fetch immutable recall receipt whenever `?receipt=<id>` is present.
+  useEffect(() => {
+    if (!urlReceiptParam) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const receiptId = urlReceiptParam;
+    void fetchRecallReceipt(receiptId, controller.signal)
+      .then((replay) => {
+        if (cancelled) return;
+        setReceiptReplayState({ id: receiptId, status: "ready", replay, error: null });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        const message =
+          error instanceof HttpError && error.status === 404
+            ? "Recall receipt not found."
+            : "Could not load recall receipt.";
+        setReceiptReplayState({ id: receiptId, status: "error", replay: null, error: message });
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [urlReceiptParam]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -787,7 +892,37 @@ export function GraphView({
     [scope, applyDelta],
   );
 
-  // Refit the camera once dynamically injected GraphChat pack nodes land in `graph`.
+  // Refit the camera once dynamically injected GraphChat pack or receipt replay nodes land in `graph`.
+  useEffect(() => {
+    if (!graph || activeReceiptReplay?.status !== "ready" || !activeReceiptReplay.replay) return;
+    const replay = activeReceiptReplay.replay;
+    const applyKey = `${snapshotGenRef.current}:${replay.receipt.id}`;
+    if (appliedReceiptKeyRef.current === applyKey) return;
+    appliedReceiptKeyRef.current = applyKey;
+
+    const supersededSet = new Set(replay.supersededNow.map((item) => item.nodeId));
+    const replayNodes: GraphNode[] = replay.nodes.map((node) =>
+      supersededSet.has(node.id) ? { ...node, vitality: "superseded" } : node,
+    );
+    applyDelta({ nodes: replayNodes, edges: replay.edges }, snapshotGenRef.current);
+
+    const atomIds =
+      replay.receipt.atomIds.length > 0
+        ? replay.receipt.atomIds
+        : replay.nodes.map((node) => node.id);
+    if (atomIds.length > 0) {
+      const allLoaded = atomIds.every((id) => nodeByIdRef.current.has(id));
+      if (allLoaded) {
+        pendingFitIdsRef.current = null;
+        ringsRef.current?.fitNodes(atomIds);
+      } else {
+        pendingFitIdsRef.current = atomIds;
+        const loadedNow = atomIds.filter((id) => nodeByIdRef.current.has(id));
+        if (loadedNow.length > 0) ringsRef.current?.fitNodes(loadedNow);
+      }
+    }
+  }, [activeReceiptReplay, graph, applyDelta]);
+
   useEffect(() => {
     const fitIds = pendingFitIdsRef.current;
     if (!fitIds || fitIds.length === 0) return;
@@ -1132,7 +1267,7 @@ export function GraphView({
           width={canvasWidth}
           height={canvasHeight}
           dark={dark}
-          highlights={highlights}
+          highlights={effectiveHighlights}
           chatFocusId={chatFocusId}
           hudOpen={hudOpen}
           externalHoverId={chatCitationHoverId}
@@ -1313,6 +1448,109 @@ export function GraphView({
 
       {/* RetrievalHud stays cleanly anchored at top-right (or top-left below search
           when Node Inspector is open) so it never overlaps the bottom Rings toolbar. */}
+      {urlReceiptParam ? (
+        <div
+          role="region"
+          aria-label="Recall Replay"
+          className="pointer-events-auto absolute top-4 z-20 w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-border/70 bg-card/95 px-4 py-3 shadow-sm backdrop-blur"
+          style={{ left: Math.max(180, Math.round(canvasWidth / 2)) }}
+        >
+          {receiptReplayLoading ? (
+            <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+              <span>Loading recall replay…</span>
+              <button
+                type="button"
+                onClick={clearReceiptReplay}
+                className="shrink-0 rounded-md border border-border/70 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Clear replay
+              </button>
+            </div>
+          ) : activeReceiptReplay?.status === "error" ? (
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span className="text-muted-foreground">{activeReceiptReplay.error ?? "Recall receipt unavailable."}</span>
+              <button
+                type="button"
+                onClick={clearReceiptReplay}
+                className="shrink-0 rounded-md border border-border/70 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Clear replay
+              </button>
+            </div>
+          ) : activeReceiptReplay?.replay ? (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                    <span className="size-1.5 rounded-full bg-[var(--cta-bg)]" aria-hidden />
+                    Recall replay
+                  </span>
+                  <span aria-hidden>·</span>
+                  <span className="font-mono text-[11px]">
+                    {formatReplayTimestamp(activeReceiptReplay.replay.receipt.asOf)}
+                  </span>
+                  <span aria-hidden>·</span>
+                  <span>
+                    {activeReceiptReplay.replay.receipt.atomIds.length}{" "}
+                    {activeReceiptReplay.replay.receipt.atomIds.length === 1 ? "atom" : "atoms"}
+                  </span>
+                  {activeReceiptReplay.replay.receipt.outcomeStatus !== "pending" ? (
+                    <span className="rounded border border-border/70 bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] text-foreground/80">
+                      {activeReceiptReplay.replay.receipt.outcomeStatus}
+                    </span>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  onClick={clearReceiptReplay}
+                  className="shrink-0 rounded-md border border-border/70 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  Clear replay
+                </button>
+              </div>
+              <p
+                className="truncate text-sm font-medium text-foreground"
+                title={activeReceiptReplay.replay.receipt.query}
+              >
+                “{activeReceiptReplay.replay.receipt.query}”
+              </p>
+              {activeReceiptReplay.replay.supersededNow.length > 0 ? (
+                <div className="rounded-lg border border-[var(--signal)]/35 bg-[var(--signal)]/10 px-2.5 py-2 text-xs">
+                  <p className="font-medium text-[var(--signal)]">
+                    {activeReceiptReplay.replay.supersededNow.length}{" "}
+                    {activeReceiptReplay.replay.supersededNow.length === 1 ? "atom" : "atoms"} superseded since recall
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {activeReceiptReplay.replay.supersededNow.map((item) => (
+                      <button
+                        key={item.nodeId}
+                        type="button"
+                        onClick={() => focusNodeById(item.nodeId)}
+                        className="inline-flex max-w-full items-center gap-1 rounded border border-[var(--signal)]/35 bg-card/90 px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        title={
+                          item.replacedByTitle
+                            ? `${item.title} → replaced by ${item.replacedByTitle}`
+                            : item.title
+                        }
+                      >
+                        <span className="truncate line-through opacity-80">{item.title}</span>
+                        {item.replacedByTitle ? (
+                          <span className="truncate text-[var(--signal)]">→ {item.replacedByTitle}</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  All recalled atoms are still current.
+                </p>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {hudOpen ? (
         <div
           className={`pointer-events-auto absolute z-20 ${

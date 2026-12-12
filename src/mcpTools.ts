@@ -31,10 +31,39 @@ import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
 import { buildMorningBriefing, buildTopicBrief } from "./briefing.js";
 import { publishLiveEvent } from "./liveEvents.js";
-import { toolDescription, TROVE_AGENT_DOCTRINE, visibleTiers } from "./toolDefinitions.js";
+import {
+  configurePolicyInputSchema,
+  toolDescription,
+  TROVE_AGENT_DOCTRINE,
+  visibleTiers,
+} from "./toolDefinitions.js";
 import { createWorkspaceSkillsExtension, getSkill } from "./skills.js";
 import { SkillCatalog, type SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
+import type { GraduatedSkillStore } from "./graduatedSkills.js";
+import {
+  createReceiptAndIdempotencyHooks,
+  OutcomeValidationError,
+  ReceiptNotFoundError,
+  reportOutcomeInputSchema,
+  type RecallReceiptStore,
+} from "./receipts.js";
+import {
+  composeTroveHooks,
+  createTroveService,
+  type TroveService,
+  type TroveServiceHooks,
+} from "./troveService.js";
+import {
+  createPolicyHooks,
+  normalizePolicyOwnerId,
+  PolicyViolationError,
+  resolveWorkspacePolicy,
+  serializeResolvedPolicy,
+  type PolicyProposal,
+  type ResolvedWorkspacePolicy,
+  type WorkspacePolicyStore,
+} from "./workspacePolicy.js";
 import {
   buildWorkspacePrimer,
   orientInputSchema,
@@ -74,6 +103,14 @@ export type TroveMcpServerOptions = {
   afterImport?: (info: { space?: string | undefined; importBytes: number }) => void;
   /** Called before a metered recall; throws PlanLimitError when exhausted. */
   beforeRecall?: () => Promise<void>;
+  /** Optional Living Workspace Policy store (kinds, rules, strict enforcement, primer). */
+  policyStore?: WorkspacePolicyStore | null;
+  /** Optional Recall Receipt + Idempotency + Outcome store. */
+  receiptStore?: RecallReceiptStore | null;
+  /** Optional Graduated Skill store (active skills surface dynamically in MCP skills/list). */
+  graduatedSkillStore?: GraduatedSkillStore | null;
+  /** Optional pre-composed TroveService sharing hooks with HTTP routes. */
+  service?: TroveService | null;
 };
 
 /** Compose MCP server instructions from the static doctrine plus an optional live primer. */
@@ -85,6 +122,36 @@ export function composeMcpInstructions(workspacePrimer?: WorkspacePrimer | strin
   return `${TROVE_AGENT_DOCTRINE}\n\n---\n\n${primerText}`;
 }
 
+async function loadWorkspacePolicyForPrimer(
+  policyStore: WorkspacePolicyStore | null | undefined,
+  operationContext: GraphOperationContext | undefined,
+  scope?: "mine" | "team" | "all",
+): Promise<{ policy?: ResolvedWorkspacePolicy; pendingProposals?: PolicyProposal[] }> {
+  if (!policyStore) return {};
+  const policyOwner =
+    scope === "team" && operationContext?.sharedOwnerIds?.[0]
+      ? normalizePolicyOwnerId(operationContext.sharedOwnerIds[0])
+      : normalizePolicyOwnerId(operationContext?.ownerId);
+  const [rawPolicy, pendingProposals] = await Promise.all([
+    policyStore.getPolicy(policyOwner),
+    policyStore.listProposals(policyOwner, "pending"),
+  ]);
+  return {
+    policy: resolveWorkspacePolicy(rawPolicy),
+    pendingProposals,
+  };
+}
+
+function createUtilityCountsHook(receiptStore: RecallReceiptStore): TroveServiceHooks {
+  return {
+    beforeRecall(ctx) {
+      const scope = ownerScope(ctx.context);
+      const ownerId = scope.scoped ? scope.ownerId : null;
+      ctx.meta.loadUtilityCounts = (nodeIds: string[]) => receiptStore.getUtilityCounts(ownerId, nodeIds);
+    },
+  };
+}
+
 /**
  * Safely build the caller's compact Live Workspace Primer for per-request MCP
  * instructions. Always falls back to null on missing read scope or store errors
@@ -93,6 +160,7 @@ export function composeMcpInstructions(workspacePrimer?: WorkspacePrimer | strin
 export async function safeBuildWorkspacePrimer(
   store: GraphStore,
   authContext?: AuthContext,
+  policyStore?: WorkspacePolicyStore | null,
 ): Promise<WorkspacePrimer | null> {
   if (authContext) {
     try {
@@ -103,7 +171,8 @@ export async function safeBuildWorkspacePrimer(
   }
   try {
     const operationContext = authContext ? operationContextFromAuth(authContext) : undefined;
-    return await buildWorkspacePrimer(store, operationContext);
+    const policyOpts = await loadWorkspacePolicyForPrimer(policyStore, operationContext);
+    return await buildWorkspacePrimer(store, operationContext, policyOpts);
   } catch (error) {
     console.warn("[mcp] live workspace primer skipped:", error instanceof Error ? error.message : error);
     return null;
@@ -122,7 +191,7 @@ export async function createTroveMcpServerWithPrimer(
 ): Promise<McpServer> {
   const workspacePrimer = options.workspacePrimer !== undefined
     ? options.workspacePrimer
-    : await safeBuildWorkspacePrimer(store, authContext);
+    : await safeBuildWorkspacePrimer(store, authContext, options.policyStore);
   return createTroveMcpServer(store, authContext, { ...options, workspacePrimer });
 }
 
@@ -163,21 +232,43 @@ export function createTroveMcpServer(
     },
   );
 
-  registerTroveResources(server, store, authContext, operationContext);
+  const policyStore = options.policyStore ?? null;
+  const receiptStore = options.receiptStore ?? null;
+  const graduatedSkillStore = options.graduatedSkillStore ?? null;
+  const service: TroveService | null =
+    options.service !== undefined
+      ? options.service
+      : (policyStore || receiptStore)
+        ? createTroveService(
+            store,
+            composeTroveHooks(
+              policyStore ? createPolicyHooks(policyStore) : null,
+              receiptStore ? createReceiptAndIdempotencyHooks(receiptStore) : null,
+              receiptStore ? createUtilityCountsHook(receiptStore) : null,
+            ),
+          )
+        : null;
+
+  registerTroveResources(server, store, authContext, operationContext, policyStore);
   registerTrovePrompts(server);
 
   const workspaceGuideProvider = {
     name: WORKSPACE_GUIDE_SKILL_NAME,
     aliases: ["skill://workspace-guide", "skill://workspace-guide/SKILL.md"],
     render: async (): Promise<string | null> => {
-      const primer = await safeBuildWorkspacePrimer(store, authContext);
+      const primer = await safeBuildWorkspacePrimer(store, authContext, policyStore);
       return primer ? renderWorkspaceGuideSkill(primer) : null;
     },
   };
   if (options.skills instanceof SkillCatalog || options.skills === null || options.skills === undefined) {
     createWorkspaceSkillsExtension({
       staticCatalog: options.skills instanceof SkillCatalog ? options.skills : null,
-      dynamicSkills: [workspaceGuideProvider],
+      dynamicSkills: async () => {
+        const graduated = graduatedSkillStore
+          ? await graduatedSkillStore.toDynamicWorkspaceSkills(operationContext?.ownerId ?? "")
+          : [];
+        return [workspaceGuideProvider, ...graduated];
+      },
     }).attach(server);
   } else {
     options.skills.attach(server);
@@ -200,7 +291,9 @@ export function createTroveMcpServer(
       inputSchema: orientInputSchema,
     },
     async (input) => withScopes(authContext, ["graph:read"], async () => {
+      const policyOpts = await loadWorkspacePolicyForPrimer(policyStore, operationContext, input.scope);
       const result = await buildWorkspacePrimer(store, operationContext, {
+        ...policyOpts,
         ...(input.scope !== undefined ? { scope: input.scope } : {}),
         ...(input.includeStarterPlan !== undefined ? { includeStarterPlan: input.includeStarterPlan } : {}),
       });
@@ -217,6 +310,12 @@ export function createTroveMcpServer(
         edgeCount: result.edgeCount,
         isEmpty: result.isEmpty,
         ...(result.starterTemplates ? { starterTemplates: result.starterTemplates } : {}),
+        ...(result.enforcement ? { enforcement: result.enforcement } : {}),
+        ...(result.pinnedAnchors ? { pinnedAnchors: result.pinnedAnchors } : {}),
+        ...(result.registeredKinds ? { registeredKinds: result.registeredKinds } : {}),
+        ...(result.workspaceRules ? { workspaceRules: result.workspaceRules } : {}),
+        ...(result.pendingProposalCount !== undefined ? { pendingProposalCount: result.pendingProposalCount } : {}),
+        ...(result.pendingProposals ? { pendingProposals: result.pendingProposals } : {}),
       });
     }),
   );
@@ -232,15 +331,30 @@ export function createTroveMcpServer(
       authContext,
       ["graph:write:capture"],
       async () => {
-        await options.beforeWrite?.({ space: input.space, revises: !!(input.nodeId || input.slug) });
-        const result = await remember(store, input, operationContext);
-        publishLiveEvent(liveOwnerFor(result.space ?? input.space), {
-          type: "remember",
-          actorId: liveActorId,
-          nodeIds: [result.node.id],
-          title: result.node.title,
-        });
-        return jsonToolResult(result);
+        try {
+          await options.beforeWrite?.({ space: input.space, revises: !!(input.nodeId || input.slug) });
+          if (service) {
+            const result = await service.remember(
+              input,
+              operationContext,
+              input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : undefined,
+            );
+            return jsonToolResult(result);
+          }
+          const result = await remember(store, input, operationContext);
+          publishLiveEvent(liveOwnerFor(result.space ?? input.space), {
+            type: "remember",
+            actorId: liveActorId,
+            nodeIds: [result.node.id],
+            title: result.node.title,
+          });
+          return jsonToolResult(result);
+        } catch (error) {
+          if (error instanceof PolicyViolationError) {
+            return jsonToolError(error.toJSON());
+          }
+          throw error;
+        }
       },
     ),
   );
@@ -254,14 +368,18 @@ export function createTroveMcpServer(
     },
     async (input) => withScopes(authContext, ["graph:read"], async () => {
       await options.beforeRecall?.();
-      const result = await store.recall(input, operationContext);
-      publishLiveEvent(liveOwnerFor(), {
-        type: "recall",
-        actorId: liveActorId,
-        nodeIds: result.atoms.map((atom) => atom.node.id),
-        count: result.atoms.length,
-        title: input.query,
-      });
+      const result = service
+        ? await service.recall(input, operationContext)
+        : await store.recall(input, operationContext);
+      if (!service) {
+        publishLiveEvent(liveOwnerFor(), {
+          type: "recall",
+          actorId: liveActorId,
+          nodeIds: result.atoms.map((atom) => atom.node.id),
+          count: result.atoms.length,
+          title: input.query,
+        });
+      }
       const sourceIds = [
         ...result.citations.flatMap((c) => (c.sourceId ? [c.sourceId] : [])),
         ...result.evidence.map((e) => e.sourceId),
@@ -269,6 +387,48 @@ export function createTroveMcpServer(
       const mediaAssets = await collectMediaAssets(store, sourceIds, operationContext);
       return jsonToolResult(mediaAssets.length > 0 ? { ...result, mediaAssets } : result);
     }),
+  );
+
+  if (canWrite) server.registerTool(
+    "report_outcome",
+    {
+      title: "Report Recall Outcome",
+      description: toolDescription("report_outcome"),
+      inputSchema: reportOutcomeInputSchema,
+    },
+    async (input) => withScopes(
+      authContext,
+      ["graph:write:capture"],
+      async () => {
+        if (!receiptStore) {
+          return jsonToolError({
+            error: "RECEIPTS_DISABLED",
+            message: "Recall receipts are not configured on this server.",
+          });
+        }
+        const scope = ownerScope(operationContext);
+        const ownerId = scope.scoped ? scope.ownerId : null;
+        try {
+          const result = await receiptStore.recordOutcome(ownerId, {
+            ...input,
+            actorId: input.actorId ?? authContext?.actorId,
+          });
+          return jsonToolResult(result);
+        } catch (error) {
+          if (error instanceof ReceiptNotFoundError) {
+            return jsonToolError({ error: error.code, message: error.message });
+          }
+          if (error instanceof OutcomeValidationError) {
+            return jsonToolError({
+              error: error.code,
+              message: error.message,
+              ...(error.invalidIds ? { invalidIds: error.invalidIds } : {}),
+            });
+          }
+          throw error;
+        }
+      },
+    ),
   );
 
   server.registerTool(
@@ -321,16 +481,26 @@ export function createTroveMcpServer(
       authContext,
       ["graph:write:link"],
       async () => {
-        const edge = await connect(store, input, operationContext);
-        if (edge) {
-          publishLiveEvent(liveOwnerFor(), {
-            type: "link",
-            actorId: liveActorId,
-            nodeIds: [edge.fromNodeId, edge.toNodeId],
-            title: edge.predicate,
-          });
+        try {
+          if (service) {
+            return jsonToolResult(await service.connect(input, operationContext));
+          }
+          const edge = await connect(store, input, operationContext);
+          if (edge) {
+            publishLiveEvent(liveOwnerFor(), {
+              type: "link",
+              actorId: liveActorId,
+              nodeIds: [edge.fromNodeId, edge.toNodeId],
+              title: edge.predicate,
+            });
+          }
+          return jsonToolResult(edge);
+        } catch (error) {
+          if (error instanceof PolicyViolationError) {
+            return jsonToolError(error.toJSON());
+          }
+          throw error;
         }
-        return jsonToolResult(edge);
       },
     ),
   );
@@ -346,6 +516,9 @@ export function createTroveMcpServer(
       authContext,
       ["graph:write:link"],
       async () => {
+        if (service) {
+          return jsonToolResult(await service.forget(input, operationContext));
+        }
         const result = await forget(store, input, operationContext);
         if (!result.dryRun) {
           const affectedIds = [
@@ -393,6 +566,79 @@ export function createTroveMcpServer(
 
   if (tiers.has("curator")) {
     server.registerTool(
+      "configure_policy",
+      {
+        title: "Configure Workspace Policy",
+        description: toolDescription("configure_policy"),
+        inputSchema: configurePolicyInputSchema,
+      },
+      async (input) => withScopes(
+        authContext,
+        ["graph:write:update"],
+        async () => {
+          if (!policyStore) {
+            return jsonToolError({
+              error: "POLICY_DISABLED",
+              message: "Workspace policy store is not configured on this server.",
+            });
+          }
+          let policyOwner: string;
+          if (input.space === "team") {
+            const teamOwner = operationContext?.sharedOwnerIds?.[0];
+            if (!teamOwner) {
+              return jsonToolError({ error: "no_team", message: "You are not in a team." });
+            }
+            policyOwner = normalizePolicyOwnerId(teamOwner);
+          } else {
+            policyOwner = normalizePolicyOwnerId(operationContext?.ownerId);
+          }
+
+          let approvedProposal: PolicyProposal | undefined;
+          let dismissedProposal: PolicyProposal | undefined;
+
+          if (input.approveProposalId) {
+            const approved = await policyStore.resolveProposal(policyOwner, input.approveProposalId, "approve");
+            if (!approved) {
+              return jsonToolError({
+                error: "not_found",
+                message: `Policy proposal "${input.approveProposalId}" not found.`,
+              });
+            }
+            approvedProposal = approved.proposal;
+          }
+
+          if (input.dismissProposalId) {
+            const dismissed = await policyStore.resolveProposal(policyOwner, input.dismissProposalId, "dismiss");
+            if (!dismissed) {
+              return jsonToolError({
+                error: "not_found",
+                message: `Policy proposal "${input.dismissProposalId}" not found.`,
+              });
+            }
+            dismissedProposal = dismissed.proposal;
+          }
+
+          let policy = await policyStore.getPolicy(policyOwner);
+          if (input.policy !== undefined) {
+            const mode = input.mode ?? "merge";
+            policy = mode === "replace"
+              ? await policyStore.setPolicy(policyOwner, input.policy)
+              : await policyStore.mergePolicy(policyOwner, input.policy);
+          }
+
+          const proposals = await policyStore.listProposals(policyOwner, "pending");
+          return jsonToolResult({
+            policy,
+            resolved: serializeResolvedPolicy(resolveWorkspacePolicy(policy)),
+            proposals,
+            ...(approvedProposal ? { approvedProposal } : {}),
+            ...(dismissedProposal ? { dismissedProposal } : {}),
+          });
+        },
+      ),
+    );
+
+    server.registerTool(
       "ingest",
       {
         title: "Ingest Source",
@@ -405,15 +651,23 @@ export function createTroveMcpServer(
         async () => {
           const importBytes = Buffer.byteLength(input.contentText, "utf8");
           await options.beforeWrite?.({ space: input.space, revises: false, importBytes });
-          const result = await ingest(store, input, operationContext);
+          const result = service
+            ? await service.ingest(
+                input,
+                operationContext,
+                input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : undefined,
+              )
+            : await ingest(store, input, operationContext);
           options.afterImport?.({ space: input.space, importBytes });
-          publishLiveEvent(liveOwnerFor(input.space), {
-            type: "ingest",
-            actorId: liveActorId,
-            nodeIds: [],
-            title: result.source.title,
-            count: result.textUnits.length,
-          });
+          if (!service) {
+            publishLiveEvent(liveOwnerFor(input.space), {
+              type: "ingest",
+              actorId: liveActorId,
+              nodeIds: [],
+              title: result.source.title,
+              count: result.textUnits.length,
+            });
+          }
           return jsonToolResult(result);
         },
       ),
@@ -585,6 +839,7 @@ function registerTroveResources(
   store: GraphStore,
   authContext: AuthContext | undefined,
   operationContext: ReturnType<typeof operationContextFromAuth> | undefined,
+  policyStore: WorkspacePolicyStore | null = null,
 ): void {
   // Always-available doctrine: clients that ignore server instructions can still
   // resources/read this URI (or hosts can inject it into the system prompt).
@@ -619,15 +874,18 @@ function registerTroveResources(
         "Auto-evolving live primer of this workspace's top hubs (with slugs), active patterns/rules, common predicates, graph health whispers, and starter seed guide.",
       mimeType: "text/markdown",
     },
-    async (uri) => withScopes(authContext, ["graph:read"], async () => ({
-      contents: [
-        {
-          uri: uri.href,
-          mimeType: "text/markdown",
-          text: (await buildWorkspacePrimer(store, operationContext)).primer,
-        },
-      ],
-    })),
+    async (uri) => withScopes(authContext, ["graph:read"], async () => {
+      const policyOpts = await loadWorkspacePolicyForPrimer(policyStore, operationContext);
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "text/markdown",
+            text: (await buildWorkspacePrimer(store, operationContext, policyOpts)).primer,
+          },
+        ],
+      };
+    }),
   );
 
   // The session-start index (injected context): what this caller's memory
@@ -982,6 +1240,18 @@ async function withScopes<T>(
 
 function jsonToolResult(value: unknown) {
   return {
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(value),
+      },
+    ],
+  };
+}
+
+function jsonToolError(value: unknown) {
+  return {
+    isError: true as const,
     content: [
       {
         type: "text" as const,

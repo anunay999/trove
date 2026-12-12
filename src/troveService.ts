@@ -10,7 +10,7 @@ import {
   type RememberResult,
 } from "./agentOps.js";
 import type { ForgetInput, IngestInput, RecallInput, RememberInput } from "./contracts.js";
-import type { GraphOperationContext, GraphStore, RecallResult, RecallTrace } from "./graphCore.js";
+import type { GraphOperationContext, GraphStore, RecallCallOptions, RecallResult } from "./graphCore.js";
 import { publishLiveEvent, type LiveEventType } from "./liveEvents.js";
 
 /**
@@ -120,7 +120,7 @@ export type TroveService = {
   connect(input: ConnectInput, context?: GraphOperationContext, options?: WriteCommandOptions): Promise<ConnectResult | null>;
   forget(input: ForgetInput, context?: GraphOperationContext, options?: WriteCommandOptions): Promise<ForgetResult>;
   ingest(input: IngestInput, context?: GraphOperationContext, options?: WriteCommandOptions): Promise<IngestResult>;
-  recall(input: RecallInput, context?: GraphOperationContext, options?: { onTrace?: RecallTrace }): Promise<RecallResult>;
+  recall(input: RecallInput, context?: GraphOperationContext, options?: RecallCallOptions): Promise<RecallResult>;
 };
 
 function resolveLiveOwner(
@@ -390,7 +390,17 @@ export function createTroveService(
         await merged.beforeRecall({ input, context, meta });
       }
       const startedAt = Date.now();
-      const result = await store.recall(input, context, options);
+      const hookLoadUtilityCounts = typeof meta.loadUtilityCounts === "function"
+        ? (meta.loadUtilityCounts as RecallCallOptions["loadUtilityCounts"])
+        : undefined;
+      const recallOptions: RecallCallOptions | undefined =
+        options || hookLoadUtilityCounts
+          ? {
+              ...(hookLoadUtilityCounts ? { loadUtilityCounts: hookLoadUtilityCounts } : {}),
+              ...options,
+            }
+          : undefined;
+      const result = await store.recall(input, context, recallOptions);
       const durationMs = Date.now() - startedAt;
       const ownerId = resolveLiveOwner(context);
 

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   annotateInputSchema,
   createViewInputSchema,
@@ -22,7 +23,39 @@ import {
   SPACE_RULES,
 } from "./contracts.js";
 import type { TroveScope } from "./auth.js";
+import { reportOutcomeInputSchema } from "./receipts.js";
+import { workspacePolicySchema } from "./workspacePolicy.js";
 import { orientInputSchema } from "./workspacePrimer.js";
+
+export const configurePolicyInputSchema = z.object({
+  mode: z
+    .enum(["merge", "replace"])
+    .optional()
+    .describe("How to apply `policy`: merge (default) layers onto existing workspace rules; replace overwrites."),
+  policy: workspacePolicySchema
+    .optional()
+    .describe("Living workspace policy patch or full object (`enforcement`, `kinds`, `predicates`, `predicateAliases`, `anchors`, `rules`, `retention`)."),
+  approveProposalId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe("Approve a pending policy proposal by id and merge its patch into the workspace policy."),
+  dismissProposalId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe("Dismiss a pending policy proposal by id."),
+  space: z
+    .enum(["mine", "team"])
+    .optional()
+    .describe("Target space for policy changes (default: mine)."),
+});
+
+export type ConfigurePolicyInput = z.infer<typeof configurePolicyInputSchema>;
 
 /**
  * Tool tiers gate VISIBILITY (which tools a credential is shown), not
@@ -108,15 +141,22 @@ export const troveTools = [
     name: "remember",
     tier: "core",
     description:
-      "Save a short distilled note (a fact, decision, or how-to) — not a raw dump. Same title/slug revises; otherwise creates. Prefer several small linked notes while you work (e.g. 'refunds within 14 days', 'CS owns churn email') over one 'notes from today' blob. Always check returned `similar` (scored by title or, in a team, meaning; in a team each says which space it is in) and re-call with slug if the right note almost matched. Cite evidence as { quote: \"the span's own words, copied from what you were served\" } — Trove resolves it to the right text unit (exact first, then fuzzy) and stores a W3C TextQuoteSelector, so you never echo a UUID. Raw textUnitIds from an ingest/recall/grep/read response still work, but only ids you were actually served this session; resolvable UUID citations always attach, while note-level weak support returns `evidenceUnsupported`. Check `complete`: false means requested attachments were partial or a write guardrail fired; repair details are in `evidenceRejected`, `evidenceUnserved`, `evidenceUnsupported`, `evidenceStale` (an older citation still states the value you just replaced: cite the new span), `linkRejected`, `orphanWarning` (with `suggestedHubs`), `duplicateWarning`, `oversizedAtom`, `uncitedClaim`, or `quality`. No source at all? Pass `inferred: true` to explicitly mark agent inference (and note it in the summary) instead of triggering an uncited-claim warning. Link each note to a project or topic hub (see `orient` or `suggestedHubs`).",
+      "Save a short distilled note (a fact, decision, or how-to) — not a raw dump. Same title/slug revises; otherwise creates. Prefer several small linked notes while you work (e.g. 'refunds within 14 days', 'CS owns churn email') over one 'notes from today' blob. Pass optional `kind` (e.g. a workspace-registered kind like 'adr' or 'runbook') to align base type, persist `metadata.kind`, and route to its default hub; pass optional `idempotencyKey` for safe retries without creating duplicates. Always check returned `similar` (scored by title or, in a team, meaning; in a team each says which space it is in) and re-call with slug if the right note almost matched. Cite evidence as { quote: \"the span's own words, copied from what you were served\" } — Trove resolves it to the right text unit (exact first, then fuzzy) and stores a W3C TextQuoteSelector, so you never echo a UUID. Raw textUnitIds from an ingest/recall/grep/read response still work, but only ids you were actually served this session; resolvable UUID citations always attach, while note-level weak support returns `evidenceUnsupported`. Check `complete`: false means requested attachments were partial or a write guardrail fired; repair details are in `evidenceRejected`, `evidenceUnserved`, `evidenceUnsupported`, `evidenceStale` (an older citation still states the value you just replaced: cite the new span), `linkRejected`, `orphanWarning` (with `suggestedHubs`), `duplicateWarning`, `oversizedAtom`, `uncitedClaim`, or `quality`. No source at all? Pass `inferred: true` to explicitly mark agent inference (and note it in the summary) instead of triggering an uncited-claim warning. Link each note to a project or topic hub (see `orient` or `suggestedHubs`).",
     inputSchema: rememberInputSchema,
   },
   {
     name: "recall",
     tier: "core",
     description:
-      "Open questions only — e.g. 'how do we handle refunds?' — returns a short ranked brief with citations. Not for exact ids or error strings (use grep) or when you already know the note name (use read). Default tokenBudget 8000 covers the whole response. Read context: it holds every packed body once. Atoms name the notes (id, slug, title) with score, hops (true graph distance from the match) and contentTruncated (body was cut; read the slug for all of it); pass bodies: true to also get bodies inside atoms. Evidence is relevance-ranked to the query. weakMatch true means no note here really answers the question: say so instead of answering from the leads. An atom marked SUPERSEDED has been replaced by a newer note (named in the header) — prefer the successor, cite the superseded one only for history. The brief is a digest; if the right note is on top but incomplete, follow with read on that slug. Always answers from present belief — there is no asOf here; for what a fact said or which links were believed at a past time use read or neighborhood with asOf. Time words in the question are read from the query itself — ask 'what did the deploy process look like in January' or 'which database do we use currently' and the ranking prefers facts that were true then; when a window is understood the pack reports it as temporalScope, so say 'as of January' when you answer.",
+      "Open questions only — e.g. 'how do we handle refunds?' — returns a short ranked brief with citations plus an immutable `receiptId` and `replayUrl` when receipts are enabled (pass `receiptId` to `report_outcome` afterward to improve future ranking). Not for exact ids or error strings (use grep) or when you already know the note name (use read). Default tokenBudget 8000 covers the whole response. Read context: it holds every packed body once. Atoms name the notes (id, slug, title) with score, hops (true graph distance from the match) and contentTruncated (body was cut; read the slug for all of it); pass bodies: true to also get bodies inside atoms. Evidence is relevance-ranked to the query. weakMatch true means no note here really answers the question: say so instead of answering from the leads. An atom marked SUPERSEDED has been replaced by a newer note (named in the header) — prefer the successor, cite the superseded one only for history. The brief is a digest; if the right note is on top but incomplete, follow with read on that slug. Always answers from present belief — there is no asOf here; for what a fact said or which links were believed at a past time use read or neighborhood with asOf. Time words in the question are read from the query itself — ask 'what did the deploy process look like in January' or 'which database do we use currently' and the ranking prefers facts that were true then; when a window is understood the pack reports it as temporalScope, so say 'as of January' when you answer.",
     inputSchema: recallInputSchema,
+  },
+  {
+    name: "report_outcome",
+    tier: "core",
+    description:
+      "Report which recalled atoms helped or misled your task using a `receiptId` returned by `recall`. Only atom IDs or slugs present in that receipt are accepted (anti-gaming). Updates utility counts so helpful memories rank higher and misleading memories rank lower on future recalls.",
+    inputSchema: reportOutcomeInputSchema,
   },
   {
     name: "grep",
@@ -169,10 +209,17 @@ export const troveTools = [
   },
   // ---- curator ---------------------------------------------------------------
   {
+    name: "configure_policy",
+    tier: "curator",
+    description:
+      "Inspect or update this workspace's Living Workspace Policy (`enforcement`: 'nudge' | 'strict', custom `kinds`, allowed `predicates`, `predicateAliases`, pinned `anchors`, `rules`, `retention`) and approve or dismiss pending policy proposals. Call with no arguments to inspect the active policy and pending proposals.",
+    inputSchema: configurePolicyInputSchema,
+  },
+  {
     name: "ingest",
     tier: "curator",
     description:
-      "Store long raw material (meeting notes, a doc, a paste) as evidence spans. Does not create a findable belief by itself — next: remember 3–7 short facts citing those spans, then connect them to a topic. Pipeline: ingest → remember → connect.",
+      "Store long raw material (meeting notes, a doc, a paste) as evidence spans. Pass optional `idempotencyKey` for safe retries without duplicating the source. Does not create a findable belief by itself — next: remember 3–7 short facts citing those spans, then connect them to a topic. Pipeline: ingest → remember → connect.",
     inputSchema: ingestInputSchema,
   },
   {

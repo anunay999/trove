@@ -116,7 +116,7 @@ export type WorkspaceSkillsExtensionOptions = {
   /** Pre-loaded static public catalog from loadMcpSkillCatalog(), if available. */
   staticCatalog?: SkillCatalog | null;
   /** Per-workspace private dynamic skills merged alongside static public skills. */
-  dynamicSkills: DynamicSkillProvider[];
+  dynamicSkills: DynamicSkillProvider[] | (() => Promise<DynamicSkillProvider[]>);
   /** Optional directory for reading static catalog files (defaults to skillsDirectory()). */
   staticDirectory?: string;
 };
@@ -224,13 +224,16 @@ export function createWorkspaceSkillsExtension(options: WorkspaceSkillsExtension
     return false;
   };
 
+  const resolveDynamicSkills = async (): Promise<DynamicSkillProvider[]> =>
+    typeof options.dynamicSkills === "function" ? options.dynamicSkills() : options.dynamicSkills;
+
   const source: SkillSource = {
     async list() {
       const byUri = new Map<string, McpSkill>();
       for (const entry of staticCatalog?.entries ?? []) {
         byUri.set(entry.uri, entry);
       }
-      for (const provider of options.dynamicSkills) {
+      for (const provider of await resolveDynamicSkills()) {
         const built = await buildDynamic(provider);
         if (built) byUri.set(built.entry.uri, built.entry);
       }
@@ -241,7 +244,7 @@ export function createWorkspaceSkillsExtension(options: WorkspaceSkillsExtension
     async get(uri) {
       const canonical = canonicalSkillUri(uri);
       if (!canonical) return undefined;
-      for (const provider of options.dynamicSkills) {
+      for (const provider of await resolveDynamicSkills()) {
         const primary = canonicalSkillUri(`skill://${provider.name}/SKILL.md`);
         if (primary && canonical === primary) {
           const built = await buildDynamic(provider);
@@ -254,7 +257,7 @@ export function createWorkspaceSkillsExtension(options: WorkspaceSkillsExtension
     async read(uri): Promise<SkillReadResult | undefined> {
       const canonical = canonicalSkillUri(uri);
       if (!canonical) return undefined;
-      for (const provider of options.dynamicSkills) {
+      for (const provider of await resolveDynamicSkills()) {
         if (matchesProviderUri(provider, canonical)) {
           const built = await buildDynamic(provider);
           if (!built) return undefined;
@@ -273,7 +276,7 @@ export function createWorkspaceSkillsExtension(options: WorkspaceSkillsExtension
     async listResources() {
       const resources: Array<{ uri: string; name: string; description: string; mimeType: string; size?: number }> = [];
       const seenUris = new Set<string>();
-      for (const provider of options.dynamicSkills) {
+      for (const provider of await resolveDynamicSkills()) {
         const built = await buildDynamic(provider);
         if (!built) continue;
         seenUris.add(built.entry.uri);
