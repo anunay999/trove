@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ToggleButton, ToggleButtonGroup } from "@astryxdesign/core/ToggleButton";
 import Rings, { type RingsHandle } from "@/components/Rings";
 import { Theme } from "@astryxdesign/core/theme";
@@ -10,11 +10,15 @@ import { usePrefersReducedMotion, type ChatHighlights } from "@/lib/graphChatSta
 import { plainText, renderDocument } from "@/lib/markdown";
 import { typeColor } from "@/lib/viz";
 import {
+  expandGraphNodes,
   fetchDocument,
   fetchNode,
   fetchSource,
   fetchSourceAsset,
+  searchGraphNodes,
   streamLiveEvents,
+  type GraphEdge,
+  type GraphNode,
   type GraphSnapshot,
   type LiveEvent,
   type NodeDetail,
@@ -32,8 +36,103 @@ type VizNode = {
   slug: string;
   accessCount: number;
   degree: number;
+  loadedDegree: number;
+  hasGlobalDegree: boolean;
   vitality?: VitalityState;
 };
+
+type SearchMatch = {
+  id: string;
+  title: string;
+  type: NodeType;
+  slug: string;
+  degree: number;
+  loaded: boolean;
+  loadedDegree: number;
+  hasGlobalDegree: boolean;
+};
+
+type GraphDelta = {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  teamNodeIds?: string[];
+};
+
+const EMPTY_SEARCH_NODES: GraphNode[] = [];
+
+function mergeGraphDelta(prev: GraphSnapshot, delta: GraphDelta): GraphSnapshot {
+  const nodeMap = new Map<string, GraphNode>();
+  for (const node of prev.nodes) nodeMap.set(node.id, node);
+
+  let nodesChanged = false;
+  for (const incoming of delta.nodes) {
+    const existing = nodeMap.get(incoming.id);
+    if (!existing) {
+      nodeMap.set(incoming.id, incoming);
+      nodesChanged = true;
+    } else {
+      const nextDegree = incoming.degree ?? existing.degree;
+      const nextVitality = incoming.vitality ?? existing.vitality;
+      const nextSummary = existing.summary ?? incoming.summary;
+      if (
+        nextDegree !== existing.degree ||
+        nextVitality !== existing.vitality ||
+        nextSummary !== existing.summary ||
+        incoming.title !== existing.title
+      ) {
+        nodeMap.set(incoming.id, {
+          ...existing,
+          ...incoming,
+          ...(nextDegree !== undefined ? { degree: nextDegree } : {}),
+          ...(nextVitality !== undefined ? { vitality: nextVitality } : {}),
+          ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
+        });
+        nodesChanged = true;
+      }
+    }
+  }
+
+  const edgeMap = new Map<string, GraphEdge>();
+  for (const edge of prev.edges) edgeMap.set(edge.id, edge);
+
+  let edgesChanged = false;
+  for (const incoming of delta.edges) {
+    if (!edgeMap.has(incoming.id)) {
+      edgeMap.set(incoming.id, incoming);
+      edgesChanged = true;
+    }
+  }
+
+  let teamNodeIds = prev.teamNodeIds;
+  let teamChanged = false;
+  if (delta.teamNodeIds && delta.teamNodeIds.length > 0) {
+    const teamSet = new Set<string>(prev.teamNodeIds ?? []);
+    const before = teamSet.size;
+    for (const id of delta.teamNodeIds) teamSet.add(id);
+    if (teamSet.size !== before) {
+      teamNodeIds = [...teamSet];
+      teamChanged = true;
+    }
+  }
+
+  if (!nodesChanged && !edgesChanged && !teamChanged) {
+    return prev;
+  }
+
+  const mergedNodes = [...nodeMap.values()];
+  const mergedEdges = [...edgeMap.values()];
+  const totalNodes = prev.totals?.nodes;
+  const truncated =
+    totalNodes !== undefined ? mergedNodes.length < totalNodes : Boolean(prev.truncated);
+
+  return {
+    ...prev,
+    nodes: mergedNodes,
+    edges: mergedEdges,
+    ...(teamNodeIds ? { teamNodeIds } : {}),
+    truncated,
+  };
+}
 
 /** Click-to-copy node id, shown in the node card and document reader. */
 function NodeIdChip({ id }: { id: string }) {
@@ -206,7 +305,68 @@ export function GraphView({
   /** Optional node id or slug to select & center (also reads `?node=` from the URL). */
   initialNodeId?: string | null;
 }) {
-  const teamIds = useMemo(() => new Set(snapshot?.teamNodeIds ?? []), [snapshot]);
+  const [mergedState, setMergedState] = useState<{
+    base: GraphSnapshot | null;
+    value: GraphSnapshot | null;
+  }>(() => ({ base: snapshot, value: snapshot }));
+  const graph = mergedState.base === snapshot ? mergedState.value : snapshot;
+  const graphRef = useRef<GraphSnapshot | null>(graph);
+  useLayoutEffect(() => {
+    graphRef.current = graph;
+  }, [graph]);
+
+  const snapshotGenRef = useRef(0);
+  const expandedNodeIdsRef = useRef<Set<string>>(new Set());
+  const inFlightExpandRef = useRef<Set<string>>(new Set());
+  const attemptedDeepLinksRef = useRef<Set<string>>(new Set());
+  const pendingChatIdsRef = useRef<Set<string>>(new Set());
+  const chatBatchTimerRef = useRef<number | null>(null);
+  const pendingFitIdsRef = useRef<string[] | null>(null);
+
+  useEffect(() => {
+    snapshotGenRef.current += 1;
+    expandedNodeIdsRef.current.clear();
+    inFlightExpandRef.current.clear();
+    attemptedDeepLinksRef.current.clear();
+    pendingChatIdsRef.current.clear();
+    pendingFitIdsRef.current = null;
+    if (chatBatchTimerRef.current !== null) {
+      window.clearTimeout(chatBatchTimerRef.current);
+      chatBatchTimerRef.current = null;
+    }
+  }, [snapshot]);
+
+  useEffect(() => {
+    return () => {
+      if (chatBatchTimerRef.current !== null) {
+        window.clearTimeout(chatBatchTimerRef.current);
+        chatBatchTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const applyDelta = useCallback(
+    (delta: GraphDelta, expectedGen: number) => {
+      if (snapshotGenRef.current !== expectedGen) return;
+      if (
+        delta.nodes.length === 0 &&
+        delta.edges.length === 0 &&
+        (!delta.teamNodeIds || delta.teamNodeIds.length === 0)
+      ) {
+        return;
+      }
+      setMergedState((prev) => {
+        const current = prev.base === snapshot ? prev.value : snapshot;
+        if (!current) return prev;
+        const next = mergeGraphDelta(current, delta);
+        if (next === current) return prev;
+        return { base: snapshot, value: next };
+      });
+    },
+    [snapshot],
+  );
+
+  const teamIds = useMemo(() => new Set(graph?.teamNodeIds ?? []), [graph]);
   const containerRef = useRef<HTMLDivElement>(null);
   const ringsRef = useRef<RingsHandle>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -218,7 +378,7 @@ export function GraphView({
     typeof window !== "undefined" ? readNodeParam(window.location.search) : null,
   );
   const [userSelection, setUserSelection] = useState<{ key: string; id: string | null } | null>(null);
-  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [chatCitationHoverId, setChatCitationHoverId] = useState<string | null>(null);
   const [focusType, setFocusType] = useState<NodeType | null>(null);
   const [detail, setDetail] = useState<NodeDetail | null>(null);
   const [documentState, setDocumentState] = useState<{ nodeId: string; doc: SourceDocument } | null>(null);
@@ -394,6 +554,8 @@ export function GraphView({
     setChatOpen(false);
     setHighlights(null);
     setChatStages([]);
+    setChatCitationHoverId(null);
+    pendingFitIdsRef.current = null;
   }, []);
 
   /**
@@ -414,23 +576,30 @@ export function GraphView({
   }, []);
 
   const nodes = useMemo<VizNode[]>(() => {
-    if (!snapshot) return [];
-    const degree = new Map<string, number>();
-    for (const edge of snapshot.edges) {
+    if (!graph) return [];
+    const loadedDegreeMap = new Map<string, number>();
+    for (const edge of graph.edges) {
       if (edge.expiredAt || edge.fromNodeId === edge.toNodeId) continue;
-      degree.set(edge.fromNodeId, (degree.get(edge.fromNodeId) ?? 0) + 1);
-      degree.set(edge.toNodeId, (degree.get(edge.toNodeId) ?? 0) + 1);
+      loadedDegreeMap.set(edge.fromNodeId, (loadedDegreeMap.get(edge.fromNodeId) ?? 0) + 1);
+      loadedDegreeMap.set(edge.toNodeId, (loadedDegreeMap.get(edge.toNodeId) ?? 0) + 1);
     }
-    return snapshot.nodes.map((node) => ({
-      id: node.id,
-      title: node.title,
-      type: node.type,
-      slug: node.slug,
-      accessCount: node.accessCount,
-      degree: degree.get(node.id) ?? 0,
-      ...(node.vitality ? { vitality: node.vitality } : {}),
-    }));
-  }, [snapshot]);
+    return graph.nodes.map((node) => {
+      const loadedDegree = loadedDegreeMap.get(node.id) ?? 0;
+      const hasGlobalDegree = typeof node.degree === "number";
+      const globalDegree = hasGlobalDegree ? Math.max(node.degree!, loadedDegree) : loadedDegree;
+      return {
+        id: node.id,
+        title: node.title,
+        type: node.type,
+        slug: node.slug,
+        accessCount: node.accessCount,
+        degree: globalDegree,
+        loadedDegree,
+        hasGlobalDegree,
+        ...(node.vitality ? { vitality: node.vitality } : {}),
+      };
+    });
+  }, [graph]);
 
   const initialTarget = initialNodeId?.trim() || null;
   const urlTarget = urlNodeParam?.trim() || null;
@@ -497,9 +666,155 @@ export function GraphView({
   }, [query, selectedId, chatOpen, closeChat, selectNode]);
 
   const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const nodeByIdRef = useRef(nodeById);
+  useLayoutEffect(() => {
+    nodeByIdRef.current = nodeById;
+  }, [nodeById]);
+
   const lastWritten = useMemo(
-    () => new Map((snapshot?.nodes ?? []).map((node) => [node.id, node.updatedAt])),
-    [snapshot],
+    () => new Map((graph?.nodes ?? []).map((node) => [node.id, node.updatedAt])),
+    [graph],
+  );
+
+  const expandNodeNeighborhood = useCallback(
+    async (focus: string, limit: number): Promise<GraphDelta | null> => {
+      const key = `focus:${focus}`;
+      if (inFlightExpandRef.current.has(key)) return null;
+      const gen = snapshotGenRef.current;
+      inFlightExpandRef.current.add(key);
+      try {
+        const delta = await expandGraphNodes({ scope, focus, depth: 2, limit });
+        applyDelta(delta, gen);
+        if (snapshotGenRef.current === gen) {
+          expandedNodeIdsRef.current.add(focus);
+          const lower = focus.toLowerCase();
+          const resolved = delta.nodes.find(
+            (node) => node.id === focus || node.slug === focus || node.slug.toLowerCase() === lower,
+          );
+          if (resolved) expandedNodeIdsRef.current.add(resolved.id);
+        }
+        return delta;
+      } catch {
+        return null;
+      } finally {
+        inFlightExpandRef.current.delete(key);
+      }
+    },
+    [scope, applyDelta],
+  );
+
+  // Click-to-expand: immediately morph with loaded edges, and concurrently fetch
+  // any unloaded 1-2 hop neighbors in the background.
+  useEffect(() => {
+    if (!selectedId || !graph) return;
+    const node = nodeByIdRef.current.get(selectedId);
+    if (!node) return;
+    if (expandedNodeIdsRef.current.has(node.id)) return;
+    const needsExpand = node.hasGlobalDegree
+      ? node.loadedDegree < node.degree
+      : Boolean(graph.truncated);
+    if (!needsExpand) {
+      expandedNodeIdsRef.current.add(node.id);
+      return;
+    }
+    void expandNodeNeighborhood(node.id, 80);
+  }, [selectedId, graph, expandNodeNeighborhood]);
+
+  // Late `?node=` / `initialNodeId` deep-link navigation: if the target isn't in
+  // the currently loaded skeleton, expand & inject it and select the resolved node.
+  const deepLinkDismissed =
+    userSelection !== null && userSelection.key === deepLinkKey && userSelection.id === null;
+  const unresolvedDeepLinkTarget = useMemo(() => {
+    if (!graph || deepLinkDismissed) return null;
+    if (initialTarget && !resolveDeepLinkNode(initialTarget, nodes)) return initialTarget;
+    if (urlTarget && !resolveDeepLinkNode(urlTarget, nodes)) return urlTarget;
+    return null;
+  }, [graph, deepLinkDismissed, initialTarget, urlTarget, nodes]);
+
+  useEffect(() => {
+    if (!unresolvedDeepLinkTarget) return;
+    if (attemptedDeepLinksRef.current.has(unresolvedDeepLinkTarget)) return;
+    attemptedDeepLinksRef.current.add(unresolvedDeepLinkTarget);
+    const gen = snapshotGenRef.current;
+    void expandNodeNeighborhood(unresolvedDeepLinkTarget, 80).then((delta) => {
+      if (!delta || snapshotGenRef.current !== gen) return;
+      const lower = unresolvedDeepLinkTarget.toLowerCase();
+      const resolved =
+        delta.nodes.find((node) => node.id === unresolvedDeepLinkTarget) ??
+        delta.nodes.find((node) => node.slug === unresolvedDeepLinkTarget) ??
+        delta.nodes.find((node) => node.slug.toLowerCase() === lower) ??
+        null;
+      if (resolved) selectNode(resolved.id);
+    });
+  }, [unresolvedDeepLinkTarget, expandNodeNeighborhood, selectNode]);
+
+  // Batch-inject any missing nodes seen during live GraphChat SSE traversal.
+  const handleNodesSeen = useCallback(
+    (ids: string[]) => {
+      let added = false;
+      for (const id of ids) {
+        if (!id) continue;
+        if (nodeByIdRef.current.has(id)) continue;
+        if (inFlightExpandRef.current.has(`id:${id}`)) continue;
+        if (pendingChatIdsRef.current.has(id)) continue;
+        pendingChatIdsRef.current.add(id);
+        added = true;
+      }
+      if (!added) return;
+      if (chatBatchTimerRef.current !== null) return;
+      chatBatchTimerRef.current = window.setTimeout(() => {
+        chatBatchTimerRef.current = null;
+        const batch = [...pendingChatIdsRef.current];
+        pendingChatIdsRef.current.clear();
+        const missing = batch.filter(
+          (id) => !nodeByIdRef.current.has(id) && !inFlightExpandRef.current.has(`id:${id}`),
+        );
+        if (missing.length === 0) return;
+        const gen = snapshotGenRef.current;
+        for (const id of missing) inFlightExpandRef.current.add(`id:${id}`);
+        void expandGraphNodes({ scope, ids: missing, depth: 1, limit: 80 })
+          .then((delta) => {
+            applyDelta(delta, gen);
+          })
+          .catch(() => {
+            // Non-fatal: replay still renders loaded nodes.
+          })
+          .finally(() => {
+            for (const id of missing) inFlightExpandRef.current.delete(`id:${id}`);
+          });
+      }, 40);
+    },
+    [scope, applyDelta],
+  );
+
+  // Refit the camera once dynamically injected GraphChat pack nodes land in `graph`.
+  useEffect(() => {
+    const fitIds = pendingFitIdsRef.current;
+    if (!fitIds || fitIds.length === 0) return;
+    const hasPendingChat =
+      pendingChatIdsRef.current.size > 0 ||
+      [...inFlightExpandRef.current].some((key) => key.startsWith("id:"));
+    const allLoaded = fitIds.every((id) => nodeById.has(id));
+    if (allLoaded || !hasPendingChat) {
+      pendingFitIdsRef.current = null;
+      ringsRef.current?.fitNodes(fitIds);
+    }
+  }, [graph, nodeById]);
+
+  const handleChatPacked = useCallback(
+    (nodeIds: string[]) => {
+      handleNodesSeen(nodeIds);
+      const allLoaded = nodeIds.every((id) => nodeByIdRef.current.has(id));
+      if (allLoaded) {
+        pendingFitIdsRef.current = null;
+        ringsRef.current?.fitNodes(nodeIds);
+      } else {
+        pendingFitIdsRef.current = nodeIds;
+        const loadedNow = nodeIds.filter((id) => nodeByIdRef.current.has(id));
+        if (loadedNow.length > 0) ringsRef.current?.fitNodes(loadedNow);
+      }
+    },
+    [handleNodesSeen],
   );
   const selected = selectedId ? nodeById.get(selectedId) ?? null : null;
   const activeDetail = detail && detail.node.id === selectedId ? detail : null;
@@ -571,8 +886,8 @@ export function GraphView({
   }, [docOpen, document?.id, document?.storageUri]);
 
   const selectedEdges = useMemo(() => {
-    if (!snapshot || !selectedId) return [];
-    return snapshot.edges
+    if (!graph || !selectedId) return [];
+    return graph.edges
       .filter((edge) => edge.fromNodeId === selectedId || edge.toNodeId === selectedId)
       .map((edge) => {
         const otherId = edge.fromNodeId === selectedId ? edge.toNodeId : edge.fromNodeId;
@@ -584,22 +899,136 @@ export function GraphView({
         };
       })
       .filter((row) => row.other !== null);
-  }, [snapshot, selectedId, nodeById]);
+  }, [graph, selectedId, nodeById]);
 
   const typeCounts = useMemo(() => {
+    const byType = graph?.totals?.byType;
+    if (byType) {
+      const entries = Object.entries(byType)
+        .filter((entry): entry is [NodeType, number] => entry[1] > 0)
+        .sort((left, right) => right[1] - left[1]);
+      if (entries.length > 0) return entries;
+    }
     const counts = new Map<NodeType, number>();
     for (const node of nodes) counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
     return [...counts.entries()].sort((left, right) => right[1] - left[1]);
-  }, [nodes]);
+  }, [graph?.totals?.byType, nodes]);
 
-  const matches = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+  const trimmedQuery = query.trim();
+  const [serverSearch, setServerSearch] = useState<{
+    query: string;
+    loading: boolean;
+    nodes: GraphNode[];
+  }>({ query: "", loading: false, nodes: [] });
+
+  useEffect(() => {
+    if (trimmedQuery.length < 2) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setServerSearch((prev) => ({
+        query: prev.query,
+        loading: true,
+        nodes: prev.query === trimmedQuery ? prev.nodes : [],
+      }));
+      void searchGraphNodes(trimmedQuery, scope, 12, controller.signal)
+        .then((result) => {
+          if (cancelled) return;
+          setServerSearch({
+            query: trimmedQuery,
+            loading: false,
+            nodes: result.nodes,
+          });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setServerSearch((prev) => ({
+            query: trimmedQuery,
+            loading: false,
+            nodes: prev.query === trimmedQuery ? prev.nodes : [],
+          }));
+        });
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmedQuery, scope]);
+
+  const serverHitsPending =
+    trimmedQuery.length >= 2 &&
+    (serverSearch.loading || serverSearch.query !== trimmedQuery);
+  const activeServerHits =
+    trimmedQuery.length >= 2 && serverSearch.query === trimmedQuery
+      ? serverSearch.nodes
+      : EMPTY_SEARCH_NODES;
+
+  const matches = useMemo<SearchMatch[]>(() => {
+    const needle = trimmedQuery.toLowerCase();
     if (needle.length < 2) return [];
-    return nodes
-      .filter((node) => node.title.toLowerCase().includes(needle) || node.slug.includes(needle))
-      .sort((left, right) => right.degree - left.degree)
-      .slice(0, 8);
-  }, [query, nodes]);
+
+    const merged = new Map<string, SearchMatch>();
+    for (const node of nodes) {
+      if (node.title.toLowerCase().includes(needle) || node.slug.toLowerCase().includes(needle)) {
+        merged.set(node.id, {
+          id: node.id,
+          title: node.title,
+          type: node.type,
+          slug: node.slug,
+          degree: node.degree,
+          loaded: true,
+          loadedDegree: node.loadedDegree,
+          hasGlobalDegree: node.hasGlobalDegree,
+        });
+      }
+    }
+
+    for (const hit of activeServerHits) {
+      const existing = merged.get(hit.id);
+      const hitDegree = typeof hit.degree === "number" ? hit.degree : 0;
+      if (existing) {
+        if (hitDegree > existing.degree) {
+          merged.set(hit.id, {
+            ...existing,
+            degree: hitDegree,
+            hasGlobalDegree: true,
+          });
+        }
+      } else {
+        const loadedNode = nodeById.get(hit.id);
+        merged.set(hit.id, {
+          id: hit.id,
+          title: hit.title,
+          type: hit.type,
+          slug: hit.slug,
+          degree: loadedNode ? Math.max(loadedNode.degree, hitDegree) : hitDegree,
+          loaded: Boolean(loadedNode),
+          loadedDegree: loadedNode?.loadedDegree ?? 0,
+          hasGlobalDegree: typeof hit.degree === "number" || Boolean(loadedNode?.hasGlobalDegree),
+        });
+      }
+    }
+
+    const rank = (item: SearchMatch): number => {
+      const title = item.title.toLowerCase();
+      const slug = item.slug.toLowerCase();
+      if (title === needle || slug === needle) return 3;
+      if (title.startsWith(needle) || slug.startsWith(needle)) return 2;
+      return 1;
+    };
+
+    return [...merged.values()]
+      .sort((left, right) => {
+        const rankDiff = rank(right) - rank(left);
+        if (rankDiff !== 0) return rankDiff;
+        return right.degree - left.degree;
+      })
+      .slice(0, 12);
+  }, [trimmedQuery, nodes, activeServerHits, nodeById]);
+
+  const safeActiveMatch = matches.length > 0 ? Math.min(activeMatch, matches.length - 1) : 0;
 
   const focusNode = useCallback(
     (node: VizNode) => {
@@ -609,6 +1038,55 @@ export function GraphView({
       searchRef.current?.blur();
     },
     [selectNode],
+  );
+
+  const pickSearchMatch = useCallback(
+    (match: SearchMatch) => {
+      setQuery("");
+      setActiveMatch(0);
+      searchRef.current?.blur();
+
+      const existing = nodeByIdRef.current.get(match.id);
+      if (existing) {
+        selectNode(existing.id);
+        const needsExpand =
+          !expandedNodeIdsRef.current.has(existing.id) &&
+          (existing.hasGlobalDegree
+            ? existing.loadedDegree < existing.degree
+            : Boolean(graphRef.current?.truncated));
+        if (needsExpand) {
+          void expandNodeNeighborhood(existing.id, 60);
+        }
+        return;
+      }
+
+      const gen = snapshotGenRef.current;
+      void expandNodeNeighborhood(match.id, 60).then((delta) => {
+        if (!delta || snapshotGenRef.current !== gen) return;
+        const resolved =
+          delta.nodes.find((node) => node.id === match.id) ??
+          delta.nodes.find((node) => node.slug === match.slug);
+        selectNode(resolved ? resolved.id : match.id);
+      });
+    },
+    [selectNode, expandNodeNeighborhood],
+  );
+
+  const focusNodeById = useCallback(
+    (nodeId: string) => {
+      const existing = nodeByIdRef.current.get(nodeId);
+      if (existing) {
+        focusNode(existing);
+        return;
+      }
+      const gen = snapshotGenRef.current;
+      void expandNodeNeighborhood(nodeId, 60).then((delta) => {
+        if (!delta || snapshotGenRef.current !== gen) return;
+        const resolved = delta.nodes.find((node) => node.id === nodeId);
+        selectNode(resolved ? resolved.id : nodeId);
+      });
+    },
+    [focusNode, expandNodeNeighborhood, selectNode],
   );
 
   const onSearchKey = (event: React.KeyboardEvent) => {
@@ -621,8 +1099,8 @@ export function GraphView({
       setActiveMatch((current) => (current - 1 + matches.length) % matches.length);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const match = matches[activeMatch];
-      if (match) focusNode(match);
+      const match = matches[safeActiveMatch];
+      if (match) pickSearchMatch(match);
     }
   };
 
@@ -635,7 +1113,7 @@ export function GraphView({
   const canvasWidth = Math.max(240, size.width - railPx);
   const canvasHeight = chatOpen && narrow ? Math.round(size.height * 0.38) : size.height;
   const detailNode = activeDetail?.node;
-  const summary = detailNode?.summary ?? snapshot?.nodes.find((n) => n.id === selectedId)?.summary ?? null;
+  const summary = detailNode?.summary ?? graph?.nodes.find((n) => n.id === selectedId)?.summary ?? null;
   const evidenceTexts = (detailNode?.evidence ?? [])
     .flatMap((item) => ("text" in item ? [item.text] : []))
     .filter((text) => text.trim().length > 3 && !/^-+$/.test(text.trim()));
@@ -645,10 +1123,11 @@ export function GraphView({
       ref={containerRef}
       className={`graph-stage relative h-full w-full overflow-hidden text-foreground ${dark ? "bg-[#07080a]" : "bg-background"}`}
     >
-      {snapshot ? (
+      {graph ? (
         <Rings
           ref={ringsRef}
-          snapshot={snapshot}
+          snapshot={graph}
+          totals={graph.totals}
           focusNodeId={selectedId}
           width={canvasWidth}
           height={canvasHeight}
@@ -656,12 +1135,11 @@ export function GraphView({
           highlights={highlights}
           chatFocusId={chatFocusId}
           hudOpen={hudOpen}
-          externalHoverId={hoverId}
+          externalHoverId={chatCitationHoverId}
           focusType={focusType}
           teamIds={scope === "all" ? teamIds : undefined}
           livePulses={livePulses}
           livePulseVersion={livePulseVersion}
-          onHover={setHoverId}
           onSelect={selectNode}
         />
       ) : (
@@ -670,7 +1148,7 @@ export function GraphView({
         </div>
       )}
 
-      {snapshot && snapshot.nodes.length === 0 ? (
+      {graph && graph.nodes.length === 0 ? (
         <div role="status" className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
           <h2 className="text-[17px] font-medium">{scope === "team" ? "No team memories yet" : "No memories yet"}</h2>
           <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
@@ -778,29 +1256,47 @@ export function GraphView({
                 <button
                   key={node.id}
                   type="button"
-                  onClick={() => focusNode(node)}
+                  onClick={() => pickSearchMatch(node)}
                   onMouseEnter={() => setActiveMatch(index)}
                   className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                    index === activeMatch ? "bg-muted" : ""
+                    index === safeActiveMatch ? "bg-muted" : ""
                   }`}
                 >
                   <span className="truncate text-sm">{node.title}</span>
-                  <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded border border-border/60 bg-background/70 px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                    <span
-                      className="size-1.5 shrink-0 rounded-[2px]"
-                      style={{ background: typeColor(node.type, dark) }}
-                      aria-hidden
-                    />
-                    {node.type}
+                  <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+                    {!node.loaded ? (
+                      <span
+                        title="Not yet on canvas — click to load"
+                        className="rounded border border-dashed border-border/70 px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
+                      >
+                        +load
+                      </span>
+                    ) : null}
+                    <span className="inline-flex items-center gap-1.5 rounded border border-border/60 bg-background/70 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                      <span
+                        className="size-1.5 shrink-0 rounded-[2px]"
+                        style={{ background: typeColor(node.type, dark) }}
+                        aria-hidden
+                      />
+                      {node.type}
+                    </span>
                   </span>
                 </button>
               ))}
               <p className="mt-1 border-t border-border/70 px-2 pb-1 pt-2 text-xs text-muted-foreground">
-                {matches.length} of {nodes.length} · Enter to open
+                {graph?.totals?.nodes && graph.totals.nodes > nodes.length
+                  ? `${matches.length} ${matches.length === 1 ? "match" : "matches"} · ${
+                      serverHitsPending
+                        ? "searching all memories…"
+                        : `${nodes.length.toLocaleString()} of ${graph.totals.nodes.toLocaleString()} loaded`
+                    } · Enter to open`
+                  : `${matches.length} of ${nodes.length} · Enter to open`}
               </p>
             </div>
-          ) : query.trim().length >= 2 ? (
-            <p className="border-t px-3 py-2 text-sm text-muted-foreground">No matches.</p>
+          ) : trimmedQuery.length >= 2 ? (
+            <p className="border-t px-3 py-2 text-sm text-muted-foreground">
+              {serverHitsPending ? "Searching…" : "No matches."}
+            </p>
           ) : null}
         </div>
         {chatOpen ? null : (
@@ -855,15 +1351,11 @@ export function GraphView({
             onTurnsChange={setChatTurns}
             onStages={setChatStages}
             onHighlights={setHighlights}
-            onHoverNode={setHoverId}
+            onHoverNode={setChatCitationHoverId}
+            onNodesSeen={handleNodesSeen}
             onNavigateUsage={onNavigateUsage}
-            onFocusNode={(nodeId) => {
-              const node = nodeById.get(nodeId);
-              if (node) focusNode(node);
-            }}
-            onPacked={(nodeIds) => {
-              ringsRef.current?.fitNodes(nodeIds);
-            }}
+            onFocusNode={focusNodeById}
+            onPacked={handleChatPacked}
             onClose={closeChat}
           />
         </aside>

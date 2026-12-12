@@ -81,12 +81,19 @@
   stroke: var(--r-hairline);
   stroke-width: 0.9;
   stroke-linecap: round;
-  transition: stroke 180ms ease, stroke-width 180ms var(--r-ease);
+}
+
+.rings-bg-links .rings-link {
+  stroke-width: var(--r-bg-sw, 0.9px);
 }
 
 .rings-link[data-bridge] {
   stroke: var(--r-hairline-bridge);
   stroke-width: 0.72;
+}
+
+.rings-bg-links .rings-link[data-bridge] {
+  stroke-width: var(--r-bg-sw-bridge, 0.72px);
 }
 
 .rings-link[data-status="review"] {
@@ -95,13 +102,22 @@
   stroke-dasharray: 3 3.5;
 }
 
-/* Focused Ring Bezier edges */
+.rings-bg-links .rings-link[data-status="review"] {
+  stroke-width: var(--r-bg-sw, 0.95px);
+}
+
+/* Focused Ring Bezier edges (soft translucent outer glow replaces feGaussianBlur) */
 .rings-fg-glow {
   fill: none;
   stroke: var(--r-sig);
-  stroke-width: 3.8;
-  opacity: 0.19;
+  stroke-width: 5.4;
+  stroke-linecap: round;
+  opacity: 0.16;
   pointer-events: none;
+}
+
+.rings-fg-link {
+  transition: stroke 140ms ease, stroke-width 140ms var(--r-ease);
 }
 
 .rings-fg-link[data-hop="1"] {
@@ -220,9 +236,17 @@
   scale: 1.18;
 }
 
+.rings-bg-links,
+.rings-bg-nodes {
+  will-change: opacity;
+}
+
+.rings-overlay-passive {
+  pointer-events: none;
+}
+
 .rings-dot {
   fill: var(--r-bone);
-  transition: fill 180ms ease;
 }
 
 .rings-dot[data-ring="2"] {
@@ -564,8 +588,22 @@
 
 .rings-card-hops {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-family: var(--font-mono);
   text-transform: none;
+}
+
+.rings-card-more {
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--r-sig) 34%, transparent);
+  background: color-mix(in srgb, var(--r-sig) 10%, transparent);
+  color: var(--r-sig-bright);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 15px;
 }
 
 .rings-card-title {
@@ -596,6 +634,11 @@
   color: var(--muted-foreground);
   font-size: 11px;
   opacity: 0.78;
+}
+
+.rings-card-hint[data-expandable] {
+  color: color-mix(in srgb, var(--r-sig-bright) 82%, var(--foreground));
+  opacity: 0.94;
 }
 
 /* ── Minimal Compact Bottom Bar (− / Fit / + · memory readout · Full graph Esc) ── */

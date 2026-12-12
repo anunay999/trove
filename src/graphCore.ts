@@ -33,6 +33,7 @@ import type {
 } from "./contracts.js";
 import type { TemporalScope } from "./temporalScope.js";
 import type { LeaderboardEntry, LeaderboardOptions } from "./leaderboard.js";
+import { classifyNodeVitality, type VitalityState } from "./vitality.js";
 
 export type { LeaderboardEntry, LeaderboardOptions };
 
@@ -323,6 +324,63 @@ export type GraphSnapshot = {
   nodes: GraphNode[];
   edges: GraphEdge[];
   views?: GraphView[];
+};
+
+export interface GraphTotals {
+  nodes: number;
+  edges: number;
+  review: number;
+  orphans: number;
+  byType: Record<string, number>;
+}
+
+export type GraphSkeletonNode = {
+  id: string;
+  type: GraphNode["type"];
+  slug: string;
+  title: string;
+  updatedAt: string;
+  accessCount: number;
+  lastAccessedAt: string | null;
+  degree: number;
+  vitality: VitalityState;
+};
+
+export type GraphSkeletonEdge = {
+  id: string;
+  fromNodeId: string;
+  toNodeId: string;
+  predicate: string;
+  weight: number;
+};
+
+export type GraphSkeletonOptions = {
+  limit?: number;
+  focus?: string;
+};
+
+export type GraphSkeletonResult = {
+  nodes: GraphSkeletonNode[];
+  edges: GraphSkeletonEdge[];
+  truncated: boolean;
+  totals: GraphTotals;
+};
+
+export type SearchGraphStubsOptions = {
+  q: string;
+  limit?: number;
+};
+
+export type ExpandGraphOptions = {
+  focus?: string;
+  ids?: string[];
+  depth?: 1 | 2;
+  limit?: number;
+};
+
+export type ExpandGraphResult = {
+  nodes: GraphSkeletonNode[];
+  edges: GraphSkeletonEdge[];
 };
 
 export type GraphViewSnapshot = GraphView & {
@@ -651,6 +709,9 @@ export type GraphStore = {
   deleteView(input: DeleteViewInput, context?: GraphOperationContext): MaybePromise<{ deleted: boolean; view: GraphView | null }>;
   exportMarkdown(context?: GraphOperationContext): MaybePromise<Record<string, string>>;
   exportGraph(context?: GraphOperationContext, options?: { includeContent?: boolean; includeViews?: boolean }): MaybePromise<GraphSnapshot>;
+  graphSkeleton(context?: GraphOperationContext, options?: GraphSkeletonOptions): MaybePromise<GraphSkeletonResult>;
+  searchGraphStubs(context?: GraphOperationContext, options?: SearchGraphStubsOptions): MaybePromise<GraphSkeletonNode[]>;
+  expandGraph(context?: GraphOperationContext, options?: ExpandGraphOptions): MaybePromise<ExpandGraphResult>;
   enqueueJob(input: EnqueueJobInput, context?: GraphOperationContext): MaybePromise<GraphJob>;
   jobs(input?: ListJobsInput, context?: GraphOperationContext): MaybePromise<GraphJob[]>;
   runJob(input?: RunJobInput, context?: GraphOperationContext): MaybePromise<GraphJob | null>;
@@ -667,4 +728,280 @@ export function isTextUnit(value: TextUnit | GraphSource): value is TextUnit {
 
 export function sha256(input: string): string {
   return createHash("sha256").update(input).digest("hex");
+}
+
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type LightweightVitalityNode = {
+  id: string;
+  type: GraphNode["type"];
+  slug: string;
+  title: string;
+  updatedAt: string;
+  accessCount: number;
+  lastAccessedAt: string | null;
+};
+
+export type LightweightSupersession = {
+  recordedAt: string;
+  fromTitle: string;
+};
+
+/**
+ * Lightweight vitality classification without running store.lint() or joining
+ * node_revision / text_unit. Uses ACT-R recency/access, exact global degree,
+ * durable reconcile_flag codes, and active `supersedes` edges scoped to the
+ * returned node set.
+ */
+export function classifySkeletonNodeVitality(input: {
+  node: LightweightVitalityNode;
+  degree: number;
+  reconcileFlagCodes?: ReadonlyArray<ReconcileFlagCode> | undefined;
+  supersessions?: ReadonlyArray<LightweightSupersession> | undefined;
+  nowMs?: number | undefined;
+}): VitalityState {
+  const { node, degree, reconcileFlagCodes, supersessions } = input;
+  if (node.type === "view") return "steady";
+  const nowMs = input.nowMs ?? Date.now();
+  const targetMs = Date.parse(node.updatedAt);
+
+  let supersededByTitle: string | null = null;
+  let revivedSupersession = false;
+  if (supersessions && supersessions.length > 0) {
+    for (const sup of supersessions) {
+      const edgeMs = Date.parse(sup.recordedAt);
+      if (Number.isFinite(edgeMs) && Number.isFinite(targetMs)) {
+        if (edgeMs >= targetMs) {
+          supersededByTitle = sup.fromTitle;
+          break;
+        }
+        revivedSupersession = true;
+      } else {
+        supersededByTitle = sup.fromTitle;
+        break;
+      }
+    }
+  }
+
+  const findings: GraphLintFinding[] = [];
+  if (reconcileFlagCodes) {
+    for (const code of reconcileFlagCodes) {
+      if (code === "contradiction_candidate") {
+        findings.push({ severity: "warning", code: "reconcile_contradiction", message: "" });
+      } else if (code === "possible_duplicate") {
+        findings.push({ severity: "warning", code: "reconcile_duplicate", message: "" });
+      }
+    }
+  }
+  if (degree === 0) {
+    findings.push({ severity: "info", code: "orphan_node", message: "" });
+  }
+
+  const fullStub: GraphNode = {
+    id: node.id,
+    type: node.type,
+    slug: node.slug,
+    title: node.title,
+    summary: null,
+    content: null,
+    revisionId: node.id,
+    updatedAt: node.updatedAt,
+    accessCount: node.accessCount,
+    lastAccessedAt: node.lastAccessedAt,
+  };
+
+  return classifyNodeVitality({
+    node: fullStub,
+    degree,
+    findings,
+    supersededByTitle,
+    revivedSupersession,
+    nowMs,
+  }).state;
+}
+
+export type SkeletonCandidateNode = {
+  id: string;
+  degree: number;
+  accessCount: number;
+  updatedAt: string;
+  isReview: boolean;
+};
+
+export type SkeletonCandidateEdge = {
+  fromNodeId: string;
+  toNodeId: string;
+  weight: number;
+};
+
+function compareHubRank(a: SkeletonCandidateNode, b: SkeletonCandidateNode): number {
+  return (
+    b.degree - a.degree ||
+    b.accessCount - a.accessCount ||
+    b.updatedAt.localeCompare(a.updatedAt) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+function compareRecencyRank(a: SkeletonCandidateNode, b: SkeletonCandidateNode): number {
+  return (
+    b.updatedAt.localeCompare(a.updatedAt) ||
+    b.accessCount - a.accessCount ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+/**
+ * Deterministic high-signal node selection for capped graph skeletons:
+ * 1. Focus node + its 1-hop & 2-hop neighborhood (up to ~60 nodes).
+ * 2. Top hubs by (degree, accessCount, updatedAt) + their strongest 1-hop neighbors.
+ * 3. Small representative sample (up to ~12) of recent & review orphans.
+ */
+export function selectSkeletonNodeIds(input: {
+  nodes: SkeletonCandidateNode[];
+  edges: SkeletonCandidateEdge[];
+  limit: number;
+  focusId?: string | null;
+  totalNodes?: number;
+}): string[] {
+  const { nodes, edges, focusId } = input;
+  const limit = Math.max(1, Math.trunc(input.limit));
+  const totalNodes = input.totalNodes ?? nodes.length;
+  if (nodes.length <= limit && totalNodes <= limit) {
+    return nodes.map((node) => node.id);
+  }
+
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const adj = new Map<string, Array<{ to: string; weight: number }>>();
+  for (const edge of edges) {
+    if (edge.fromNodeId === edge.toNodeId) continue;
+    if (!nodeById.has(edge.fromNodeId) || !nodeById.has(edge.toNodeId)) continue;
+    let fromList = adj.get(edge.fromNodeId);
+    if (!fromList) {
+      fromList = [];
+      adj.set(edge.fromNodeId, fromList);
+    }
+    fromList.push({ to: edge.toNodeId, weight: edge.weight });
+    let toList = adj.get(edge.toNodeId);
+    if (!toList) {
+      toList = [];
+      adj.set(edge.toNodeId, toList);
+    }
+    toList.push({ to: edge.fromNodeId, weight: edge.weight });
+  }
+
+  const selected = new Set<string>();
+
+  // 1. Focus + 1-hop & 2-hop neighborhood (up to 60 nodes)
+  if (focusId && nodeById.has(focusId)) {
+    const focusCap = Math.min(limit, 60);
+    selected.add(focusId);
+
+    const hop1Best = new Map<string, number>();
+    for (const edge of adj.get(focusId) ?? []) {
+      const prev = hop1Best.get(edge.to);
+      if (prev === undefined || edge.weight > prev) hop1Best.set(edge.to, edge.weight);
+    }
+    const hop1Sorted = [...hop1Best.entries()]
+      .map(([id, weight]) => ({ node: nodeById.get(id)!, weight }))
+      .sort((a, b) => b.weight - a.weight || compareHubRank(a.node, b.node));
+
+    const hop1Added: string[] = [];
+    for (const entry of hop1Sorted) {
+      if (selected.size >= focusCap) break;
+      if (!selected.has(entry.node.id)) {
+        selected.add(entry.node.id);
+        hop1Added.push(entry.node.id);
+      }
+    }
+
+    if (selected.size < focusCap && hop1Added.length > 0) {
+      const hop2Best = new Map<string, number>();
+      for (const h1 of hop1Added) {
+        for (const edge of adj.get(h1) ?? []) {
+          if (selected.has(edge.to)) continue;
+          const prev = hop2Best.get(edge.to);
+          if (prev === undefined || edge.weight > prev) hop2Best.set(edge.to, edge.weight);
+        }
+      }
+      const hop2Sorted = [...hop2Best.entries()]
+        .map(([id, weight]) => ({ node: nodeById.get(id)!, weight }))
+        .sort((a, b) => b.weight - a.weight || compareHubRank(a.node, b.node));
+      for (const entry of hop2Sorted) {
+        if (selected.size >= focusCap) break;
+        selected.add(entry.node.id);
+      }
+    }
+  }
+
+  // 2. Partition remaining budget between hubs+neighbors and a small orphan sample
+  const remaining = limit - selected.size;
+  if (remaining <= 0) return [...selected];
+
+  const unselectedOrphans = nodes.filter((node) => node.degree === 0 && !selected.has(node.id));
+  const orphanQuota =
+    unselectedOrphans.length > 0 && remaining >= 8
+      ? Math.min(12, Math.max(1, Math.floor(remaining * 0.1)), unselectedOrphans.length)
+      : 0;
+  const connectedTarget = limit - orphanQuota;
+
+  const connected = nodes
+    .filter((node) => node.degree > 0 && !selected.has(node.id))
+    .sort(compareHubRank);
+
+  const NEIGHBORS_PER_HUB = 6;
+  for (const hub of connected) {
+    if (selected.size >= connectedTarget) break;
+    if (!selected.has(hub.id)) selected.add(hub.id);
+    if (selected.size >= connectedTarget) break;
+
+    const nbrBest = new Map<string, number>();
+    for (const edge of adj.get(hub.id) ?? []) {
+      if (selected.has(edge.to)) continue;
+      const prev = nbrBest.get(edge.to);
+      if (prev === undefined || edge.weight > prev) nbrBest.set(edge.to, edge.weight);
+    }
+    const topNeighbors = [...nbrBest.entries()]
+      .map(([id, weight]) => ({ node: nodeById.get(id)!, weight }))
+      .sort((a, b) => b.weight - a.weight || compareHubRank(a.node, b.node))
+      .slice(0, NEIGHBORS_PER_HUB);
+    for (const entry of topNeighbors) {
+      if (selected.size >= connectedTarget) break;
+      selected.add(entry.node.id);
+    }
+  }
+
+  for (const node of connected) {
+    if (selected.size >= connectedTarget) break;
+    selected.add(node.id);
+  }
+
+  // 3. Representative sample of recent & review orphans
+  if (selected.size < limit && unselectedOrphans.length > 0) {
+    const orphanSlots = limit - selected.size;
+    const reviewOrphans = unselectedOrphans.filter((node) => node.isReview).sort(compareRecencyRank);
+    const freshOrphans = unselectedOrphans.filter((node) => !node.isReview).sort(compareRecencyRank);
+    const reviewTarget = Math.min(reviewOrphans.length, Math.ceil(orphanSlots / 2));
+
+    for (let i = 0; i < reviewTarget && selected.size < limit; i += 1) {
+      selected.add(reviewOrphans[i]!.id);
+    }
+    for (const orphan of freshOrphans) {
+      if (selected.size >= limit) break;
+      selected.add(orphan.id);
+    }
+    for (let i = reviewTarget; i < reviewOrphans.length && selected.size < limit; i += 1) {
+      selected.add(reviewOrphans[i]!.id);
+    }
+  }
+
+  // 4. Final fallback fill if anything remains under limit
+  if (selected.size < limit) {
+    for (const node of [...nodes].sort(compareHubRank)) {
+      if (selected.size >= limit) break;
+      selected.add(node.id);
+    }
+  }
+
+  return [...selected];
 }
