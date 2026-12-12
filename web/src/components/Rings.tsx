@@ -10,7 +10,7 @@ import {
   type Ref,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ChevronLeft, ChevronRight, Maximize2, Minus, Pause, Play, Plus } from "lucide-react";
+import { Maximize2, Minus, Plus } from "lucide-react";
 import type { GraphSnapshot, NodeType, VitalityState } from "@/lib/api";
 import { typeColor } from "@/lib/viz";
 import {
@@ -23,17 +23,23 @@ import { playTick } from "@/components/bencho/sounds";
 import "./rings.css";
 
 /**
- * Rings: concentric universe view of the entire memory graph.
+ * Unified Memory Graph: Organic Obsidian Force Graph → Smooth Orbital Ring Morph on Click.
  *
- * The focal memory sits at the centre (depth 0), its direct links form Ring 1,
- * and full BFS expands across every hop depth (2, 3, … N) with ZERO truncation.
- * All unreachable disconnected cluster islands (as cohesive mini-constellations
- * with real internal links) and every 0-degree orphan orbit the outer galaxy
- * belt so 100% of memories are always present, clickable, and traversable.
+ * - Resting state (`focusNodeId === null`):
+ *   Deterministic force-directed Obsidian layout placing 100% of `snapshot.nodes`
+ *   (zero caps, zero dropped nodes) with natural clusters, 0-degree orphans along
+ *   the calm outer perimeter, and quiet floating cluster labels at rest.
  *
- * Supports smooth cursor-centered wheel/pinch zoom, drag-to-pan, auto-fit,
- * Near | All depth switching, 1-hop ring touring, and live hop-by-hop GraphChat
- * traversal with animated glowing signal pulses along traversed edges.
+ * - Focused state (`focusNodeId !== null`):
+ *   Smooth ~460ms rAF morph (instant under `prefers-reduced-motion`) gliding the
+ *   focused node to center (0, 0), its 1-hop neighbors onto Ring 1, and its 2-hop
+ *   neighbors onto Ring 2 along non-crossing weighted angular sectors with curved
+ *   Bezier paths, animated glowing emerald pulse beads, warm amber superseded
+ *   markers, and the rest of the galaxy softly receding behind (~13% opacity).
+ *
+ * - Live `Ask the graph` (`GraphChat`) traversal works seamlessly in both resting
+ *   and morphed states with illuminated emerald paths, traveling signal beads,
+ *   pulsing hop ring + crisp `HOP` pill, and `fitNodes` camera framing.
  */
 
 export type RingsHandle = {
@@ -41,62 +47,13 @@ export type RingsHandle = {
   fitNodes: (nodeIds: string[]) => void;
 };
 
-type ViewScope = "near" | "all";
 type NodeHealth = "active" | "review";
-type PlacedKind = "tree" | "island-hub" | "island-member" | "orphan";
 
-type PlacedNode = {
-  id: string;
-  title: string;
-  type: NodeType;
-  vitality?: VitalityState;
-  health: NodeHealth;
-  kind: PlacedKind;
-  /** Hop distance from `centre` for tree nodes; -1 for disjoint islands/orphans. */
-  depth: number;
-  parent: string | null;
-  predicate: string | null;
-  /** True when the tree edge points from parent to this node. */
-  outbound: boolean;
-  /** Anchor node id of the island cluster (for island-hub / island-member). */
-  clusterId: string | null;
-  /** Total notes in the island component (1 for orphan, >=2 for cluster). */
-  clusterSize: number;
-  /** World-space coordinates centered on (0, 0). */
-  x: number;
-  y: number;
-  /** Polar angle around (0, 0) in radians. */
-  angle: number;
-  /** Polar radius from (0, 0). */
-  rad: number;
-  /** Node radius in world coordinates. */
-  r: number;
-  /** Total non-expired degree in snapshot. */
-  degree: number;
-};
-
-type PlacedEdge = {
-  key: string;
-  from: string;
-  to: string;
-  predicate: string;
-  kind: "tree" | "chord" | "island";
-  health: NodeHealth;
-  /** True when both endpoints belong to the depth <= 1 neighborhood. */
-  near: boolean;
-  /** SVG path in world coordinates from `from` -> `to`. */
-  d: string;
-  /** Reversed SVG path from `to` -> `from` (used to orient animated signal pulses). */
-  dRev: string;
-};
-
-type ClusterHalo = {
-  id: string;
-  cx: number;
-  cy: number;
-  radius: number;
-  size: number;
-  health: NodeHealth;
+type Bounds = {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
 };
 
 type Camera = {
@@ -105,17 +62,106 @@ type Camera = {
   k: number;
 };
 
+type AdjEntry = {
+  id: string;
+  predicate: string;
+  outbound: boolean;
+};
+
+type ObsidianNode = {
+  id: string;
+  title: string;
+  type: NodeType;
+  vitality?: VitalityState;
+  health: NodeHealth;
+  degree: number;
+  accessCount: number;
+  clusterId: number;
+  isHub: boolean;
+  isFeaturedHub: boolean;
+  isOrphan: boolean;
+  restX: number;
+  restY: number;
+  restR: number;
+};
+
+type ObsidianEdge = {
+  key: string;
+  from: string;
+  to: string;
+  predicate: string;
+  health: NodeHealth;
+  bridge: boolean;
+};
+
+type ClusterLabelInfo = {
+  clusterId: number;
+  hubId: string;
+  title: string;
+  count: number;
+  x: number;
+  y: number;
+  health: NodeHealth;
+};
+
+type ObsidianLayout = {
+  nodes: ObsidianNode[];
+  byId: Map<string, ObsidianNode>;
+  edges: ObsidianEdge[];
+  adjacent: Map<string, AdjEntry[]>;
+  clusterLabels: ClusterLabelInfo[];
+  restBounds: Bounds;
+  reviewCount: number;
+};
+
+type ActiveRingEdge = {
+  key: string;
+  from: string;
+  to: string;
+  predicate: string;
+  hop: 1 | 2 | "chord";
+  health: NodeHealth;
+  bend: number;
+  pulse: boolean;
+};
+
+type RingMorphLayout = {
+  focusId: string;
+  r1: number;
+  r2: number;
+  hasRing2: boolean;
+  guideGapAngle: number;
+  ringOf: Map<string, 0 | 1 | 2>;
+  angleOf: Map<string, number>;
+  parentOf: Map<string, { parentId: string; predicate: string; outbound: boolean }>;
+  targetPos: Map<string, { x: number; y: number }>;
+  activeEdges: ActiveRingEdge[];
+  activeEdgeKeys: Set<string>;
+  ring1Count: number;
+  ring2Count: number;
+  focusBounds: Bounds;
+};
+
+type QuadNode = {
+  cx: number;
+  cy: number;
+  half: number;
+  mass: number;
+  mx: number;
+  my: number;
+  bodyIdx: number;
+  children: (QuadNode | null)[] | null;
+};
+
 const TAU = Math.PI * 2;
-const FRONT = -Math.PI / 2;
-const LEG_MS = 1900;
+const MORPH_MS = 460;
 const LIVE_PULSE_DURATION_MS = 2200;
 const CHAT_HOP_PULSE_MS = 1400;
 const CHAT_PAN_INTERVAL_MS = 420;
-const DEFAULT_MIN_ZOOM = 0.25;
-const MAX_ZOOM = 3.5;
+const DEFAULT_MIN_ZOOM = 0.22;
+const MAX_ZOOM = 3.6;
 
 const OUT = [0.22, 1, 0.36, 1] as const;
-const SETTLE = { type: "spring", stiffness: 380, damping: 34 } as const;
 
 const REVIEW_VITALITY: Record<VitalityState, string | null> = {
   thriving: null,
@@ -136,21 +182,24 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-function shortestAngleDiff(from: number, to: number): number {
-  let d = (to - from) % TAU;
-  if (d > Math.PI) d -= TAU;
-  if (d < -Math.PI) d += TAU;
-  return d;
+function easeOutCubic(t: number): number {
+  const u = 1 - t;
+  return 1 - u * u * u;
 }
 
-/** Deterministic [0, 1) hash from a node id for stable orbital jitter. */
-function hash01(input: string): number {
+/** Deterministic 32-bit FNV-1a hash from string. */
+function hash32(input: string): number {
   let h = 2166136261;
   for (let i = 0; i < input.length; i++) {
     h ^= input.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
-  return (h >>> 0) / 4294967296;
+  return h >>> 0;
+}
+
+/** Deterministic [0, 1) value from string. */
+function hash01(input: string): number {
+  return hash32(input) / 4294967296;
 }
 
 function healthOf(vitality?: VitalityState): NodeHealth {
@@ -160,59 +209,40 @@ function healthOf(vitality?: VitalityState): NodeHealth {
   return "active";
 }
 
-function radiusForDepth(depth: number): number {
-  if (depth === 0) return 20;
-  if (depth === 1) return 10;
-  if (depth === 2) return 6.5;
-  if (depth === 3) return 5.2;
-  return 4.5;
+function trunc(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-function nodeStepForDepth(depth: number): number {
-  if (depth === 1) return 44;
-  if (depth === 2) return 28;
-  if (depth === 3) return 22;
-  return 18;
-}
-
-function ringGapForDepth(depth: number, count: number): number {
-  if (depth === 1) return 118;
-  if (depth === 2) return 90;
-  if (depth === 3) return 76;
-  return Math.max(66, Math.min(92, 60 + Math.sqrt(count) * 3));
-}
-
-function pickCentre(snapshot: GraphSnapshot, preferred: string | null): string | null {
-  if (preferred && snapshot.nodes.some((node) => node.id === preferred)) return preferred;
-  const degree = new Map<string, number>();
-  for (const edge of snapshot.edges) {
-    if (edge.expiredAt || edge.fromNodeId === edge.toNodeId) continue;
-    degree.set(edge.fromNodeId, (degree.get(edge.fromNodeId) ?? 0) + 1);
-    degree.set(edge.toNodeId, (degree.get(edge.toNodeId) ?? 0) + 1);
-  }
-  let best: string | null = snapshot.nodes[0]?.id ?? null;
-  let most = -1;
-  for (const [id, d] of degree) {
-    if (d > most) {
-      most = d;
-      best = id;
-    }
-  }
-  return best;
+function quadCurvePath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  bend: number,
+): { d: string; dRev: string } {
+  const mx = (x1 + x2) * 0.5;
+  const my = (y1 + y2) * 0.5;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const cx = mx - dy * bend;
+  const cy = my + dx * bend;
+  return {
+    d: `M${x1.toFixed(1)},${y1.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`,
+    dRev: `M${x2.toFixed(1)},${y2.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`,
+  };
 }
 
 /**
  * Circular minimum-separation relaxation so no two nodes on the same ring
- * overlap, while strictly preserving their radial tree order.
+ * overlap, while strictly preserving their cyclic order.
  */
 function relaxRingAngles(angles: number[], minGap: number): number[] {
   const n = angles.length;
   if (n <= 1 || minGap <= 0) return angles;
-  const maxFeasibleGap = (TAU / n) * 0.9;
+  const maxFeasibleGap = (TAU / n) * 0.92;
   const gap = Math.min(minGap, maxFeasibleGap);
   const out = [...angles];
 
-  // Unwrap into monotonic non-decreasing sequence starting from out[0].
   for (let i = 1; i < n; i++) {
     while (out[i]! < out[i - 1]!) out[i]! += TAU;
   }
@@ -238,51 +268,125 @@ function relaxRingAngles(angles: number[], minGap: number): number[] {
   return out;
 }
 
-function buildEdgePath(
-  a: PlacedNode,
-  b: PlacedNode,
-  kind: "tree" | "chord" | "island",
-): { d: string; dRev: string } {
-  if (kind === "island" || (kind === "tree" && (a.depth === 0 || b.depth === 0))) {
-    return {
-      d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} L${b.x.toFixed(1)},${b.y.toFixed(1)}`,
-      dRev: `M${b.x.toFixed(1)},${b.y.toFixed(1)} L${a.x.toFixed(1)},${a.y.toFixed(1)}`,
-    };
+/** Fast deterministic Barnes-Hut quadtree for O(N log N) repulsion on large graphs. */
+function makeQuadNode(cx: number, cy: number, half: number): QuadNode {
+  return { cx, cy, half, mass: 0, mx: 0, my: 0, bodyIdx: -1, children: null };
+}
+
+function quadInsert(
+  node: QuadNode,
+  idx: number,
+  px: number,
+  py: number,
+  xs: Float64Array,
+  ys: Float64Array,
+  depth: number,
+): void {
+  if (node.mass === 0) {
+    node.mass = 1;
+    node.mx = px;
+    node.my = py;
+    node.bodyIdx = idx;
+    return;
   }
 
-  if (kind === "tree") {
-    // Gentle outward radial Bezier from shallower parent to deeper child.
-    const parent = a.depth <= b.depth ? a : b;
-    const child = a.depth <= b.depth ? b : a;
-    const da = shortestAngleDiff(parent.angle, child.angle);
-    const ctrlAngle = parent.angle + da * 0.25;
-    const ctrlRad = parent.rad + (child.rad - parent.rad) * 0.56;
-    const qx = Math.cos(ctrlAngle) * ctrlRad;
-    const qy = Math.sin(ctrlAngle) * ctrlRad;
-    return {
-      d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${qx.toFixed(1)},${qy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`,
-      dRev: `M${b.x.toFixed(1)},${b.y.toFixed(1)} Q${qx.toFixed(1)},${qy.toFixed(1)} ${a.x.toFixed(1)},${a.y.toFixed(1)}`,
-    };
+  if (depth >= 12) {
+    const m = node.mass + 1;
+    node.mx = (node.mx * node.mass + px) / m;
+    node.my = (node.my * node.mass + py) / m;
+    node.mass = m;
+    return;
   }
 
-  // Cross-chord inside the connected component: gently curved inward to avoid cutting across hubs.
-  const mx = (a.x + b.x) * 0.5;
-  const my = (a.y + b.y) * 0.5;
-  const qx = mx * 0.84;
-  const qy = my * 0.84;
-  return {
-    d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${qx.toFixed(1)},${qy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`,
-    dRev: `M${b.x.toFixed(1)},${b.y.toFixed(1)} Q${qx.toFixed(1)},${qy.toFixed(1)} ${a.x.toFixed(1)},${a.y.toFixed(1)}`,
-  };
+  if (!node.children) {
+    node.children = [null, null, null, null];
+    const oldIdx = node.bodyIdx;
+    node.bodyIdx = -1;
+    if (oldIdx >= 0) {
+      const ox = xs[oldIdx]!;
+      const oy = ys[oldIdx]!;
+      const q = (ox >= node.cx ? 1 : 0) + (oy >= node.cy ? 2 : 0);
+      const nh = node.half * 0.5;
+      const ncx = node.cx + (q & 1 ? nh : -nh);
+      const ncy = node.cy + (q & 2 ? nh : -nh);
+      node.children[q] = makeQuadNode(ncx, ncy, nh);
+      quadInsert(node.children[q]!, oldIdx, ox, oy, xs, ys, depth + 1);
+    }
+  }
+
+  const m = node.mass + 1;
+  node.mx = (node.mx * node.mass + px) / m;
+  node.my = (node.my * node.mass + py) / m;
+  node.mass = m;
+
+  const q = (px >= node.cx ? 1 : 0) + (py >= node.cy ? 2 : 0);
+  if (!node.children[q]) {
+    const nh = node.half * 0.5;
+    const ncx = node.cx + (q & 1 ? nh : -nh);
+    const ncy = node.cy + (q & 2 ? nh : -nh);
+    node.children[q] = makeQuadNode(ncx, ncy, nh);
+  }
+  quadInsert(node.children[q]!, idx, px, py, xs, ys, depth + 1);
+}
+
+function quadRepel(
+  node: QuadNode,
+  idx: number,
+  px: number,
+  py: number,
+  alpha: number,
+  repStrength: number,
+  vx: Float64Array,
+  vy: Float64Array,
+): void {
+  if (node.mass === 0) return;
+  if (node.bodyIdx === idx && !node.children) return;
+
+  const dx = node.mx - px;
+  const dy = node.my - py;
+  const d2 = dx * dx + dy * dy + 1;
+  const d = Math.sqrt(d2);
+
+  if (!node.children || (node.half * 2) / d < 0.82) {
+    const f = ((repStrength * node.mass) / d2) * alpha;
+    vx[idx]! -= (dx / d) * f;
+    vy[idx]! -= (dy / d) * f;
+    if (!node.children && d < 36) {
+      const push = ((36 - d) / 36) * 1.35 * alpha;
+      vx[idx]! -= (dx / d) * push;
+      vy[idx]! -= (dy / d) * push;
+    }
+    return;
+  }
+
+  for (let q = 0; q < 4; q++) {
+    const child = node.children[q];
+    if (child) quadRepel(child, idx, px, py, alpha, repStrength, vx, vy);
+  }
 }
 
 /**
- * Full-universe deterministic radial layout around `centre` in world coordinates
- * centered at (0, 0). Every single node in `snapshot.nodes` is placed with zero caps.
+ * Deterministic organic Obsidian force-directed layout placing 100% of `snapshot.nodes`.
+ * Connected components form cohesive natural clusters, bridges remain whisper-thin,
+ * 0-degree orphans drift cleanly along the calm outer perimeter, and top clusters get
+ * quiet floating topic labels.
  */
-function buildUniverseLayout(snapshot: GraphSnapshot, centre: string) {
-  const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
-  const adjacent = new Map<string, Array<{ id: string; predicate: string; outbound: boolean }>>();
+function computeObsidianLayout(snapshot: GraphSnapshot): ObsidianLayout {
+  const rawNodes = snapshot.nodes;
+  if (rawNodes.length === 0) {
+    return {
+      nodes: [],
+      byId: new Map(),
+      edges: [],
+      adjacent: new Map(),
+      clusterLabels: [],
+      restBounds: { minX: -160, maxX: 160, minY: -160, maxY: 160 },
+      reviewCount: 0,
+    };
+  }
+
+  const rawById = new Map(rawNodes.map((n) => [n.id, n]));
+  const adjacent = new Map<string, AdjEntry[]>();
   const addAdj = (from: string, to: string, predicate: string, outbound: boolean) => {
     let list = adjacent.get(from);
     if (!list) {
@@ -292,467 +396,786 @@ function buildUniverseLayout(snapshot: GraphSnapshot, centre: string) {
     list.push({ id: to, predicate, outbound });
   };
 
+  // Deduplicate undirected non-expired edges.
+  const seenPairs = new Set<string>();
+  const rawEdges: Array<{ key: string; from: string; to: string; predicate: string }> = [];
   for (const edge of snapshot.edges) {
     if (edge.expiredAt || edge.fromNodeId === edge.toNodeId) continue;
-    if (!byId.has(edge.fromNodeId) || !byId.has(edge.toNodeId)) continue;
+    if (!rawById.has(edge.fromNodeId) || !rawById.has(edge.toNodeId)) continue;
+    const key =
+      edge.fromNodeId < edge.toNodeId
+        ? `${edge.fromNodeId}|${edge.toNodeId}`
+        : `${edge.toNodeId}|${edge.fromNodeId}`;
+    if (seenPairs.has(key)) continue;
+    seenPairs.add(key);
+    rawEdges.push({
+      key,
+      from: edge.fromNodeId,
+      to: edge.toNodeId,
+      predicate: edge.predicate,
+    });
     addAdj(edge.fromNodeId, edge.toNodeId, edge.predicate, true);
     addAdj(edge.toNodeId, edge.fromNodeId, edge.predicate, false);
   }
 
   const degreeOf = (id: string) => adjacent.get(id)?.length ?? 0;
-  const byWeight = (a: string, b: string) =>
-    degreeOf(b) - degreeOf(a) || (byId.get(a)?.title ?? "").localeCompare(byId.get(b)?.title ?? "");
-
-  // 1. Full BFS across the entire connected component of `centre` (ZERO hop or node caps).
-  const depthOf = new Map<string, number>([[centre, 0]]);
-  const parentMeta = new Map<string, { parent: string; predicate: string; outbound: boolean }>();
-  const childrenOf = new Map<string, string[]>();
-  const levels: string[][] = [[centre]];
-  const bfsQueue: string[] = [centre];
-
-  for (let head = 0; head < bfsQueue.length; head++) {
-    const cur = bfsQueue[head]!;
-    const curDepth = depthOf.get(cur)!;
-    const neighbors = [...(adjacent.get(cur) ?? [])].sort((a, b) => byWeight(a.id, b.id));
-    const kids: string[] = [];
-    for (const next of neighbors) {
-      if (depthOf.has(next.id)) continue;
-      depthOf.set(next.id, curDepth + 1);
-      parentMeta.set(next.id, { parent: cur, predicate: next.predicate, outbound: next.outbound });
-      kids.push(next.id);
-      bfsQueue.push(next.id);
-      if (!levels[curDepth + 1]) levels[curDepth + 1] = [];
-      levels[curDepth + 1]!.push(next.id);
-    }
-    childrenOf.set(cur, kids);
-  }
-
-  const maxDepth = levels.length - 1;
-
-  // 2. Dynamic concentric ring radii for depths 1..maxDepth.
-  const ringRadii: number[] = [0];
-  for (let d = 1; d <= maxDepth; d++) {
-    const count = levels[d]!.length;
-    const prevR = ringRadii[d - 1]!;
-    const minByGap = prevR + ringGapForDepth(d, count);
-    const minByCount = (count * nodeStepForDepth(d)) / TAU;
-    ringRadii[d] = Math.max(minByGap, minByCount);
-  }
-
-  // 3. Bottom-up damped subtree weights so large branches get room without crushing leaves.
-  const subWeight = new Map<string, number>();
-  for (let d = maxDepth; d >= 0; d--) {
-    for (const id of levels[d]!) {
-      const kids = childrenOf.get(id) ?? [];
-      if (kids.length === 0) {
-        subWeight.set(id, 1);
-      } else {
-        let sum = 0;
-        for (const kid of kids) sum += subWeight.get(kid) ?? 1;
-        subWeight.set(id, Math.max(1, Math.pow(sum, 0.86)));
-      }
-    }
-  }
-
-  // 4. Top-down radial tree angular assignment.
-  const rawAngle = new Map<string, number>([[centre, 0]]);
-  const assignSector = (id: string, start: number, span: number) => {
-    const kids = childrenOf.get(id) ?? [];
-    if (kids.length === 0) return;
-    let totalW = 0;
-    for (const kid of kids) totalW += subWeight.get(kid) ?? 1;
-    let cursor = start;
-    for (const kid of kids) {
-      const w = subWeight.get(kid) ?? 1;
-      const kidSpan = (w / Math.max(1e-6, totalW)) * span;
-      rawAngle.set(kid, cursor + kidSpan * 0.5);
-      assignSector(kid, cursor, kidSpan);
-      cursor += kidSpan;
-    }
+  const sortByImportance = (a: string, b: string) => {
+    const degDiff = degreeOf(b) - degreeOf(a);
+    if (degDiff !== 0) return degDiff;
+    const na = rawById.get(a)!;
+    const nb = rawById.get(b)!;
+    if (nb.accessCount !== na.accessCount) return nb.accessCount - na.accessCount;
+    return na.title.localeCompare(nb.title) || a.localeCompare(b);
   };
 
-  const ring1Ids = levels[1] ?? [];
-  if (ring1Ids.length > 0) {
-    let totalW = 0;
-    for (const id of ring1Ids) totalW += subWeight.get(id) ?? 1;
-    const firstW = subWeight.get(ring1Ids[0]!) ?? 1;
-    const startAngle = FRONT - (firstW / Math.max(1e-6, totalW)) * Math.PI;
-    assignSector(centre, startAngle, TAU);
-  }
+  // 1. Partition into connected components (size >= 2) and 0-degree orphans.
+  const visited = new Set<string>();
+  const multiComponents: string[][] = [];
+  const orphanIds: string[] = [];
 
-  // 5. Relax angles per ring to guarantee zero node overlap on every concentric ring.
-  const finalAngle = new Map<string, number>([[centre, 0]]);
-  for (let d = 1; d <= maxDepth; d++) {
-    const ids = [...levels[d]!].sort((a, b) => (rawAngle.get(a) ?? 0) - (rawAngle.get(b) ?? 0));
-    const r = ringRadii[d]!;
-    const minAngGap = (nodeStepForDepth(d) * 0.88) / Math.max(1, r);
-    const relaxed = relaxRingAngles(
-      ids.map((id) => rawAngle.get(id) ?? 0),
-      minAngGap,
-    );
-    ids.forEach((id, idx) => finalAngle.set(id, relaxed[idx]!));
-  }
-
-  const placed = new Map<string, PlacedNode>();
-  for (let d = 0; d <= maxDepth; d++) {
-    const r = ringRadii[d]!;
-    const nodeR = radiusForDepth(d);
-    for (const id of levels[d]!) {
-      const node = byId.get(id)!;
-      const angle = finalAngle.get(id) ?? 0;
-      const meta = parentMeta.get(id);
-      placed.set(id, {
-        id,
-        title: node.title,
-        type: node.type,
-        vitality: node.vitality,
-        health: healthOf(node.vitality),
-        kind: "tree",
-        depth: d,
-        parent: meta?.parent ?? null,
-        predicate: meta?.predicate ?? null,
-        outbound: meta?.outbound ?? true,
-        clusterId: null,
-        clusterSize: 0,
-        x: d === 0 ? 0 : Math.cos(angle) * r,
-        y: d === 0 ? 0 : Math.sin(angle) * r,
-        angle,
-        rad: r,
-        r: nodeR,
-        degree: degreeOf(id),
-      });
+  for (const node of rawNodes) {
+    if (visited.has(node.id)) continue;
+    if (degreeOf(node.id) === 0) {
+      visited.add(node.id);
+      orphanIds.push(node.id);
+      continue;
     }
-  }
-
-  // Find a quiet angle gap between the first two Ring-1 spokes for ring hop labels.
-  let guideGapAngle = -Math.PI / 4;
-  if (ring1Ids.length >= 2) {
-    const sorted1 = [...ring1Ids]
-      .map((id) => finalAngle.get(id) ?? 0)
-      .sort((a, b) => a - b);
-    let bestGap = -1;
-    for (let i = 0; i < sorted1.length; i++) {
-      const a = sorted1[i]!;
-      const b = i + 1 < sorted1.length ? sorted1[i + 1]! : sorted1[0]! + TAU;
-      const g = b - a;
-      if (g > bestGap) {
-        bestGap = g;
-        guideGapAngle = a + g * 0.5;
-      }
-    }
-  } else if (ring1Ids.length === 1) {
-    guideGapAngle = (finalAngle.get(ring1Ids[0]!) ?? FRONT) + Math.PI / 3;
-  }
-
-  // 6. Partition ALL unreachable nodes into disconnected cluster islands (>=2) and 0-degree orphans (1).
-  const visitedDisjoint = new Set<string>();
-  type RawCluster = {
-    anchorId: string;
-    members: string[];
-    localCoords: Map<string, { lx: number; ly: number; depth: number; r: number }>;
-    footprint: number;
-    clusterRadius: number;
-  };
-  const rawIslands: RawCluster[] = [];
-
-  for (const node of snapshot.nodes) {
-    if (depthOf.has(node.id) || visitedDisjoint.has(node.id)) continue;
     const comp: string[] = [];
-    const compQueue: string[] = [node.id];
-    visitedDisjoint.add(node.id);
-    for (let head = 0; head < compQueue.length; head++) {
-      const cur = compQueue[head]!;
+    const queue: string[] = [node.id];
+    visited.add(node.id);
+    for (let head = 0; head < queue.length; head++) {
+      const cur = queue[head]!;
       comp.push(cur);
       for (const next of adjacent.get(cur) ?? []) {
-        if (depthOf.has(next.id) || visitedDisjoint.has(next.id)) continue;
-        visitedDisjoint.add(next.id);
-        compQueue.push(next.id);
+        if (visited.has(next.id)) continue;
+        visited.add(next.id);
+        queue.push(next.id);
       }
     }
+    comp.sort(sortByImportance);
+    multiComponents.push(comp);
+  }
 
-    comp.sort((a, b) => {
-      const degDiff = degreeOf(b) - degreeOf(a);
-      if (degDiff !== 0) return degDiff;
-      const na = byId.get(a)!;
-      const nb = byId.get(b)!;
-      if (nb.accessCount !== na.accessCount) return nb.accessCount - na.accessCount;
-      const timeDiff = (nb.updatedAt ?? "").localeCompare(na.updatedAt ?? "");
-      if (timeDiff !== 0) return timeDiff;
-      return na.title.localeCompare(nb.title);
-    });
+  multiComponents.sort(
+    (a, b) => b.length - a.length || sortByImportance(a[0]!, b[0]!),
+  );
+  orphanIds.sort(sortByImportance);
 
-    const anchorId = comp[0]!;
-    const localCoords = new Map<string, { lx: number; ly: number; depth: number; r: number }>();
+  // 2. Assign organic topic clusters (splitting large connected components around separated hubs).
+  type ClusterMeta = {
+    id: number;
+    hubId: string;
+    members: string[];
+    cx: number;
+    cy: number;
+    featured: boolean;
+  };
+  const clusters: ClusterMeta[] = [];
+  const clusterOf = new Map<string, number>();
 
-    if (comp.length === 1) {
-      localCoords.set(anchorId, { lx: 0, ly: 0, depth: 0, r: 4.5 });
-      rawIslands.push({
-        anchorId,
-        members: comp,
-        localCoords,
-        footprint: 14,
-        clusterRadius: 0,
+  for (const comp of multiComponents) {
+    if (comp.length <= 14) {
+      const cid = clusters.length;
+      clusters.push({
+        id: cid,
+        hubId: comp[0]!,
+        members: [...comp],
+        cx: 0,
+        cy: 0,
+        featured: false,
       });
+      for (const id of comp) clusterOf.set(id, cid);
     } else {
-      // Mini-BFS inside this disconnected cluster so EVERY cluster member is a real node.
-      const miniDepth = new Map<string, number>([[anchorId, 0]]);
-      const miniLevels: string[][] = [[anchorId]];
-      const mq: string[] = [anchorId];
-      for (let head = 0; head < mq.length; head++) {
-        const cur = mq[head]!;
-        const md = miniDepth.get(cur)!;
-        const neigh = [...(adjacent.get(cur) ?? [])]
-          .filter((n) => !depthOf.has(n.id))
-          .sort((a, b) => byWeight(a.id, b.id));
-        for (const n of neigh) {
-          if (miniDepth.has(n.id)) continue;
-          miniDepth.set(n.id, md + 1);
-          if (!miniLevels[md + 1]) miniLevels[md + 1] = [];
-          miniLevels[md + 1]!.push(n.id);
-          mq.push(n.id);
+      // Select K well-separated hub seeds inside this large component.
+      const targetK = clamp(Math.round(Math.sqrt(comp.length / 4.2)), 2, 6);
+      const seeds: string[] = [];
+      const blocked = new Set<string>();
+
+      for (const candidate of comp) {
+        if (seeds.length >= targetK) break;
+        if (blocked.has(candidate)) continue;
+        seeds.push(candidate);
+        // Block immediate 1-hop neighbors so hubs sit in distinct neighborhoods.
+        blocked.add(candidate);
+        for (const nbr of adjacent.get(candidate) ?? []) {
+          blocked.add(nbr.id);
         }
       }
-      localCoords.set(anchorId, { lx: 0, ly: 0, depth: 0, r: 6.2 });
-      const phase0 = hash01(anchorId) * TAU;
-      let maxMiniR = 0;
-      for (let md = 1; md < miniLevels.length; md++) {
-        const ringIds = miniLevels[md]!;
-        const mr = Math.max(maxMiniR + 20, (ringIds.length * 16) / TAU);
-        maxMiniR = mr;
-        ringIds.forEach((mId, idx) => {
-          const ang = phase0 + (idx / ringIds.length) * TAU + md * 0.35;
-          localCoords.set(mId, {
-            lx: Math.cos(ang) * mr,
-            ly: Math.sin(ang) * mr,
-            depth: md,
-            r: 4.4,
-          });
+      if (seeds.length === 0) seeds.push(comp[0]!);
+
+      // Multi-source BFS from hub seeds to partition component cleanly.
+      const seedClusterIds = seeds.map((hubId) => {
+        const cid = clusters.length;
+        clusters.push({
+          id: cid,
+          hubId,
+          members: [hubId],
+          cx: 0,
+          cy: 0,
+          featured: false,
         });
-      }
-      const clusterRadius = maxMiniR + 10;
-      rawIslands.push({
-        anchorId,
-        members: comp,
-        localCoords,
-        footprint: clusterRadius + 8,
-        clusterRadius,
+        clusterOf.set(hubId, cid);
+        return cid;
       });
+
+      const q: Array<{ id: string; cid: number }> = seeds.map((id, i) => ({
+        id,
+        cid: seedClusterIds[i]!,
+      }));
+      for (let head = 0; head < q.length; head++) {
+        const { id, cid } = q[head]!;
+        const nbrs = [...(adjacent.get(id) ?? [])].sort((a, b) => sortByImportance(a.id, b.id));
+        for (const nbr of nbrs) {
+          if (clusterOf.has(nbr.id)) continue;
+          clusterOf.set(nbr.id, cid);
+          clusters[cid]!.members.push(nbr.id);
+          q.push({ id: nbr.id, cid });
+        }
+      }
     }
   }
 
-  // Sort cluster islands largest-first, then 0-degree orphans by recency & recall.
-  rawIslands.sort((a, b) => {
-    const aCl = a.members.length >= 2 ? 1 : 0;
-    const bCl = b.members.length >= 2 ? 1 : 0;
-    if (bCl !== aCl) return bCl - aCl;
-    if (b.members.length !== a.members.length) return b.members.length - a.members.length;
-    const degDiff = degreeOf(b.anchorId) - degreeOf(a.anchorId);
-    if (degDiff !== 0) return degDiff;
-    const na = byId.get(a.anchorId)!;
-    const nb = byId.get(b.anchorId)!;
-    const timeDiff = (nb.updatedAt ?? "").localeCompare(na.updatedAt ?? "");
-    if (timeDiff !== 0) return timeDiff;
-    if (nb.accessCount !== na.accessCount) return nb.accessCount - na.accessCount;
-    return na.title.localeCompare(nb.title);
+  // Mark top 4-6 largest clusters as featured hubs (for subtle emerald hub accent & quiet floating labels).
+  const rankedClusters = [...clusters].sort(
+    (a, b) => b.members.length - a.members.length || sortByImportance(a.hubId, b.hubId),
+  );
+  const maxFeatured = clusters.length <= 4 ? clusters.length : Math.min(6, clusters.length);
+  const featuredSet = new Set<number>();
+  for (let i = 0; i < rankedClusters.length && featuredSet.size < maxFeatured; i++) {
+    const cl = rankedClusters[i]!;
+    if (cl.members.length >= 2) {
+      cl.featured = true;
+      featuredSet.add(cl.id);
+    }
+  }
+
+  // 3. Initial deterministic cluster centers & node seeding.
+  const connectedIds: string[] = [];
+  for (const cl of clusters) {
+    for (const id of cl.members) connectedIds.push(id);
+  }
+  const connectedCount = connectedIds.length;
+  const baseSpread = Math.max(150, Math.sqrt(Math.max(12, connectedCount)) * 34);
+
+  rankedClusters.forEach((cl, rank) => {
+    if (rankedClusters.length === 1) {
+      cl.cx = 0;
+      cl.cy = 0;
+    } else if (rank === 0 && rankedClusters.length >= 4) {
+      // Primary cluster sits subtly off-center for organic galaxy asymmetry.
+      cl.cx = -16;
+      cl.cy = -10;
+    } else if (rank < 7) {
+      const slot = rankedClusters.length >= 4 ? rank - 1 : rank;
+      const ringCount = rankedClusters.length >= 4 ? Math.min(6, rankedClusters.length - 1) : rankedClusters.length;
+      const ang = -Math.PI * 0.72 + (slot / Math.max(1, ringCount)) * TAU + (hash01(cl.hubId) - 0.5) * 0.18;
+      const rad = baseSpread * (0.94 + (slot % 2) * 0.14);
+      cl.cx = Math.cos(ang) * rad * 1.12;
+      cl.cy = Math.sin(ang) * rad * 0.88;
+    } else {
+      const outerSlot = rank - 7;
+      const ang = outerSlot * 2.3999632297 + hash01(cl.hubId) * 0.25;
+      const rad = baseSpread * (1.42 + Math.sqrt(outerSlot + 1) * 0.28);
+      cl.cx = Math.cos(ang) * rad * 1.1;
+      cl.cy = Math.sin(ang) * rad * 0.9;
+    }
   });
 
-  // 7. Pack 100% of cluster islands & orphans into outer concentric orbital shells.
-  const islandShellRadii: number[] = [];
-  const clusterHalos: ClusterHalo[] = [];
-  let disjointNodeCount = 0;
+  const idxOf = new Map<string, number>();
+  connectedIds.forEach((id, i) => idxOf.set(id, i));
 
-  if (rawIslands.length > 0) {
-    const innerMaxR = maxDepth > 0 ? ringRadii[maxDepth]! : 0;
-    const firstFootprint = rawIslands[0]!.footprint;
-    let shellR = Math.max(108, innerMaxR + 74 + firstFootprint);
-    let idx = 0;
+  const xs = new Float64Array(connectedCount);
+  const ys = new Float64Array(connectedCount);
+  const vx = new Float64Array(connectedCount);
+  const vy = new Float64Array(connectedCount);
+  const isHubArr = new Uint8Array(connectedCount);
+  const clusterArr = new Int32Array(connectedCount);
 
-    while (idx < rawIslands.length) {
-      // Greedily pack as many items as fit comfortably around circumference 2*PI*shellR.
-      const shellItems: RawCluster[] = [];
-      let arcUsed = 0;
-      let shellMaxFootprint = 0;
-      const circumference = TAU * shellR;
-
-      while (idx < rawIslands.length) {
-        const item = rawIslands[idx]!;
-        const pad = item.members.length >= 2 ? 22 : 14;
-        const need = item.footprint * 2 + pad;
-        if (shellItems.length > 0 && arcUsed + need > circumference) {
-          break;
-        }
-        shellItems.push(item);
-        arcUsed += need;
-        if (item.footprint > shellMaxFootprint) shellMaxFootprint = item.footprint;
-        idx++;
-      }
-
-      // If a single giant cluster exceeds circumference, push shellR out so it fits cleanly.
-      if (shellItems.length === 1 && arcUsed > circumference) {
-        shellR = Math.max(shellR, arcUsed / TAU);
-      }
-
-      islandShellRadii.push(shellR);
-
-      // Distribute items smoothly around 360° with proportional spacing.
-      const totalNeed = shellItems.reduce(
-        (sum, item) => sum + item.footprint * 2 + (item.members.length >= 2 ? 22 : 14),
-        0,
-      );
-      const startPhase = -Math.PI / 4 + (islandShellRadii.length - 1) * 0.22;
-      let cursor = startPhase;
-
-      for (const item of shellItems) {
-        const pad = item.members.length >= 2 ? 22 : 14;
-        const need = item.footprint * 2 + pad;
-        const span = (need / Math.max(1, totalNeed)) * TAU;
-        const angle = cursor + span * 0.5;
-        cursor += span;
-
-        // Subtle deterministic radial jitter for orphans so the outer belt feels organic.
-        const jitter =
-          item.members.length === 1 ? (hash01(item.anchorId) - 0.5) * 18 : 0;
-        const cr = shellR + jitter;
-        const cx = Math.cos(angle) * cr;
-        const cy = Math.sin(angle) * cr;
-
-        const isCluster = item.members.length >= 2;
-        if (isCluster) {
-          const anyReview = item.members.some(
-            (mId) => healthOf(byId.get(mId)?.vitality) === "review",
-          );
-          clusterHalos.push({
-            id: item.anchorId,
-            cx,
-            cy,
-            radius: item.clusterRadius,
-            size: item.members.length,
-            health: anyReview ? "review" : "active",
-          });
-        }
-
-        for (const mId of item.members) {
-          const mn = byId.get(mId)!;
-          const local = item.localCoords.get(mId) ?? { lx: 0, ly: 0, depth: 0, r: 4.5 };
-          const wx = cx + local.lx;
-          const wy = cy + local.ly;
-          placed.set(mId, {
-            id: mId,
-            title: mn.title,
-            type: mn.type,
-            vitality: mn.vitality,
-            health: healthOf(mn.vitality),
-            kind: isCluster
-              ? mId === item.anchorId
-                ? "island-hub"
-                : "island-member"
-              : "orphan",
-            depth: -1,
-            parent: isCluster && mId !== item.anchorId ? item.anchorId : null,
-            predicate: null,
-            outbound: true,
-            clusterId: isCluster ? item.anchorId : null,
-            clusterSize: item.members.length,
-            x: wx,
-            y: wy,
-            angle: Math.atan2(wy, wx),
-            rad: Math.hypot(wx, wy),
-            r: local.r,
-            degree: degreeOf(mId),
-          });
-          disjointNodeCount++;
-        }
-      }
-
-      if (idx < rawIslands.length) {
-        const nextFootprint = rawIslands[idx]!.footprint;
-        shellR += shellMaxFootprint + nextFootprint + 36;
-      }
-    }
+  for (let i = 0; i < connectedCount; i++) {
+    const id = connectedIds[i]!;
+    const cid = clusterOf.get(id) ?? 0;
+    const cl = clusters[cid]!;
+    const isHub = cl.hubId === id;
+    isHubArr[i] = isHub ? 1 : 0;
+    clusterArr[i] = cid;
+    const h1 = hash01(`${id}:a`);
+    const h2 = hash01(`${id}:r`);
+    const ang = h1 * TAU;
+    const dist = isHub ? 3 : 28 + h2 * Math.min(110, 26 + Math.sqrt(cl.members.length) * 18);
+    xs[i] = cl.cx + Math.cos(ang) * dist;
+    ys[i] = cl.cy + Math.sin(ang) * dist;
   }
 
-  // 8. Build deduplicated real edges for ALL hops AND internal cluster island edges.
-  const seenPairs = new Set<string>();
-  const edges: PlacedEdge[] = [];
-  for (const edge of snapshot.edges) {
-    if (edge.expiredAt || edge.fromNodeId === edge.toNodeId) continue;
-    const a = placed.get(edge.fromNodeId);
-    const b = placed.get(edge.toNodeId);
-    if (!a || !b) continue;
-    const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-    if (seenPairs.has(pairKey)) continue;
-    seenPairs.add(pairKey);
-
-    let kind: "tree" | "chord" | "island";
-    if (a.kind !== "tree" || b.kind !== "tree") {
-      kind = "island";
-    } else if (a.parent === b.id || b.parent === a.id) {
-      kind = "tree";
-    } else {
-      kind = "chord";
-    }
-
-    const near = a.kind === "tree" && b.kind === "tree" && a.depth <= 1 && b.depth <= 1;
-    const health: NodeHealth =
-      a.health === "review" || b.health === "review" ? "review" : "active";
-    const { d, dRev } = buildEdgePath(a, b, kind);
-    edges.push({
-      key: pairKey,
-      from: a.id,
-      to: b.id,
-      predicate: edge.predicate,
-      kind,
-      health,
-      near,
-      d,
-      dRev,
+  // Indexed edges among connected nodes for fast inner loop.
+  const simEdges: Array<{ a: number; b: number; bridge: boolean; touchesHub: boolean }> = [];
+  for (const e of rawEdges) {
+    const ai = idxOf.get(e.from);
+    const bi = idxOf.get(e.to);
+    if (ai === undefined || bi === undefined) continue;
+    const bridge = clusterArr[ai] !== clusterArr[bi];
+    simEdges.push({
+      a: ai,
+      b: bi,
+      bridge,
+      touchesHub: isHubArr[ai] === 1 || isHubArr[bi] === 1,
     });
   }
 
-  // Compute world bounds for auto-fit (both full universe and Near 1-hop view).
-  const computeBounds = (list: Iterable<PlacedNode>, extraPad = 48) => {
-    let minX = Infinity;
-    let maxX = -Infinity;
+  // 4. Synchronous deterministic force-directed relaxation (~112 ticks).
+  const ticks = connectedCount > 450 ? 92 : 114;
+  const useQuadtree = connectedCount > 140;
+
+  for (let iter = 0; iter < ticks; iter++) {
+    const alpha = Math.max(0.04, 1 - iter / (ticks + 10));
+
+    if (useQuadtree) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < connectedCount; i++) {
+        const x = xs[i]!;
+        const y = ys[i]!;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const span = Math.max(maxX - minX, maxY - minY, 200) * 0.55 + 10;
+      const root = makeQuadNode((minX + maxX) * 0.5, (minY + maxY) * 0.5, span);
+      for (let i = 0; i < connectedCount; i++) {
+        quadInsert(root, i, xs[i]!, ys[i]!, xs, ys, 0);
+      }
+      for (let i = 0; i < connectedCount; i++) {
+        quadRepel(root, i, xs[i]!, ys[i]!, alpha, 1750, vx, vy);
+      }
+    } else {
+      for (let i = 0; i < connectedCount; i++) {
+        const ax = xs[i]!;
+        const ay = ys[i]!;
+        const ac = clusterArr[i]!;
+        for (let j = i + 1; j < connectedCount; j++) {
+          const dx = xs[j]! - ax;
+          const dy = ys[j]! - ay;
+          const d2 = dx * dx + dy * dy + 1;
+          const d = Math.sqrt(d2);
+          const same = ac === clusterArr[j]!;
+          const rep = same ? 1600 : 2350;
+          const f = (rep / d2) * alpha;
+          let fx = (dx / d) * f;
+          let fy = (dy / d) * f;
+          const minSep = same ? 34 : 52;
+          if (d < minSep) {
+            const push = ((minSep - d) / minSep) * 1.45 * alpha;
+            fx += (dx / d) * push;
+            fy += (dy / d) * push;
+          }
+          vx[i]! -= fx;
+          vy[i]! -= fy;
+          vx[j]! += fx;
+          vy[j]! += fy;
+        }
+      }
+    }
+
+    // Spring attraction along edges.
+    for (let i = 0; i < simEdges.length; i++) {
+      const e = simEdges[i]!;
+      const dx = xs[e.b]! - xs[e.a]!;
+      const dy = ys[e.b]! - ys[e.a]!;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const ideal = e.bridge ? 195 : e.touchesHub ? 70 : 50;
+      const k = e.bridge ? 0.011 : 0.056;
+      const f = (d - ideal) * k * alpha;
+      const fx = (dx / d) * f;
+      const fy = (dy / d) * f;
+      vx[e.a]! += fx;
+      vy[e.a]! += fy;
+      vx[e.b]! -= fx;
+      vy[e.b]! -= fy;
+    }
+
+    // Gentle cluster gravity & damped integration.
+    for (let i = 0; i < connectedCount; i++) {
+      const cl = clusters[clusterArr[i]!]!;
+      const g = isHubArr[i] === 1 ? 0.068 : 0.016;
+      vx[i]! += (cl.cx - xs[i]!) * g * alpha;
+      vy[i]! += (cl.cy - ys[i]!) * g * alpha;
+      vx[i]! *= 0.80;
+      vy[i]! *= 0.80;
+      const speed = Math.hypot(vx[i]!, vy[i]!);
+      if (speed > 40) {
+        const s = 40 / speed;
+        vx[i]! *= s;
+        vy[i]! *= s;
+      }
+      xs[i]! += vx[i]!;
+      ys[i]! += vy[i]!;
+    }
+  }
+
+  // Recenter settled connected galaxy around (0, 0).
+  let cMinX = Infinity;
+  let cMaxX = -Infinity;
+  let cMinY = Infinity;
+  let cMaxY = -Infinity;
+  for (let i = 0; i < connectedCount; i++) {
+    const x = xs[i]!;
+    const y = ys[i]!;
+    if (x < cMinX) cMinX = x;
+    if (x > cMaxX) cMaxX = x;
+    if (y < cMinY) cMinY = y;
+    if (y > cMaxY) cMaxY = y;
+  }
+  const shiftX = connectedCount > 0 ? (cMinX + cMaxX) * 0.5 : 0;
+  const shiftY = connectedCount > 0 ? (cMinY + cMaxY) * 0.5 : 0;
+  let maxConnectedR = 0;
+  for (let i = 0; i < connectedCount; i++) {
+    xs[i]! -= shiftX;
+    ys[i]! -= shiftY;
+    const r = Math.hypot(xs[i]!, ys[i]!);
+    if (r > maxConnectedR) maxConnectedR = r;
+  }
+
+  // 5. Build ObsidianNode records for connected nodes + calm outer-perimeter orphans.
+  const nodes: ObsidianNode[] = [];
+  const byId = new Map<string, ObsidianNode>();
+  let reviewCount = 0;
+
+  for (let i = 0; i < connectedCount; i++) {
+    const id = connectedIds[i]!;
+    const raw = rawById.get(id)!;
+    const cid = clusterArr[i]!;
+    const isHub = isHubArr[i] === 1;
+    const isFeaturedHub = isHub && featuredSet.has(cid);
+    const deg = degreeOf(id);
+    const health = healthOf(raw.vitality);
+    if (health === "review") reviewCount++;
+    const restR = isFeaturedHub ? 4.8 : isHub ? 4.0 : Math.min(3.5, 2.0 + deg * 0.22);
+    const item: ObsidianNode = {
+      id,
+      title: raw.title,
+      type: raw.type,
+      vitality: raw.vitality,
+      health,
+      degree: deg,
+      accessCount: raw.accessCount,
+      clusterId: cid,
+      isHub,
+      isFeaturedHub,
+      isOrphan: false,
+      restX: xs[i]!,
+      restY: ys[i]!,
+      restR,
+    };
+    nodes.push(item);
+    byId.set(id, item);
+  }
+
+  // Place 100% of 0-degree orphans gracefully along the calm outer perimeter.
+  if (orphanIds.length > 0) {
+    let shellR = connectedCount > 0 ? Math.max(150, maxConnectedR + 68) : 120;
+    let cursor = 0;
+    let shellIdx = 0;
+    while (cursor < orphanIds.length) {
+      const circumference = TAU * shellR;
+      const cap = Math.max(8, Math.floor(circumference / 34));
+      const count = Math.min(cap, orphanIds.length - cursor);
+      const startPhase = 0.22 + shellIdx * 0.41;
+
+      for (let s = 0; s < count; s++) {
+        const id = orphanIds[cursor + s]!;
+        const raw = rawById.get(id)!;
+        const health = healthOf(raw.vitality);
+        if (health === "review") reviewCount++;
+        const jitterA = (hash01(`${id}:oa`) - 0.5) * (TAU / Math.max(8, count)) * 0.34;
+        const jitterR = (hash01(`${id}:or`) - 0.5) * 24;
+        const ang = startPhase + (s / count) * TAU + jitterA;
+        const rx = (shellR + jitterR) * (connectedCount > 0 ? 1.08 : 1.0);
+        const ry = (shellR + jitterR) * (connectedCount > 0 ? 0.94 : 1.0);
+        const item: ObsidianNode = {
+          id,
+          title: raw.title,
+          type: raw.type,
+          vitality: raw.vitality,
+          health,
+          degree: 0,
+          accessCount: raw.accessCount,
+          clusterId: -1,
+          isHub: false,
+          isFeaturedHub: false,
+          isOrphan: true,
+          restX: Math.cos(ang) * rx,
+          restY: Math.sin(ang) * ry,
+          restR: 2.0,
+        };
+        nodes.push(item);
+        byId.set(id, item);
+      }
+      cursor += count;
+      shellIdx++;
+      shellR += 36;
+    }
+  }
+
+  // 6. Quiet floating cluster labels for top 4-6 featured clusters at rest.
+  const clusterLabels: ClusterLabelInfo[] = [];
+  for (const cl of rankedClusters) {
+    if (!cl.featured) continue;
+    const hub = byId.get(cl.hubId);
+    if (!hub) continue;
+    let sumX = 0;
+    let sumY = 0;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (const n of list) {
-      const pad = n.r + extraPad;
-      if (n.x - pad < minX) minX = n.x - pad;
-      if (n.x + pad > maxX) maxX = n.x + pad;
-      if (n.y - pad < minY) minY = n.y - pad;
-      if (n.y + pad > maxY) maxY = n.y + pad;
+    for (const mId of cl.members) {
+      const m = byId.get(mId);
+      if (!m) continue;
+      sumX += m.restX;
+      sumY += m.restY;
+      if (m.restY < minY) minY = m.restY;
+      if (m.restY > maxY) maxY = m.restY;
     }
-    if (!Number.isFinite(minX)) {
-      return { minX: -120, maxX: 120, minY: -120, maxY: 120 };
-    }
-    return { minX, maxX, minY, maxY };
-  };
+    const cx = sumX / Math.max(1, cl.members.length);
+    const cy = sumY / Math.max(1, cl.members.length);
+    // Position quietly at the clean upper (or lower) crest of the cluster silhouette.
+    const placeBelow = cy > 60 && maxY - cy < 160;
+    const ly = placeBelow ? Math.min(cy + 135, maxY + 20) : Math.max(cy - 135, minY - 18);
+    clusterLabels.push({
+      clusterId: cl.id,
+      hubId: hub.id,
+      title: hub.title,
+      count: cl.members.length,
+      x: cx * 0.65 + hub.restX * 0.35,
+      y: ly,
+      health: hub.health,
+    });
+  }
 
-  const allNodesList = [...placed.values()];
-  const nearNodesList = allNodesList.filter((n) => n.kind === "tree" && n.depth <= 1);
-  const allBounds = computeBounds(allNodesList, 56);
-  const nearBounds = computeBounds(nearNodesList, 72);
+  // 7. Build final ObsidianEdge list.
+  const edges: ObsidianEdge[] = rawEdges.map((e) => {
+    const a = byId.get(e.from)!;
+    const b = byId.get(e.to)!;
+    return {
+      key: e.key,
+      from: e.from,
+      to: e.to,
+      predicate: e.predicate,
+      health: a.health === "review" || b.health === "review" ? "review" : "active",
+      bridge: a.clusterId !== b.clusterId,
+    };
+  });
+
+  // 8. Compute resting bounding box for 100% of nodes.
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const n of nodes) {
+    const pad = n.restR + 54;
+    if (n.restX - pad < minX) minX = n.restX - pad;
+    if (n.restX + pad > maxX) maxX = n.restX + pad;
+    if (n.restY - pad < minY) minY = n.restY - pad;
+    if (n.restY + pad > maxY) maxY = n.restY + pad;
+  }
+  const restBounds: Bounds = Number.isFinite(minX)
+    ? { minX, maxX, minY, maxY }
+    : { minX: -160, maxX: 160, minY: -160, maxY: 160 };
 
   return {
-    placed,
-    allNodes: allNodesList,
-    nearNodes: nearNodesList,
+    nodes,
+    byId,
     edges,
-    ringRadii,
-    maxDepth,
-    islandShellRadii,
-    clusterHalos,
-    guideGapAngle,
-    ring1Count: ring1Ids.length,
-    disjointNodeCount,
-    islandComponentsCount: rawIslands.length,
-    allBounds,
-    nearBounds,
+    adjacent,
+    clusterLabels,
+    restBounds,
+    reviewCount,
   };
 }
 
-function trunc(text: string, max: number) {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+/**
+ * Compute smooth Orbital Ring Morph targets around `focusId`:
+ * - Center node -> (0, 0)
+ * - 1-hop neighbors -> Ring 1 (`r1`), preserving natural Obsidian angular order to minimize crossing
+ * - 2-hop neighbors -> Ring 2 (`r2`), weighted non-crossing angular sectors around their Ring 1 parents
+ * - Background galaxy -> gently breathes outside `clearRadius` so the ring stage stays pristine
+ */
+function computeRingMorph(obsidian: ObsidianLayout, focusId: string): RingMorphLayout | null {
+  const centerNode = obsidian.byId.get(focusId);
+  if (!centerNode) return null;
+
+  const ringOf = new Map<string, 0 | 1 | 2>([[focusId, 0]]);
+  const angleOf = new Map<string, number>([[focusId, 0]]);
+  const parentOf = new Map<string, { parentId: string; predicate: string; outbound: boolean }>();
+  const targetPos = new Map<string, { x: number; y: number }>([[focusId, { x: 0, y: 0 }]]);
+
+  // 1. Direct 1-hop neighbors, sorted by their natural Obsidian direction from centerNode.
+  const r1Entries = [...(obsidian.adjacent.get(focusId) ?? [])];
+  const r1Ids: string[] = [];
+  const r1Seen = new Set<string>([focusId]);
+  for (const entry of r1Entries) {
+    if (r1Seen.has(entry.id)) continue;
+    r1Seen.add(entry.id);
+    r1Ids.push(entry.id);
+    ringOf.set(entry.id, 1);
+    parentOf.set(entry.id, {
+      parentId: focusId,
+      predicate: entry.predicate,
+      outbound: entry.outbound,
+    });
+  }
+
+  const naturalAngleFromCenter = (id: string) => {
+    const n = obsidian.byId.get(id)!;
+    const dx = n.restX - centerNode.restX;
+    const dy = n.restY - centerNode.restY;
+    if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return hash01(id) * TAU - Math.PI;
+    return Math.atan2(dy, dx);
+  };
+  r1Ids.sort((a, b) => naturalAngleFromCenter(a) - naturalAngleFromCenter(b));
+
+  // 2. Gather 2-hop neighbors grouped cleanly under their Ring 1 parent.
+  const r2ByParent = new Map<string, string[]>();
+  for (const id of r1Ids) r2ByParent.set(id, []);
+  const r2Seen = new Set<string>([focusId, ...r1Ids]);
+  const r2Ids: string[] = [];
+
+  for (const pId of r1Ids) {
+    const pNode = obsidian.byId.get(pId)!;
+    const nbrs = [...(obsidian.adjacent.get(pId) ?? [])].sort((a, b) => {
+      const na = obsidian.byId.get(a.id)!;
+      const nb = obsidian.byId.get(b.id)!;
+      return nb.degree - na.degree || na.title.localeCompare(nb.title);
+    });
+    for (const nbr of nbrs) {
+      if (r2Seen.has(nbr.id)) continue;
+      r2Seen.add(nbr.id);
+      r2Ids.push(nbr.id);
+      ringOf.set(nbr.id, 2);
+      parentOf.set(nbr.id, {
+        parentId: pId,
+        predicate: nbr.predicate,
+        outbound: nbr.outbound,
+      });
+      r2ByParent.get(pId)!.push(nbr.id);
+    }
+    // Sort this parent's 2-hop children by natural Obsidian angle around the parent.
+    const kids = r2ByParent.get(pId)!;
+    kids.sort((a, b) => {
+      const na = obsidian.byId.get(a)!;
+      const nb = obsidian.byId.get(b)!;
+      const aa = Math.atan2(na.restY - pNode.restY, na.restX - pNode.restX);
+      const ab = Math.atan2(nb.restY - pNode.restY, nb.restX - pNode.restX);
+      return aa - ab;
+    });
+  }
+
+  // 3. Dynamic concentric radii so 100% of 1-hop & 2-hop neighbors sit cleanly with zero overlap.
+  const r1 = Math.max(146, (r1Ids.length * 46) / TAU);
+  const r2 = r2Ids.length > 0 ? Math.max(r1 + 128, (r2Ids.length * 32) / TAU) : r1 + 124;
+
+  // 4. Weighted non-crossing sector assignment on Ring 1 & Ring 2.
+  const sectorSpan = new Map<string, number>();
+  if (r1Ids.length > 0) {
+    const weights = r1Ids.map((id) => 0.72 + (r2ByParent.get(id)?.length ?? 0) * 0.62);
+    const totalW = weights.reduce((s, w) => s + w, 0);
+    const startAngle = naturalAngleFromCenter(r1Ids[0]!) - (weights[0]! / Math.max(1e-6, totalW)) * Math.PI;
+
+    let cursor = startAngle;
+    const rawR1Angles: number[] = [];
+    r1Ids.forEach((id, i) => {
+      const span = (weights[i]! / Math.max(1e-6, totalW)) * TAU;
+      sectorSpan.set(id, span);
+      rawR1Angles.push(cursor + span * 0.5);
+      cursor += span;
+    });
+
+    const relaxedR1 = relaxRingAngles(rawR1Angles, 42 / Math.max(1, r1));
+    r1Ids.forEach((id, i) => {
+      const ang = relaxedR1[i]!;
+      angleOf.set(id, ang);
+      targetPos.set(id, {
+        x: Math.cos(ang) * r1,
+        y: Math.sin(ang) * r1,
+      });
+    });
+
+    // Place Ring 2 children inside each Ring 1 parent's weighted angular sector.
+    const r2Ordered: Array<{ id: string; ang: number }> = [];
+    for (const pId of r1Ids) {
+      const kids = r2ByParent.get(pId) ?? [];
+      if (kids.length === 0) continue;
+      const pAng = angleOf.get(pId) ?? 0;
+      const span = Math.min(sectorSpan.get(pId) ?? 0.6, Math.max(0.36, kids.length * 0.28));
+      kids.forEach((cid, idx) => {
+        const offset =
+          kids.length === 1 ? 0 : ((idx / (kids.length - 1)) - 0.5) * span * 0.84;
+        r2Ordered.push({ id: cid, ang: pAng + offset });
+      });
+    }
+
+    if (r2Ordered.length > 0) {
+      const relaxedR2 = relaxRingAngles(
+        r2Ordered.map((item) => item.ang),
+        30 / Math.max(1, r2),
+      );
+      r2Ordered.forEach((item, i) => {
+        const ang = relaxedR2[i]!;
+        angleOf.set(item.id, ang);
+        targetPos.set(item.id, {
+          x: Math.cos(ang) * r2,
+          y: Math.sin(ang) * r2,
+        });
+      });
+    }
+  }
+
+  // 5. Find a clean unobstructed angle for the `1-HOP` / `2-HOP` micro-markers.
+  let guideGapAngle = -2.14;
+  if (r1Ids.length >= 2) {
+    const sorted = r1Ids
+      .map((id) => {
+        let a = angleOf.get(id) ?? 0;
+        while (a <= -Math.PI) a += TAU;
+        while (a > Math.PI) a -= TAU;
+        return a;
+      })
+      .sort((a, b) => a - b);
+    let bestScore = -Infinity;
+    for (let i = 0; i < sorted.length; i++) {
+      const a = sorted[i]!;
+      const b = i + 1 < sorted.length ? sorted[i + 1]! : sorted[0]! + TAU;
+      const gap = b - a;
+      const mid = a + gap * 0.5;
+      // Gently prefer the calm upper-left quadrant (~ -2.14 rad).
+      const pref = 1 - Math.min(1, Math.abs(Math.sin((mid + 2.14) * 0.5)));
+      const score = gap + pref * 0.45;
+      if (score > bestScore) {
+        bestScore = score;
+        guideGapAngle = mid;
+      }
+    }
+  } else if (r1Ids.length === 1) {
+    guideGapAngle = (angleOf.get(r1Ids[0]!) ?? 0) + Math.PI * 0.65;
+  }
+
+  // 6. Push any non-focused background galaxy nodes outside the orbital clearing so the rings stay crisp.
+  const clearRadius = (r2Ids.length > 0 ? r2 : r1) + 78;
+  for (const n of obsidian.nodes) {
+    if (ringOf.has(n.id)) continue;
+    const dx = n.restX;
+    const dy = n.restY;
+    const dist = Math.hypot(dx, dy);
+    if (dist < clearRadius) {
+      const ang = dist > 0.5 ? Math.atan2(dy, dx) : hash01(n.id) * TAU;
+      const pushedR = clearRadius + 24 + (dist / Math.max(1, clearRadius)) * 46;
+      targetPos.set(n.id, {
+        x: Math.cos(ang) * pushedR,
+        y: Math.sin(ang) * pushedR,
+      });
+    } else {
+      targetPos.set(n.id, {
+        x: dx * 1.07,
+        y: dy * 1.07,
+      });
+    }
+  }
+
+  // 7. Build active curved Bezier edges inside the focused neighborhood.
+  const activeEdges: ActiveRingEdge[] = [];
+  const activeEdgeKeys = new Set<string>();
+
+  // Rank Ring 1 healthy nodes so we pulse up to 6 active live paths cleanly without clutter.
+  const healthyR1Ranked = r1Ids
+    .filter((id) => obsidian.byId.get(id)?.health === "active")
+    .sort((a, b) => {
+      const na = obsidian.byId.get(a)!;
+      const nb = obsidian.byId.get(b)!;
+      const aScore = (na.vitality === "thriving" ? 10 : 0) + na.degree + (r2ByParent.get(a)?.length ?? 0);
+      const bScore = (nb.vitality === "thriving" ? 10 : 0) + nb.degree + (r2ByParent.get(b)?.length ?? 0);
+      return bScore - aScore || na.title.localeCompare(nb.title);
+    });
+  const pulsedR1 = new Set(healthyR1Ranked.slice(0, 4));
+
+  for (const edge of obsidian.edges) {
+    const rA = ringOf.get(edge.from);
+    const rB = ringOf.get(edge.to);
+    if (rA === undefined || rB === undefined) continue;
+
+    if (rA === 0 || rB === 0) {
+      const childId = rA === 0 ? edge.to : edge.from;
+      const idx = r1Ids.indexOf(childId);
+      activeEdgeKeys.add(edge.key);
+      activeEdges.push({
+        key: edge.key,
+        from: focusId,
+        to: childId,
+        predicate: edge.predicate,
+        hop: 1,
+        health: edge.health,
+        bend: idx % 2 === 0 ? 0.13 : -0.11,
+        pulse: edge.health === "active" && pulsedR1.has(childId),
+      });
+    } else if (
+      (rA === 1 && rB === 2 && parentOf.get(edge.to)?.parentId === edge.from) ||
+      (rB === 1 && rA === 2 && parentOf.get(edge.from)?.parentId === edge.to)
+    ) {
+      const pId = rA === 1 ? edge.from : edge.to;
+      const cId = rA === 1 ? edge.to : edge.from;
+      const siblings = r2ByParent.get(pId) ?? [];
+      const sIdx = siblings.indexOf(cId);
+      activeEdgeKeys.add(edge.key);
+      activeEdges.push({
+        key: edge.key,
+        from: pId,
+        to: cId,
+        predicate: edge.predicate,
+        hop: 2,
+        health: edge.health,
+        bend: sIdx % 2 === 0 ? 0.11 : -0.1,
+        pulse: edge.health === "active" && pulsedR1.has(pId) && sIdx === 0,
+      });
+    } else {
+      // Subtle local cross-link between ring nodes.
+      activeEdgeKeys.add(edge.key);
+      activeEdges.push({
+        key: edge.key,
+        from: edge.from,
+        to: edge.to,
+        predicate: edge.predicate,
+        hop: "chord",
+        health: edge.health,
+        bend: 0.14,
+        pulse: false,
+      });
+    }
+  }
+
+  const outerRingR = r2Ids.length > 0 ? r2 : r1;
+  const pad = 96;
+  const focusBounds: Bounds = {
+    minX: -(outerRingR + pad),
+    maxX: outerRingR + pad,
+    minY: -(outerRingR + pad),
+    maxY: outerRingR + pad,
+  };
+
+  return {
+    focusId,
+    r1,
+    r2,
+    hasRing2: r2Ids.length > 0,
+    guideGapAngle,
+    ringOf,
+    angleOf,
+    parentOf,
+    targetPos,
+    activeEdges,
+    activeEdgeKeys,
+    ring1Count: r1Ids.length,
+    ring2Count: r2Ids.length,
+    focusBounds,
+  };
 }
 
 /** A figure that rolls vertically a few px rather than snapping when counts change. */
@@ -783,7 +1206,7 @@ function RollingFig({ value, reducedMotion }: { value: number; reducedMotion: bo
 export default function Rings({
   ref: forwardedRef,
   snapshot,
-  centreId,
+  focusNodeId,
   width,
   height,
   dark,
@@ -800,7 +1223,8 @@ export default function Rings({
 }: {
   ref?: Ref<RingsHandle>;
   snapshot: GraphSnapshot;
-  centreId: string | null;
+  /** Focused node id (null = resting organic Obsidian graph; non-null = Orbital Ring morph). */
+  focusNodeId: string | null;
   width: number;
   height: number;
   dark: boolean;
@@ -820,23 +1244,139 @@ export default function Rings({
   /** Monotonic version counter bumped whenever livePulses mutates. */
   livePulseVersion?: number;
   onHover: (id: string | null) => void;
-  onSelect: (id: string) => void;
+  onSelect: (id: string | null) => void;
 }) {
   const uid = useId();
   const still = usePrefersReducedMotion();
   const compact = width < 1040;
-  const inspectorOpen = centreId !== null && width >= 640;
 
-  const centre = useMemo(() => pickCentre(snapshot, centreId), [snapshot, centreId]);
-  const geo = useMemo(
-    () => (centre ? buildUniverseLayout(snapshot, centre) : null),
-    [snapshot, centre],
+  // 1. Memoized deterministic Obsidian layout (100% of nodes, stable by snapshot signature).
+  const layoutSig = useMemo(() => {
+    const nKey = snapshot.nodes.map((n) => `${n.id}:${n.vitality ?? ""}`).join(",");
+    const eKey = snapshot.edges
+      .filter((e) => !e.expiredAt && e.fromNodeId !== e.toNodeId)
+      .map((e) => `${e.fromNodeId}>${e.toNodeId}`)
+      .join(",");
+    return `${nKey}#${eKey}`;
+  }, [snapshot]);
+
+  const obsidian = useMemo(
+    () => computeObsidianLayout(snapshot),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [layoutSig],
   );
 
-  const [scope, setScope] = useState<ViewScope>("all");
+  // Valid focused id (if the requested id exists in the current snapshot).
+  const activeFocusId = focusNodeId && obsidian.byId.has(focusNodeId) ? focusNodeId : null;
+  const inspectorOpen = activeFocusId !== null && width >= 640;
+
+  // 2. Orbital Ring Morph target layout (null at rest).
+  const ringMorph = useMemo(
+    () => (activeFocusId ? computeRingMorph(obsidian, activeFocusId) : null),
+    [obsidian, activeFocusId],
+  );
+
+  // Retain the last RingMorphLayout during the un-morph transition so ring guides & curves fade smoothly out.
+  const lastRingMorphRef = useRef<RingMorphLayout | null>(ringMorph);
+  if (ringMorph) lastRingMorphRef.current = ringMorph;
+
+  // 3. Smooth ~460ms rAF position & morph-progress interpolation.
+  type MorphSnapshot = {
+    progress: number;
+    settled: boolean;
+    positions: Map<string, { x: number; y: number }>;
+  };
+
+  const makeTargetPositions = useCallback(
+    (obs: ObsidianLayout, rm: RingMorphLayout | null) => {
+      const m = new Map<string, { x: number; y: number }>();
+      for (const n of obs.nodes) {
+        const tp = rm?.targetPos.get(n.id);
+        m.set(n.id, tp ? { x: tp.x, y: tp.y } : { x: n.restX, y: n.restY });
+      }
+      return m;
+    },
+    [],
+  );
+
+  const [morphState, setMorphState] = useState<MorphSnapshot>(() => ({
+    progress: activeFocusId ? 1 : 0,
+    settled: true,
+    positions: makeTargetPositions(obsidian, ringMorph),
+  }));
+  const morphStateRef = useRef<MorphSnapshot>(morphState);
+  morphStateRef.current = morphState;
+  const morphRafRef = useRef(0);
+  const prevSigRef = useRef(layoutSig);
+  const prevFocusRef = useRef<string | null>(activeFocusId);
+
+  useEffect(() => {
+    const targetProgress = activeFocusId ? 1 : 0;
+    const targetPositions = makeTargetPositions(obsidian, ringMorph);
+    const sigChanged = prevSigRef.current !== layoutSig;
+    const focusChanged = prevFocusRef.current !== activeFocusId;
+    prevSigRef.current = layoutSig;
+    prevFocusRef.current = activeFocusId;
+
+    if (!sigChanged && !focusChanged) return;
+
+    if (morphRafRef.current) {
+      cancelAnimationFrame(morphRafRef.current);
+      morphRafRef.current = 0;
+    }
+
+    if (still || sigChanged) {
+      if (!activeFocusId) lastRingMorphRef.current = null;
+      const settled = { progress: targetProgress, settled: true, positions: targetPositions };
+      morphStateRef.current = settled;
+      setMorphState(settled);
+      return;
+    }
+
+    const fromProgress = morphStateRef.current.progress;
+    const fromPositions = new Map<string, { x: number; y: number }>();
+    for (const n of obsidian.nodes) {
+      const cur = morphStateRef.current.positions.get(n.id);
+      fromPositions.set(n.id, cur ? { x: cur.x, y: cur.y } : { x: n.restX, y: n.restY });
+    }
+
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const raw = clamp((now - t0) / MORPH_MS, 0, 1);
+      const e = easeOutCubic(raw);
+      const progress = fromProgress + (targetProgress - fromProgress) * e;
+      const positions = new Map<string, { x: number; y: number }>();
+      for (const n of obsidian.nodes) {
+        const a = fromPositions.get(n.id)!;
+        const b = targetPositions.get(n.id)!;
+        positions.set(n.id, {
+          x: a.x + (b.x - a.x) * e,
+          y: a.y + (b.y - a.y) * e,
+        });
+      }
+      const next = { progress, settled: raw >= 1, positions };
+      morphStateRef.current = next;
+      setMorphState(next);
+
+      if (raw < 1) {
+        morphRafRef.current = requestAnimationFrame(step);
+      } else {
+        morphRafRef.current = 0;
+        if (!activeFocusId) lastRingMorphRef.current = null;
+      }
+    };
+
+    morphRafRef.current = requestAnimationFrame(step);
+    return () => {
+      if (morphRafRef.current) {
+        cancelAnimationFrame(morphRafRef.current);
+        morphRafRef.current = 0;
+      }
+    };
+  }, [activeFocusId, layoutSig, makeTargetPositions, obsidian, ringMorph, still]);
+
+  // 4. Camera state, smooth animations, wheel zoom & drag pan.
   const [hover, setHover] = useState<string | null>(null);
-  const [front, setFront] = useState<string | null>(null);
-  const [playing, setPlaying] = useState(false);
   const [panning, setPanning] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -864,7 +1404,7 @@ export default function Rings({
   }, []);
 
   const animateCamTo = useCallback(
-    (target: Camera, durationMs = 420) => {
+    (target: Camera, durationMs = 440) => {
       stopAnim();
       if (still || durationMs <= 0) {
         commitCam(target);
@@ -881,7 +1421,7 @@ export default function Rings({
       const t0 = performance.now();
       const step = (now: number) => {
         const p = clamp((now - t0) / durationMs, 0, 1);
-        const ease = 1 - Math.pow(1 - p, 3);
+        const ease = easeOutCubic(p);
         commitCam({
           tx: start.tx + dx * ease,
           ty: start.ty + dy * ease,
@@ -898,13 +1438,12 @@ export default function Rings({
     [commitCam, still, stopAnim],
   );
 
-  // Compute safe viewport box that keeps the centered graph clear of bottom controls
-  // and optional right-side inspector / HUD.
+  // Safe viewport box clear of top search, bottom compact bar, and optional right inspector / HUD.
   const safeRect = useMemo(() => {
-    const top = 56;
-    const bottom = height > 420 ? (compact ? 148 : 112) : 64;
+    const top = 62;
+    const bottom = height > 420 ? (compact ? 116 : 86) : 56;
     const left = width >= 900 ? 48 : 24;
-    const right = inspectorOpen ? Math.min(344, width * 0.36) : hudOpen && width >= 900 ? 84 : 24;
+    const right = inspectorOpen ? Math.min(352, width * 0.36) : hudOpen && width >= 900 ? 84 : 24;
     const w = Math.max(180, width - left - right);
     const h = Math.max(160, height - top - bottom);
     return {
@@ -917,77 +1456,81 @@ export default function Rings({
     };
   }, [width, height, compact, inspectorOpen, hudOpen]);
 
-  // Dynamic minimum zoom so even 1,000+ node graphs can fit 100% on screen,
-  // while standard graphs stay cleanly bounded at [0.25, 3.5].
-  const fitAllCamera = useMemo<Camera>(() => {
-    if (!geo) return { tx: safeRect.cx, ty: safeRect.cy, k: 1 };
-    const b = geo.allBounds;
-    const bw = Math.max(140, b.maxX - b.minX);
-    const bh = Math.max(140, b.maxY - b.minY);
-    const k = clamp(Math.min(safeRect.w / bw, safeRect.h / bh), 0.12, 1.25);
-    const midX = (b.minX + b.maxX) / 2;
-    const midY = (b.minY + b.maxY) / 2;
-    return {
-      tx: safeRect.cx - midX * k,
-      ty: safeRect.cy - midY * k,
-      k,
-    };
-  }, [geo, safeRect]);
+  const cameraForBounds = useCallback(
+    (b: Bounds, maxK = 1.25): Camera => {
+      const bw = Math.max(140, b.maxX - b.minX);
+      const bh = Math.max(140, b.maxY - b.minY);
+      const k = clamp(Math.min(safeRect.w / bw, safeRect.h / bh), 0.12, maxK);
+      const midX = (b.minX + b.maxX) * 0.5;
+      const midY = (b.minY + b.maxY) * 0.5;
+      return {
+        tx: safeRect.cx - midX * k,
+        ty: safeRect.cy - midY * k,
+        k,
+      };
+    },
+    [safeRect],
+  );
 
-  const fitNearCamera = useMemo<Camera>(() => {
-    if (!geo) return { tx: safeRect.cx, ty: safeRect.cy, k: 1 };
-    const b = geo.nearBounds;
-    const bw = Math.max(140, b.maxX - b.minX);
-    const bh = Math.max(140, b.maxY - b.minY);
-    const k = clamp(Math.min(safeRect.w / bw, safeRect.h / bh), DEFAULT_MIN_ZOOM, 1.35);
-    const midX = (b.minX + b.maxX) / 2;
-    const midY = (b.minY + b.maxY) / 2;
-    return {
-      tx: safeRect.cx - midX * k,
-      ty: safeRect.cy - midY * k,
-      k,
-    };
-  }, [geo, safeRect]);
+  const fitRestCamera = useMemo(
+    () => cameraForBounds(obsidian.restBounds, 1.22),
+    [cameraForBounds, obsidian.restBounds],
+  );
+
+  const fitFocusCamera = useMemo(
+    () => (ringMorph ? cameraForBounds(ringMorph.focusBounds, 1.26) : fitRestCamera),
+    [cameraForBounds, ringMorph, fitRestCamera],
+  );
 
   const minZoom = useMemo(
-    () => Math.min(DEFAULT_MIN_ZOOM, fitAllCamera.k * 0.85),
-    [fitAllCamera.k],
+    () => Math.min(DEFAULT_MIN_ZOOM, fitRestCamera.k * 0.78),
+    [fitRestCamera.k],
   );
 
   const fitCurrent = useCallback(
-    (animate = true, targetScope?: ViewScope) => {
-      const s = targetScope ?? scope;
-      const target = s === "near" ? fitNearCamera : fitAllCamera;
-      animateCamTo(target, animate ? 420 : 0);
+    (animate = true) => {
+      const target = ringMorph ? fitFocusCamera : fitRestCamera;
+      animateCamTo(target, animate ? MORPH_MS : 0);
     },
-    [animateCamTo, fitAllCamera, fitNearCamera, scope],
+    [animateCamTo, fitFocusCamera, fitRestCamera, ringMorph],
+  );
+
+  const getNodeTargetCoord = useCallback(
+    (id: string): { x: number; y: number } | null => {
+      if (ringMorph) {
+        const tp = ringMorph.targetPos.get(id);
+        if (tp) return tp;
+      }
+      const n = obsidian.byId.get(id);
+      return n ? { x: n.restX, y: n.restY } : null;
+    },
+    [obsidian.byId, ringMorph],
   );
 
   const fitNodes = useCallback(
     (nodeIds: string[]) => {
-      if (!geo || nodeIds.length === 0 || chatCamInterruptedRef.current) return;
-      const pts: PlacedNode[] = [];
-      for (const id of nodeIds) {
-        const n = geo.placed.get(id);
-        if (n) pts.push(n);
-      }
-      if (pts.length === 0) return;
+      if (nodeIds.length === 0 || chatCamInterruptedRef.current) return;
       let minX = Infinity;
       let maxX = -Infinity;
       let minY = Infinity;
       let maxY = -Infinity;
-      for (const n of pts) {
-        const pad = n.r + 64;
-        if (n.x - pad < minX) minX = n.x - pad;
-        if (n.x + pad > maxX) maxX = n.x + pad;
-        if (n.y - pad < minY) minY = n.y - pad;
-        if (n.y + pad > maxY) maxY = n.y + pad;
+      let count = 0;
+      for (const id of nodeIds) {
+        const pt = getNodeTargetCoord(id);
+        if (!pt) continue;
+        count++;
+        const pad = 74;
+        if (pt.x - pad < minX) minX = pt.x - pad;
+        if (pt.x + pad > maxX) maxX = pt.x + pad;
+        if (pt.y - pad < minY) minY = pt.y - pad;
+        if (pt.y + pad > maxY) maxY = pt.y + pad;
       }
+      if (count === 0) return;
       const bw = Math.max(180, maxX - minX);
       const bh = Math.max(180, maxY - minY);
-      const k = clamp(Math.min(safeRect.w / bw, safeRect.h / bh), minZoom, 1.6);
-      const midX = (minX + maxX) / 2;
-      const midY = (minY + maxY) / 2;
+      const k = clamp(Math.min(safeRect.w / bw, safeRect.h / bh), minZoom, 1.55);
+      const midX = (minX + maxX) * 0.5;
+      const midY = (minY + maxY) * 0.5;
       animateCamTo(
         {
           tx: safeRect.cx - midX * k,
@@ -997,7 +1540,7 @@ export default function Rings({
         480,
       );
     },
-    [animateCamTo, geo, minZoom, safeRect],
+    [animateCamTo, getNodeTargetCoord, minZoom, safeRect],
   );
 
   useImperativeHandle(
@@ -1009,9 +1552,9 @@ export default function Rings({
     [fitCurrent, fitNodes],
   );
 
-  // Auto-fit on mount, centre change, snapshot change, or viewport resize (unless actively chatting).
+  // Auto-fit on mount, focus change, snapshot change, or viewport resize (unless actively chatting).
   useEffect(() => {
-    if (!geo) return;
+    if (obsidian.nodes.length === 0) return;
     if (!didInitFitRef.current) {
       didInitFitRef.current = true;
       fitCurrent(false);
@@ -1021,38 +1564,24 @@ export default function Rings({
       fitCurrent(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [geo, width, height]);
+  }, [obsidian, activeFocusId, width, height]);
 
-  // Reset tour when centre changes.
-  useEffect(() => {
-    setFront(null);
-    setPlaying(false);
-  }, [centre]);
-
-  // Clean up animation frames on unmount.
   useEffect(() => stopAnim, [stopAnim]);
 
-  // Automatically open All rings whenever GraphChat drives highlights so
-  // traversal across the whole universe is visible.
+  // Handle GraphChat highlight lifecycle (frame full graph on start, fit packed results, restore on close).
   const prevHighlightsNullRef = useRef(true);
   useEffect(() => {
     const isNull = highlights === null;
     if (!isNull) {
-      if (scope !== "all") {
-        setScope("all");
-      }
       if (highlights.size === 0) {
-        // Fresh chat turn started: reset manual camera interrupt and show full universe.
         chatCamInterruptedRef.current = false;
         lastChatPanRef.current = 0;
-        animateCamTo(fitAllCamera, 360);
+        animateCamTo(fitRestCamera, 360);
       } else if (prevHighlightsNullRef.current) {
-        // Inspecting an existing chat turn: frame its retrieved subgraph cleanly.
         chatCamInterruptedRef.current = false;
         fitNodes([...highlights.keys()]);
       }
     } else if (!prevHighlightsNullRef.current) {
-      // Chat highlights cleared: re-fit cleanly.
       chatCamInterruptedRef.current = false;
       lastChatPanRef.current = 0;
       fitCurrent(true);
@@ -1061,18 +1590,17 @@ export default function Rings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlights]);
 
-  // Smoothly pan toward active live GraphChat hops when the hopped node sits
-  // outside the comfortable inner viewport (throttled for fluid motion).
+  // Smoothly pan toward active live GraphChat hops when outside the comfortable viewport zone.
   useEffect(() => {
-    if (!chatFocusId || !highlights || !geo || chatCamInterruptedRef.current) return;
-    const node = geo.placed.get(chatFocusId);
-    if (!node) return;
+    if (!chatFocusId || !highlights || chatCamInterruptedRef.current) return;
+    const pt = getNodeTargetCoord(chatFocusId);
+    if (!pt) return;
 
     const panToHop = () => {
       if (chatCamInterruptedRef.current) return;
       const cur = camRef.current;
-      const sx = node.x * cur.k + cur.tx;
-      const sy = node.y * cur.k + cur.ty;
+      const sx = pt.x * cur.k + cur.tx;
+      const sy = pt.y * cur.k + cur.ty;
       const marginX = safeRect.w * 0.18;
       const marginY = safeRect.h * 0.18;
       const inComfortZone =
@@ -1081,14 +1609,12 @@ export default function Rings({
         sy >= safeRect.top + marginY &&
         sy <= safeRect.top + safeRect.h - marginY;
 
-      // Gently nudge zoom up if the graph is zoomed super far out, or pan when off-center.
-      const targetK = Math.max(cur.k, Math.min(1.05, Math.max(fitAllCamera.k, 0.55)));
+      const targetK = Math.max(cur.k, Math.min(1.05, Math.max(fitRestCamera.k, 0.58)));
       if (inComfortZone && Math.abs(targetK - cur.k) < 0.05) return;
 
       lastChatPanRef.current = performance.now();
-      // Blend 65% toward centering the hop node so surrounding graph context stays visible.
-      const desiredTx = safeRect.cx - node.x * targetK;
-      const desiredTy = safeRect.cy - node.y * targetK;
+      const desiredTx = safeRect.cx - pt.x * targetK;
+      const desiredTy = safeRect.cy - pt.y * targetK;
       animateCamTo(
         {
           tx: cur.tx + (desiredTx - cur.tx) * 0.65,
@@ -1110,9 +1636,9 @@ export default function Rings({
     }
     const timer = window.setTimeout(panToHop, wait);
     return () => window.clearTimeout(timer);
-  }, [chatFocusId, highlights, geo, safeRect, fitAllCamera.k, animateCamTo]);
+  }, [chatFocusId, highlights, getNodeTargetCoord, safeRect, fitRestCamera.k, animateCamTo]);
 
-  // Cursor-centered smooth wheel / trackpad pinch zoom (non-passive so page never scrolls).
+  // Cursor-centered smooth wheel / trackpad pinch zoom.
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -1139,58 +1665,7 @@ export default function Rings({
     return () => el.removeEventListener("wheel", onWheel);
   }, [commitCam, minZoom, stopAnim]);
 
-  // 1-hop ring tour legs, clockwise from 12 o'clock.
-  const legs = useMemo(() => {
-    if (!geo) return [];
-    const ring1 = geo.allNodes.filter((n) => n.kind === "tree" && n.depth === 1);
-    const at = (n: PlacedNode) => (((n.angle - FRONT) % TAU) + TAU) % TAU;
-    return ring1.sort((a, b) => at(a) - at(b)).map((n) => n.id);
-  }, [geo]);
-  const leg = front ? legs.indexOf(front) : -1;
-
-  const focusTourNode = useCallback(
-    (id: string) => {
-      if (!geo) return;
-      const node = geo.placed.get(id);
-      if (!node) return;
-      setFront(id);
-      // Smoothly ensure the toured 1-hop node is framed comfortably without jarring zoom.
-      const cur = camRef.current;
-      const sx = node.x * cur.k + cur.tx;
-      const sy = node.y * cur.k + cur.ty;
-      const outOfBox =
-        sx < safeRect.left + 64 ||
-        sx > safeRect.left + safeRect.w - 64 ||
-        sy < safeRect.top + 64 ||
-        sy > safeRect.top + safeRect.h - 64;
-      if (outOfBox) {
-        animateCamTo(
-          {
-            tx: safeRect.cx - node.x * cur.k,
-            ty: safeRect.cy - node.y * cur.k,
-            k: cur.k,
-          },
-          340,
-        );
-      }
-    },
-    [animateCamTo, geo, safeRect],
-  );
-
-  useEffect(() => {
-    if (!playing) return;
-    const id = window.setTimeout(
-      () => {
-        const next = leg + 1;
-        if (next >= legs.length) setPlaying(false);
-        else focusTourNode(legs[next]!);
-      },
-      leg < 0 ? 0 : LEG_MS,
-    );
-    return () => window.clearTimeout(id);
-  }, [playing, leg, legs, focusTourNode]);
-
-  // Keyboard shortcuts: + / - / 0 for zoom & fit when focus is not in an input.
+  // Keyboard shortcuts: + / - / 0 for zoom & fit.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const tag = (event.target as HTMLElement | null)?.tagName;
@@ -1249,78 +1724,78 @@ export default function Rings({
     [animateCamTo, minZoom, safeRect],
   );
 
-  // Compute collision-free screen-space label visibility so labels stay crisp
-  // across 0.25x–3.5x zoom and large 100–1,000+ node graphs.
-  const visibleNodes = useMemo(
-    () => (!geo ? [] : scope === "near" ? geo.nearNodes : geo.allNodes),
-    [geo, scope],
-  );
+  // Active morph state & display ring layout (kept alive while fading back to 0).
+  const m = morphState.progress;
+  const displayRing = ringMorph ?? (m > 0.01 ? lastRingMorphRef.current : null);
+  const morphSettled = ringMorph !== null && morphState.settled && m >= 0.98;
 
-  const visibleEdges = useMemo(
-    () => (!geo ? [] : scope === "near" ? geo.edges.filter((e) => e.near) : geo.edges),
-    [geo, scope],
-  );
-
-  const isVisibleId = useCallback(
-    (id: string | null): boolean => {
-      if (!id || !geo) return false;
-      const n = geo.placed.get(id);
-      if (!n) return false;
-      return scope === "all" || (n.kind === "tree" && n.depth <= 1);
+  // Current interpolated position helper.
+  const posOf = useCallback(
+    (id: string): { x: number; y: number } => {
+      const p = morphState.positions.get(id);
+      if (p) return p;
+      const n = obsidian.byId.get(id);
+      return n ? { x: n.restX, y: n.restY } : { x: 0, y: 0 };
     },
-    [geo, scope],
+    [morphState.positions, obsidian.byId],
   );
 
-  const hot =
-    (isVisibleId(hover) ? hover : null) ??
-    (isVisibleId(externalHoverId) ? externalHoverId : null) ??
-    (isVisibleId(front) ? front : null);
+  // Hover & neighbor highlight sets.
+  const hot = (hover && obsidian.byId.has(hover) ? hover : null) ??
+    (externalHoverId && obsidian.byId.has(externalHoverId) ? externalHoverId : null);
 
-  const path = useMemo(() => {
+  const hotNeighbors = useMemo(() => {
     const s = new Set<string>();
-    if (!geo || !hot) return s;
-    for (let at: string | null = hot; at; at = geo.placed.get(at)?.parent ?? null) {
-      s.add(at);
+    if (!hot) return s;
+    s.add(hot);
+    if (displayRing && m > 0.2) {
+      // Trace path back to center in ring view + direct neighbors.
+      let at: string | null = hot;
+      while (at) {
+        s.add(at);
+        at = displayRing.parentOf.get(at)?.parentId ?? null;
+      }
+    }
+    for (const nbr of obsidian.adjacent.get(hot) ?? []) {
+      s.add(nbr.id);
     }
     return s;
-  }, [geo, hot]);
+  }, [hot, displayRing, m, obsidian.adjacent]);
 
-  const visibleLabelIds = useMemo(() => {
+  // Collision-free screen-space visible labels for Ring view & Chat highlights.
+  const visibleNodeLabelIds = useMemo(() => {
     const accepted = new Set<string>();
-    if (!geo) return accepted;
-
     const k = cam.k;
-    const totalCount = visibleNodes.length;
-    type Cand = { node: PlacedNode; priority: number };
-    const candidates: Cand[] = [];
+    const candidates: Array<{ node: ObsidianNode; priority: number; ring: number }> = [];
 
-    for (const node of visibleNodes) {
+    for (const node of obsidian.nodes) {
       const chat = highlights?.get(node.id);
-      const isHot = hot === node.id || path.has(node.id);
       const isChatFocus = chatFocusId === node.id;
+      const isHot = hot === node.id;
       const isTypeMatch = focusType !== null && node.type === focusType;
+      const ring = displayRing && m > 0.15 ? (displayRing.ringOf.get(node.id) ?? -1) : -1;
 
       let priority = -1;
-      if (isChatFocus || hot === node.id) {
+      if (isChatFocus || isHot) {
+        priority = 6;
+      } else if (ring === 0 || chat?.state === "cited") {
         priority = 5;
-      } else if (node.depth === 0 || chat?.state === "cited") {
+      } else if (chat?.state === "packed" || chat?.state === "seed") {
         priority = 4;
-      } else if (chat?.state === "packed" || chat?.state === "seed" || isHot || isTypeMatch) {
+      } else if (ring === 1) {
         priority = 3;
-      } else if (chat) {
+      } else if (chat || isTypeMatch) {
         priority = 2;
-      } else if (node.kind === "tree" && node.depth === 1) {
-        if (k >= 0.36 || geo.ring1Count <= 18) priority = 2;
-      } else if (node.kind === "tree" && node.depth === 2) {
-        if (k >= 0.72 || totalCount <= 42) priority = 1;
-      } else if (node.kind === "island-hub") {
-        if (k >= 0.82 || totalCount <= 36) priority = 1;
-      } else if (k >= 1.18 || totalCount <= 24) {
+      } else if (ring === 2) {
+        priority = 1;
+      } else if (m < 0.15 && hot && hotNeighbors.has(node.id)) {
+        priority = 2;
+      } else if (m < 0.15 && k >= 1.45 && node.degree >= 2) {
         priority = 0;
       }
 
       if (priority >= 0) {
-        candidates.push({ node, priority });
+        candidates.push({ node, priority, ring });
       }
     }
 
@@ -1332,49 +1807,53 @@ export default function Rings({
     );
 
     const occupied: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-    const invLabelScale = clamp(1 / Math.max(0.25, k), 0.85, 2.2);
-
-    for (const { node, priority } of candidates) {
-      // Priority 5 (actively hovered / live chat focus) always renders.
-      if (priority >= 5) {
+    for (const { node, priority, ring } of candidates) {
+      if (priority >= 6) {
         accepted.add(node.id);
         continue;
       }
-
-      const sx = node.x * k + cam.tx;
-      const sy = node.y * k + cam.ty;
-      // Cull off-screen labels cheaply.
+      const p = posOf(node.id);
+      const sx = p.x * k + cam.tx;
+      const sy = p.y * k + cam.ty;
       if (sx < -160 || sx > width + 160 || sy < -60 || sy > height + 60) continue;
 
-      const maxChars = node.depth === 0 ? 34 : node.depth === 1 ? 26 : 22;
+      const maxChars = ring === 0 ? 34 : ring === 1 ? 26 : 22;
       const textLen = Math.min(node.title.length, maxChars);
-      const fontPx =
-        node.depth === 0
-          ? 14
-          : node.depth === 1
-            ? 11.5
-            : 10.5;
-      const visualFontPx = Math.min(16, fontPx * (priority >= 3 ? Math.min(1.3, invLabelScale * k) : 1));
-      const boxW = textLen * (visualFontPx * 0.58) + 12;
-      const boxH = visualFontPx + 6;
+      const fontPx = ring === 0 ? 14 : ring === 1 ? 12 : 11;
+      const boxW = textLen * (fontPx * 0.56) + 12;
+      const boxH = fontPx + 6;
 
       let lx: number;
       let ly: number;
-      if (node.depth === 0) {
-        lx = sx - boxW / 2;
-        ly = sy + (node.r + 12) * k;
+      if (ring === 0) {
+        lx = sx - boxW * 0.5;
+        ly = sy + 20;
+      } else if (ring > 0 && displayRing) {
+        const ang = displayRing.angleOf.get(node.id) ?? 0;
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        const off = ring === 1 ? 16 : 14;
+        if (sinA < -0.82) {
+          lx = sx - boxW * 0.5;
+          ly = sy - off - boxH;
+        } else if (sinA > 0.82) {
+          lx = sx - boxW * 0.5;
+          ly = sy + off;
+        } else if (cosA >= 0) {
+          lx = sx + off;
+          ly = sy - boxH * 0.5;
+        } else {
+          lx = sx - off - boxW;
+          ly = sy - boxH * 0.5;
+        }
       } else {
-        const cos = Math.cos(node.angle);
-        const offset = (node.r + 10) * k;
-        const ax = sx + cos * offset;
-        const ay = sy + Math.sin(node.angle) * offset;
-        lx = cos > 0.25 ? ax : cos < -0.25 ? ax - boxW : ax - boxW / 2;
-        ly = ay - boxH * 0.5;
+        lx = sx + 10;
+        ly = sy - boxH * 0.5;
       }
 
       const box = { x1: lx - 3, y1: ly - 2, x2: lx + boxW + 3, y2: ly + boxH + 2 };
       const collides =
-        priority < 4 &&
+        priority < 5 &&
         occupied.some(
           (o) => box.x1 < o.x2 && box.x2 > o.x1 && box.y1 < o.y2 && box.y2 > o.y1,
         );
@@ -1385,15 +1864,48 @@ export default function Rings({
     }
 
     return accepted;
-  }, [geo, cam, visibleNodes, highlights, hot, path, chatFocusId, focusType, width, height]);
+  }, [obsidian.nodes, highlights, chatFocusId, hot, hotNeighbors, focusType, displayRing, m, cam, posOf, width, height]);
 
-  // Compute active animated signal pulses for GraphChat traversal.
-  const signalPulses = useMemo(() => {
-    if (still || !highlights || highlights.size === 0 || !geo) return [];
+  // Collision-free quiet floating cluster labels at rest (Variation C enhancement).
+  const visibleClusterLabels = useMemo(() => {
+    if (m >= 0.32 || highlights !== null) return [];
+    const k = cam.k;
+    const occupied: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    const out: Array<ClusterLabelInfo & { sx: number; sy: number }> = [];
+
+    for (const cl of obsidian.clusterLabels) {
+      const sx = cl.x * k + cam.tx;
+      const sy = cl.y * k + cam.ty;
+      if (sx < 16 || sx > width - 16 || sy < 16 || sy > height - 16) continue;
+      const title = trunc(cl.title, 22);
+      const boxW = title.length * 6.4 + 28;
+      const boxH = 18;
+      const box = {
+        x1: sx - boxW * 0.5 - 6,
+        y1: sy - boxH * 0.5 - 4,
+        x2: sx + boxW * 0.5 + 6,
+        y2: sy + boxH * 0.5 + 4,
+      };
+      if (
+        occupied.some(
+          (o) => box.x1 < o.x2 && box.x2 > o.x1 && box.y1 < o.y2 && box.y2 > o.y1,
+        )
+      ) {
+        continue;
+      }
+      occupied.push(box);
+      out.push({ ...cl, title, sx, sy });
+    }
+    return out;
+  }, [m, highlights, cam, obsidian.clusterLabels, width, height]);
+
+  // Animated traveling emerald signal beads for live GraphChat traversal.
+  const chatSignalPulses = useMemo(() => {
+    if (still || !highlights || highlights.size === 0) return [];
     const active: Array<{ key: string; path: string; strong: boolean }> = [];
     const secondary: Array<{ key: string; path: string; strong: boolean }> = [];
 
-    for (const edge of visibleEdges) {
+    for (const edge of obsidian.edges) {
       const hFrom = highlights.get(edge.from);
       const hTo = highlights.get(edge.to);
       if (!hFrom || !hTo) continue;
@@ -1401,50 +1913,43 @@ export default function Rings({
       const touchesFocus = Boolean(
         chatFocusId && (edge.from === chatFocusId || edge.to === chatFocusId),
       );
-      // Orient signal into chatFocusId (or from earlier-visited / lower-hop node to later-visited).
       let forward = true;
-      if (chatFocusId && edge.from === chatFocusId) {
-        forward = false;
-      } else if (chatFocusId && edge.to === chatFocusId) {
-        forward = true;
-      } else if (hFrom.hops !== hTo.hops) {
-        forward = hFrom.hops < hTo.hops;
+      if (chatFocusId && edge.from === chatFocusId) forward = false;
+      else if (chatFocusId && edge.to === chatFocusId) forward = true;
+      else if (hFrom.hops !== hTo.hops) forward = hFrom.hops < hTo.hops;
+      else forward = hFrom.at <= hTo.at;
+
+      const pa = posOf(edge.from);
+      const pb = posOf(edge.to);
+      const activeRingEdge =
+        displayRing && m > 0.2
+          ? displayRing.activeEdges.find((ae) => ae.key === edge.key)
+          : undefined;
+
+      let d: string;
+      if (activeRingEdge) {
+        const qa = posOf(activeRingEdge.from);
+        const qb = posOf(activeRingEdge.to);
+        const q = quadCurvePath(qa.x, qa.y, qb.x, qb.y, activeRingEdge.bend);
+        const matchesDir = activeRingEdge.from === edge.from ? forward : !forward;
+        d = matchesDir ? q.d : q.dRev;
       } else {
-        forward = hFrom.at <= hTo.at;
+        d = forward
+          ? `M${pa.x.toFixed(1)},${pa.y.toFixed(1)} L${pb.x.toFixed(1)},${pb.y.toFixed(1)}`
+          : `M${pb.x.toFixed(1)},${pb.y.toFixed(1)} L${pa.x.toFixed(1)},${pa.y.toFixed(1)}`;
       }
 
-      const d = forward ? edge.d : edge.dRev;
-      if (touchesFocus) {
-        active.push({ key: edge.key, path: d, strong: true });
-      } else {
-        secondary.push({ key: edge.key, path: d, strong: false });
-      }
+      if (touchesFocus) active.push({ key: edge.key, path: d, strong: true });
+      else secondary.push({ key: edge.key, path: d, strong: false });
     }
 
-    // Always include all edges feeding into chatFocusId + up to 48 other lit traversal edges.
-    return [...active, ...secondary.slice(0, 48)];
-  }, [still, highlights, geo, visibleEdges, chatFocusId]);
+    return [...active, ...secondary.slice(0, 44)];
+  }, [still, highlights, obsidian.edges, chatFocusId, posOf, displayRing, m]);
 
-  if (!geo || !centre) return null;
+  if (obsidian.nodes.length === 0) return null;
 
   const nowMs = performance.now();
-  const invScale = clamp(1 / Math.max(0.25, cam.k), 0.75, 2.35);
-
-  const pickScope = (next: ViewScope) => {
-    if (next === scope) return;
-    playTick(0.35);
-    setScope(next);
-    if (next === "near") {
-      if (hover && (geo.placed.get(hover)?.depth ?? 2) > 1) {
-        setHover(null);
-        onHover(null);
-      }
-      if (front && (geo.placed.get(front)?.depth ?? 2) > 1) {
-        setFront(null);
-      }
-    }
-    fitCurrent(true, next);
-  };
+  const invScale = clamp(1 / Math.max(0.24, cam.k), 0.72, 2.25);
 
   const enter = (id: string) => {
     if (dragRef.current) return;
@@ -1455,14 +1960,14 @@ export default function Rings({
     setHover(null);
     onHover(null);
   };
-  const press = (id: string) => {
+  const pressNode = (id: string, event: React.SyntheticEvent) => {
+    event.stopPropagation();
     if (draggedRef.current) return;
-    setPlaying(false);
-    playTick(0.45);
+    playTick(0.42);
     onSelect(id);
   };
 
-  // Drag anywhere on the canvas to pan smoothly.
+  // Drag anywhere on canvas to pan smoothly; clean click on empty canvas un-morphs back to full Obsidian graph.
   const onDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || (event.target as Element).closest?.(".rings-ctl")) return;
     dragRef.current = {
@@ -1489,7 +1994,6 @@ export default function Rings({
       } catch {
         /* scripted pointer */
       }
-      setPlaying(false);
       setHover(null);
       setPanning(true);
     }
@@ -1509,57 +2013,33 @@ export default function Rings({
       draggedRef.current = false;
     }, 0);
   };
-
-  const step = (dir: number) => {
-    if (!legs.length) return;
-    setPlaying(false);
-    playTick(0.35);
-    const at = leg < 0 ? (dir > 0 ? -1 : 0) : leg;
-    focusTourNode(legs[(at + dir + legs.length) % legs.length]!);
-  };
-  const togglePlay = () => {
-    if (playing) {
-      setPlaying(false);
-      return;
+  const onStageClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (draggedRef.current) return;
+    if ((event.target as Element).closest?.(".rings-ctl,.rings-node")) return;
+    if (activeFocusId) {
+      playTick(0.32);
+      onSelect(null);
     }
-    if (leg >= legs.length - 1) setFront(null);
-    setPlaying(true);
   };
 
-  const hotNode = hot ? geo.placed.get(hot) : undefined;
-  const parentNode = hotNode?.parent ? geo.placed.get(hotNode.parent) : undefined;
-  const frontNode = front && isVisibleId(front) ? geo.placed.get(front) : undefined;
-  const chatFocusNode = chatFocusId ? geo.placed.get(chatFocusId) : undefined;
+  const toScreen = (id: string) => {
+    const p = posOf(id);
+    return {
+      x: p.x * cam.k + cam.tx,
+      y: p.y * cam.k + cam.ty,
+    };
+  };
+
+  const hotNode = hot ? obsidian.byId.get(hot) : undefined;
+  const hotScreen = hotNode ? toScreen(hotNode.id) : null;
+  const hotRing = hotNode && displayRing && m > 0.2 ? (displayRing.ringOf.get(hotNode.id) ?? -1) : -1;
+  const hotParentMeta = hotNode && displayRing ? displayRing.parentOf.get(hotNode.id) : undefined;
+  const hotParentNode = hotParentMeta ? obsidian.byId.get(hotParentMeta.parentId) : undefined;
+
+  const chatFocusNode = chatFocusId ? obsidian.byId.get(chatFocusId) : undefined;
   const chatFocusHighlight = chatFocusId ? highlights?.get(chatFocusId) : undefined;
-
-  const visibleCount = visibleNodes.length;
-  const hop1Count = geo.ring1Count;
-  const reviewCount = visibleNodes.filter((n) => n.health === "review").length;
-  const islandsCount = scope === "all" ? geo.disjointNodeCount : 0;
-
-  const isNodeDim = (node: PlacedNode) => {
-    const chat = highlights?.get(node.id);
-    const isHot = hot === node.id;
-    const isChatFocus = chatFocusId === node.id;
-    const focusDim =
-      hot !== null &&
-      !path.has(node.id) &&
-      node.depth !== 0 &&
-      !(hotNode?.clusterId && node.clusterId === hotNode.clusterId);
-    const chatDim = highlights !== null && !chat && !isChatFocus;
-    const typeDim = focusType !== null && node.type !== focusType && !isHot && !isChatFocus;
-    return focusDim || chatDim || typeDim;
-  };
-
-  // Screen position helper for floating hover card & active chat hop pill.
-  const toScreen = (node: PlacedNode) => ({
-    x: node.x * cam.k + cam.tx,
-    y: node.y * cam.k + cam.ty,
-  });
-
-  const hotScreen = hotNode ? toScreen(hotNode) : null;
   const chatFocusScreen =
-    chatFocusNode && chatFocusHighlight && highlights !== null ? toScreen(chatFocusNode) : null;
+    chatFocusNode && chatFocusHighlight && highlights !== null ? toScreen(chatFocusNode.id) : null;
   const chatFocusInView = Boolean(
     chatFocusScreen &&
       chatFocusScreen.x >= -24 &&
@@ -1568,6 +2048,13 @@ export default function Rings({
       chatFocusScreen.y <= height + 24,
   );
 
+  // Receding background opacity: 1.0 at rest -> ~0.13 when morphed to Orbital Rings.
+  const bgRecede = 1 - m * 0.87;
+  const orbitOpacity = m;
+  const restLabelOpacity = clamp(1 - m * 3.4, 0, 1);
+
+  const focusedTitle = activeFocusId ? obsidian.byId.get(activeFocusId)?.title : null;
+
   return (
     <div
       ref={containerRef}
@@ -1575,11 +2062,13 @@ export default function Rings({
       data-dark={dark || undefined}
       data-live={panning || undefined}
       data-compact={compact || undefined}
+      data-focused={activeFocusId ? "true" : undefined}
       style={{ width, height }}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}
       onPointerCancel={onUp}
+      onClick={onStageClick}
       onDoubleClick={(event) => {
         if ((event.target as Element).closest?.(".rings-ctl,.rings-node")) return;
         fitCurrent(true);
@@ -1589,85 +2078,50 @@ export default function Rings({
         width={width}
         height={height}
         role="img"
-        aria-label={`Rings universe around ${geo.placed.get(centre)!.title} (${visibleCount} notes)`}
+        aria-label={
+          focusedTitle
+            ? `Orbital rings around ${focusedTitle} (${obsidian.nodes.length} notes)`
+            : `Memory graph (${obsidian.nodes.length} notes, ${obsidian.edges.length} links)`
+        }
       >
         <defs>
-          <filter id={`${uid}-signal-glow`} x="-100%" y="-100%" width="300%" height="300%">
-            <feGaussianBlur stdDeviation="2.4" result="blur" />
+          <filter id={`${uid}-glow-emerald`} x="-120%" y="-120%" width="340%" height="340%">
+            <feGaussianBlur stdDeviation="3.4" result="blur" />
             <feMerge>
               <feMergeNode in="blur" />
               <feMergeNode in="SourceGraphic" />
             </feMerge>
           </filter>
+          <radialGradient id={`${uid}-halo-emerald`} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#10b981" stopOpacity="0.34" />
+            <stop offset="46%" stopColor="#10b981" stopOpacity="0.10" />
+            <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={`${uid}-halo-amber`} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#e3a15f" stopOpacity="0.28" />
+            <stop offset="55%" stopColor="#e3a15f" stopOpacity="0.07" />
+            <stop offset="100%" stopColor="#e3a15f" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={`${uid}-bead-grad`} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#ecfdf5" stopOpacity="1" />
+            <stop offset="42%" stopColor="#34d399" stopOpacity="0.92" />
+            <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
+          </radialGradient>
         </defs>
 
         <g transform={`translate(${cam.tx.toFixed(2)}, ${cam.ty.toFixed(2)}) scale(${cam.k.toFixed(4)})`}>
-          {/* Concentric hop guide rings + outer orbital galaxy belt shells */}
-          <g className="rings-guides" aria-hidden>
-            {geo.ringRadii.map((r, depth) => {
-              if (depth === 0) return null;
-              if (scope === "near" && depth > 1) return null;
-              const showHopLabel = depth <= 2 || cam.k >= 0.45 || depth === geo.maxDepth;
-              return (
-                <g key={`guide-${depth}`}>
-                  <circle cx={0} cy={0} r={r} vectorEffect="non-scaling-stroke" />
-                  {showHopLabel ? (
-                    <text
-                      x={Math.cos(geo.guideGapAngle) * (r + 8 * invScale)}
-                      y={Math.sin(geo.guideGapAngle) * (r + 8 * invScale)}
-                      style={{ fontSize: `${(10 * Math.min(1.8, invScale)).toFixed(1)}px` }}
-                    >
-                      {depth === 1 ? "1 hop" : `${depth} hops`}
-                    </text>
-                  ) : null}
-                </g>
-              );
-            })}
+          {/* Layer 1: Background Obsidian Edges (all edges at rest; non-ring edges softly receding when focused) */}
+          <g className="rings-bg-links">
+            {obsidian.edges.map((edge) => {
+              const isFgRingEdge =
+                displayRing !== null && m > 0.04 && displayRing.activeEdgeKeys.has(edge.key);
+              if (isFgRingEdge) return null;
 
-            {scope === "all"
-              ? geo.islandShellRadii.map((sr, idx) => (
-                  <circle
-                    key={`shell-${idx}`}
-                    className="rings-guide-islands"
-                    cx={0}
-                    cy={0}
-                    r={sr}
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ))
-              : null}
+              const pa = posOf(edge.from);
+              const pb = posOf(edge.to);
+              const nodeA = obsidian.byId.get(edge.from)!;
+              const nodeB = obsidian.byId.get(edge.to)!;
 
-            {/* Subtle enclosing orbits around multi-node disconnected cluster islands */}
-            {scope === "all"
-              ? geo.clusterHalos.map((halo) => {
-                  const dim = highlights !== null && !highlights.has(halo.id);
-                  return (
-                    <circle
-                      key={`cluster-halo-${halo.id}`}
-                      className={
-                        halo.health === "review"
-                          ? "rings-cluster-halo rings-cluster-halo-review"
-                          : "rings-cluster-halo"
-                      }
-                      data-dim={dim || undefined}
-                      cx={halo.cx}
-                      cy={halo.cy}
-                      r={halo.radius}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  );
-                })
-              : null}
-          </g>
-
-          {/* Real edges across ALL hops + cross-chords + internal cluster island edges */}
-          <g className="rings-links">
-            {visibleEdges.map((edge) => {
-              const lit =
-                hot !== null &&
-                ((path.has(edge.from) && path.has(edge.to)) ||
-                  edge.from === hot ||
-                  edge.to === hot);
               const chatLit =
                 highlights !== null && highlights.has(edge.from) && highlights.has(edge.to);
               const chatActive = Boolean(
@@ -1676,38 +2130,180 @@ export default function Rings({
                   (edge.from === chatFocusId || edge.to === chatFocusId),
               );
               const chatCold = highlights !== null && !chatLit && !chatActive;
-              const nodeA = geo.placed.get(edge.from)!;
-              const nodeB = geo.placed.get(edge.to)!;
+
+              const hoverLit =
+                hot !== null && m < 0.25 && (edge.from === hot || edge.to === hot);
+              const hoverDim = hot !== null && m < 0.25 && !hoverLit;
               const typeCold =
                 focusType !== null && nodeA.type !== focusType && nodeB.type !== focusType;
-              const cold = (hot !== null && !lit) || chatCold || typeCold;
+
+              let op = chatLit || chatActive ? 1 : hoverLit ? 1 : bgRecede;
+              if (chatCold) op *= 0.16;
+              else if (hoverDim) op *= 0.34;
+              if (typeCold && !chatLit && !hoverLit) op *= 0.22;
 
               return (
-                <path
+                <line
                   key={edge.key}
-                  d={edge.d}
+                  x1={pa.x.toFixed(1)}
+                  y1={pa.y.toFixed(1)}
+                  x2={pb.x.toFixed(1)}
+                  y2={pb.y.toFixed(1)}
                   className="rings-link"
                   vectorEffect="non-scaling-stroke"
-                  data-kind={edge.kind}
+                  data-bridge={edge.bridge || undefined}
                   data-status={edge.health}
-                  data-lit={lit || undefined}
+                  data-lit={hoverLit || undefined}
                   data-chat-lit={chatLit || undefined}
                   data-chat-active={chatActive || undefined}
-                  data-cold={cold || undefined}
+                  style={{ opacity: op.toFixed(3) }}
                 />
               );
             })}
           </g>
 
-          {/* Animated glowing emerald signal dots actively traveling along traversed chat edges */}
-          {signalPulses.length > 0 ? (
+          {/* Layer 2: Subtle 1-HOP and 2-HOP Orbital Ring Guides (fade in smoothly on click) */}
+          {displayRing && orbitOpacity > 0.01 ? (
+            <g
+              className="rings-guides"
+              aria-hidden
+              style={{ opacity: (highlights !== null ? orbitOpacity * 0.48 : orbitOpacity).toFixed(3) }}
+            >
+              <circle
+                className="rings-guide-r1"
+                cx={0}
+                cy={0}
+                r={displayRing.r1 * (0.88 + 0.12 * orbitOpacity)}
+                vectorEffect="non-scaling-stroke"
+              />
+              {displayRing.hasRing2 ? (
+                <circle
+                  className="rings-guide-r2"
+                  cx={0}
+                  cy={0}
+                  r={displayRing.r2 * (0.9 + 0.1 * orbitOpacity)}
+                  vectorEffect="non-scaling-stroke"
+                />
+              ) : null}
+              <text
+                className="rings-guide-tag"
+                x={Math.cos(displayRing.guideGapAngle) * (displayRing.r1 + 12 * Math.min(1.5, invScale))}
+                y={Math.sin(displayRing.guideGapAngle) * (displayRing.r1 + 12 * Math.min(1.5, invScale))}
+                textAnchor={Math.cos(displayRing.guideGapAngle) >= 0 ? "start" : "end"}
+                style={{ fontSize: `${(9.5 * Math.min(1.6, invScale)).toFixed(1)}px` }}
+              >
+                1-HOP
+              </text>
+              {displayRing.hasRing2 ? (
+                <text
+                  className="rings-guide-tag rings-guide-tag-outer"
+                  x={Math.cos(displayRing.guideGapAngle) * (displayRing.r2 + 12 * Math.min(1.5, invScale))}
+                  y={Math.sin(displayRing.guideGapAngle) * (displayRing.r2 + 12 * Math.min(1.5, invScale))}
+                  textAnchor={Math.cos(displayRing.guideGapAngle) >= 0 ? "start" : "end"}
+                  style={{ fontSize: `${(9.5 * Math.min(1.6, invScale)).toFixed(1)}px` }}
+                >
+                  2-HOP
+                </text>
+              ) : null}
+            </g>
+          ) : null}
+
+          {/* Layer 3: Focused Curved Bezier Spokes & Luminous Emerald / Amber Paths */}
+          {displayRing && orbitOpacity > 0.02 ? (
+            <g className="rings-fg-links" style={{ opacity: orbitOpacity.toFixed(3) }}>
+              {displayRing.activeEdges.map((ae) => {
+                const pa = posOf(ae.from);
+                const pb = posOf(ae.to);
+                const { d } = quadCurvePath(pa.x, pa.y, pb.x, pb.y, ae.bend);
+
+                const chatLit =
+                  highlights !== null && highlights.has(ae.from) && highlights.has(ae.to);
+                const chatActive = Boolean(
+                  chatLit &&
+                    chatFocusId &&
+                    (ae.from === chatFocusId || ae.to === chatFocusId),
+                );
+                const chatCold = highlights !== null && !chatLit && !chatActive;
+
+                const hoverLit =
+                  hot !== null &&
+                  ((hotNeighbors.has(ae.from) && hotNeighbors.has(ae.to)) &&
+                    (ae.from === hot || ae.to === hot || ae.hop === 1));
+                const isLiveHighlight =
+                  ae.health === "active" && (ae.pulse || hoverLit || chatLit || chatActive);
+                const nodeA = obsidian.byId.get(ae.from)!;
+                const nodeB = obsidian.byId.get(ae.to)!;
+                const typeCold =
+                  focusType !== null && nodeA.type !== focusType && nodeB.type !== focusType;
+
+                const cold =
+                  chatCold ||
+                  (hot !== null && !hoverLit && highlights === null) ||
+                  (typeCold && !chatLit && !hoverLit);
+
+                return (
+                  <g key={ae.key}>
+                    {isLiveHighlight && !cold ? (
+                      <path
+                        d={d}
+                        className="rings-fg-glow"
+                        vectorEffect="non-scaling-stroke"
+                        filter={dark ? `url(#${uid}-glow-emerald)` : undefined}
+                      />
+                    ) : null}
+                    <path
+                      d={d}
+                      className="rings-link rings-fg-link"
+                      vectorEffect="non-scaling-stroke"
+                      data-hop={String(ae.hop)}
+                      data-status={ae.health}
+                      data-live-path={(ae.pulse && ae.health === "active") || undefined}
+                      data-lit={hoverLit || undefined}
+                      data-chat-lit={chatLit || undefined}
+                      data-chat-active={chatActive || undefined}
+                      data-cold={cold || undefined}
+                    />
+                  </g>
+                );
+              })}
+            </g>
+          ) : null}
+
+          {/* Layer 4A: Animated Gliding Emerald Pulse Beads on Live Ring Paths */}
+          {displayRing && morphSettled && !still && highlights === null ? (
             <g className="rings-signals" aria-hidden>
-              {signalPulses.map((sig, idx) => (
-                <g key={`sig-${sig.key}`}>
+              {displayRing.activeEdges
+                .filter((ae) => ae.pulse && ae.health === "active")
+                .map((ae, idx) => {
+                  const pa = posOf(ae.from);
+                  const pb = posOf(ae.to);
+                  const { d } = quadCurvePath(pa.x, pa.y, pb.x, pb.y, ae.bend);
+                  const dur = ae.hop === 1 ? "2.4s" : "2.9s";
+                  const begin = `${((idx * 0.43) % 2.1).toFixed(2)}s`;
+                  const rScale = Math.min(1.5, invScale);
+                  return (
+                    <g key={`ring-pulse-${ae.key}`}>
+                      <circle r={7.2 * rScale} fill={`url(#${uid}-bead-grad)`}>
+                        <animateMotion dur={dur} begin={begin} repeatCount="indefinite" path={d} />
+                      </circle>
+                      <circle className="rings-bead-core" r={2.3 * rScale}>
+                        <animateMotion dur={dur} begin={begin} repeatCount="indefinite" path={d} />
+                      </circle>
+                    </g>
+                  );
+                })}
+            </g>
+          ) : null}
+
+          {/* Layer 4B: Animated Glowing Emerald Signal Dots for Live GraphChat Traversal */}
+          {chatSignalPulses.length > 0 ? (
+            <g className="rings-signals" aria-hidden>
+              {chatSignalPulses.map((sig, idx) => (
+                <g key={`chat-sig-${sig.key}`}>
                   <circle
                     className={sig.strong ? "rings-signal-dot rings-signal-strong" : "rings-signal-dot"}
-                    r={(sig.strong ? 4.2 : 2.8) * Math.min(1.6, invScale)}
-                    filter={sig.strong ? `url(#${uid}-signal-glow)` : undefined}
+                    r={(sig.strong ? 4.4 : 2.9) * Math.min(1.55, invScale)}
+                    filter={sig.strong ? `url(#${uid}-glow-emerald)` : undefined}
                   >
                     <animateMotion
                       dur={sig.strong ? "0.72s" : "1.35s"}
@@ -1719,7 +2315,7 @@ export default function Rings({
                   {sig.strong ? (
                     <circle
                       className="rings-signal-dot rings-signal-strong"
-                      r={3.2 * Math.min(1.6, invScale)}
+                      r={3.2 * Math.min(1.55, invScale)}
                       opacity={0.78}
                     >
                       <animateMotion
@@ -1735,127 +2331,284 @@ export default function Rings({
             </g>
           ) : null}
 
-          {/* All visible memory nodes (100% of snapshot in All mode) */}
+          {/* Layer 5: All Memory Nodes (100% of snapshot — background & focused smoothly interpolated) */}
           <g className="rings-nodes">
-            {visibleNodes.map((node) => {
-              const dim = isNodeDim(node);
-              const isHot = hot === node.id;
-              const isFront = front === node.id;
+            {obsidian.nodes.map((node) => {
+              const pos = posOf(node.id);
+              const ring = displayRing && m > 0.02 ? (displayRing.ringOf.get(node.id) ?? -1) : -1;
+              const isFocusedCenter = ring === 0;
+              const isRingMember = ring >= 0;
+
               const chat = highlights?.get(node.id);
               const isChatFocus = chatFocusId === node.id;
               const chatRecent = Boolean(chat && chat.at > 0 && nowMs - chat.at < CHAT_HOP_PULSE_MS);
               const pulseAt = livePulses?.get(node.id);
               const pulsing = pulseAt !== undefined && nowMs - pulseAt < LIVE_PULSE_DURATION_MS;
               const isTeam = Boolean(teamIds?.has(node.id));
+              const isHot = hot === node.id;
+              const isNeighborHot = hot !== null && hotNeighbors.has(node.id);
+              const isTypeMatch = focusType !== null && node.type === focusType;
+              const typeDim = focusType !== null && !isTypeMatch && !isHot && !isChatFocus;
 
-              const r = node.r;
-              const haloRadius =
-                node.depth === 0 ? r + 9 : node.depth === 1 ? r + 3.5 : r + 2.6;
+              // Determine visual opacity cleanly across rest, morph, hover, type filter, and chat states.
+              let nodeOpacity = isRingMember ? 1 : bgRecede;
+              if (highlights !== null) {
+                nodeOpacity = chat || isChatFocus ? 1 : 0.14;
+              } else if (typeDim) {
+                nodeOpacity *= 0.18;
+              } else if (hot !== null && !isNeighborHot && !isFocusedCenter) {
+                nodeOpacity *= m > 0.2 ? 0.42 : 0.36;
+              }
+              if (isHot || isChatFocus || (chat && highlights !== null)) {
+                nodeOpacity = 1;
+              }
+
+              // Interpolate node visual size smoothly between Obsidian dot and Orbital star.
+              const targetR =
+                ring === 0
+                  ? 7.2
+                  : ring === 1
+                    ? node.health === "review"
+                      ? 5.0
+                      : 4.8
+                    : ring === 2
+                      ? 3.5
+                      : node.restR;
+              const r = node.restR + (targetR - node.restR) * (isRingMember ? m : 0);
+              const hitR = Math.max(r + 8, 12 * Math.min(1.5, invScale));
+
+              const isLiveHighlightNode =
+                isRingMember &&
+                node.health === "active" &&
+                (ring === 0 ||
+                  node.vitality === "thriving" ||
+                  isHot ||
+                  (ring > 0 &&
+                    displayRing?.activeEdges.some(
+                      (ae) => ae.pulse && (ae.to === node.id || ae.from === node.id),
+                    )));
+
               const chatStroke = chat ? highlightInk(chat.state, dark) : undefined;
-              const showLabel = visibleLabelIds.has(node.id) && !isChatFocus;
+              const showLabel = visibleNodeLabelIds.has(node.id) && !isChatFocus;
 
-              const cos = Math.cos(node.angle);
-              const anchor =
-                node.depth === 0
-                  ? "middle"
-                  : cos > 0.25
-                    ? "start"
-                    : cos < -0.25
-                      ? "end"
-                      : "middle";
+              // Quadrant-aware label placement for Ring nodes; crisp side offset at rest.
+              let anchor: "start" | "end" | "middle" = "start";
+              let lx = r + 9;
+              let ly = 3.5;
+              let subAbove = false;
               const labelScale =
-                node.depth === 0 || isHot || Boolean(chat)
-                  ? Math.min(1.75, invScale)
-                  : Math.min(1.25, invScale);
-              const labelDist = r + 10 * labelScale;
-              const lx = node.depth === 0 ? 0 : Math.cos(node.angle) * labelDist;
-              const ly =
-                node.depth === 0 ? r + 20 * labelScale : Math.sin(node.angle) * labelDist + 3.5 * labelScale;
-              const baseFont =
-                node.depth === 0 ? 15 : node.depth === 1 ? 11.5 : 10.5;
+                isFocusedCenter || isHot || Boolean(chat)
+                  ? Math.min(1.55, invScale)
+                  : Math.min(1.22, invScale);
+
+              if (isFocusedCenter && m > 0.25) {
+                anchor = "middle";
+                lx = 0;
+                ly = 31 * labelScale;
+              } else if (ring > 0 && displayRing && m > 0.25) {
+                const ang = displayRing.angleOf.get(node.id) ?? 0;
+                const cosA = Math.cos(ang);
+                const sinA = Math.sin(ang);
+                const isTop = sinA < -0.82;
+                const isBottom = sinA > 0.82;
+                const pad = (ring === 1 ? 14 : 13) * labelScale;
+                if (isTop) {
+                  anchor = "middle";
+                  lx = 0;
+                  ly = -pad - 2;
+                  subAbove = true;
+                } else if (isBottom) {
+                  anchor = "middle";
+                  lx = 0;
+                  ly = pad + 8 * labelScale;
+                } else if (cosA >= 0) {
+                  anchor = "start";
+                  lx = pad;
+                  ly = (ring === 1 ? (sinA >= 0 ? 10 : -4) : 3.5) * labelScale;
+                } else {
+                  anchor = "end";
+                  lx = -pad;
+                  ly = (ring === 1 ? (sinA >= 0 ? 10 : -4) : 3.5) * labelScale;
+                }
+              }
+
+              const baseFont = isFocusedCenter ? 14.5 : ring === 1 ? 12.2 : ring === 2 ? 11.2 : 11.5;
               const fontSize = baseFont * labelScale;
 
               return (
                 <g
                   key={node.id}
-                  className={node.kind === "tree" ? "rings-node" : "rings-node rings-island"}
-                  transform={`translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`}
-                  data-depth={node.depth}
-                  data-kind={node.kind}
+                  className="rings-node"
+                  transform={`translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)})`}
+                  style={
+                    {
+                      opacity: nodeOpacity.toFixed(3),
+                      "--ring-type-color": typeColor(node.type, dark),
+                    } as CSSProperties
+                  }
+                  data-ring={ring}
                   data-status={node.health}
-                  data-dim={dim || undefined}
+                  data-hub={node.isFeaturedHub || undefined}
+                  data-orphan={node.isOrphan || undefined}
                   data-hot={isHot || undefined}
-                  data-front={isFront || undefined}
+                  data-type-match={isTypeMatch || undefined}
                   data-chat-focus={isChatFocus || undefined}
-                  style={{ "--ring-node-color": typeColor(node.type, dark) } as CSSProperties}
                   tabIndex={0}
                   role="button"
                   aria-label={
-                    node.depth === 0
-                      ? `${node.title}, ${node.type}, centre`
-                      : node.depth > 0
-                        ? `${node.title}, ${node.type}, ${node.depth} ${node.depth === 1 ? "hop" : "hops"} away`
-                        : node.clusterSize >= 2
-                          ? `${node.title}, ${node.type}, island cluster of ${node.clusterSize}`
-                          : `${node.title}, ${node.type}, unlinked memory`
+                    isFocusedCenter
+                      ? `${node.title}, ${node.type}, focused`
+                      : ring > 0
+                        ? `${node.title}, ${node.type}, ${ring} ${ring === 1 ? "hop" : "hops"} away`
+                        : `${node.title}, ${node.type}`
                   }
                   onPointerEnter={() => enter(node.id)}
                   onPointerLeave={leave}
                   onFocus={() => enter(node.id)}
                   onBlur={leave}
-                  onClick={() => press(node.id)}
+                  onClick={(event) => pressNode(node.id, event)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      press(node.id);
+                      pressNode(node.id, event);
                     }
                   }}
                 >
                   <g className="rings-mark">
-                    {/* Generous invisible hit target so outer nodes remain easy to click even zoomed out */}
-                    <circle className="rings-hit" r={Math.max(r + 6, 11 * Math.min(1.5, invScale))} />
-                    {node.depth === 0 ? (
-                      <circle
-                        className={
-                          node.health === "review" ? "rings-halo rings-halo-review" : "rings-halo"
-                        }
-                        r={haloRadius}
-                      />
-                    ) : node.health === "review" ? (
-                      <circle className="rings-status-review" r={haloRadius} />
-                    ) : node.kind === "orphan" ? (
-                      <circle className="rings-island-halo" r={haloRadius} />
+                    <circle className="rings-hit" r={hitR} />
+
+                    {/* Focal center star: precision double emerald (or amber review) ring + radial glow */}
+                    {isFocusedCenter && m > 0.15 ? (
+                      <>
+                        <circle
+                          r={26}
+                          fill={
+                            node.health === "review"
+                              ? `url(#${uid}-halo-amber)`
+                              : `url(#${uid}-halo-emerald)`
+                          }
+                        />
+                        <circle
+                          className={
+                            node.health === "review"
+                              ? "rings-center-ring rings-center-ring-review"
+                              : "rings-center-ring"
+                          }
+                          r={14.5}
+                        />
+                        <circle
+                          className={
+                            node.health === "review"
+                              ? "rings-dot rings-dot-review"
+                              : "rings-dot rings-dot-emerald"
+                          }
+                          r={r}
+                          filter={
+                            node.health === "active" && dark
+                              ? `url(#${uid}-glow-emerald)`
+                              : undefined
+                          }
+                        />
+                        {node.health === "active" ? (
+                          <circle className="rings-dot-core" r={3.0} />
+                        ) : null}
+                      </>
+                    ) : isRingMember && m > 0.15 ? (
+                      /* Ring 1 & Ring 2 orbital stars */
+                      <>
+                        {node.health === "review" ? (
+                          <>
+                            <circle r={r + 10} fill={`url(#${uid}-halo-amber)`} />
+                            <circle className="rings-status-review" r={r + 4.8} />
+                            <circle className="rings-dot rings-dot-review" r={r} />
+                          </>
+                        ) : isLiveHighlightNode ? (
+                          <>
+                            <circle r={r + 11} fill={`url(#${uid}-halo-emerald)`} />
+                            <circle className="rings-ring-halo rings-ring-halo-emerald" r={r + 4.2} />
+                            <circle
+                              className="rings-dot rings-dot-emerald"
+                              r={r}
+                              filter={dark ? `url(#${uid}-glow-emerald)` : undefined}
+                            />
+                            <circle className="rings-dot-core" r={1.9} />
+                          </>
+                        ) : (
+                          <>
+                            <circle
+                              className="rings-ring-halo"
+                              data-ring={ring}
+                              r={r + 3.2}
+                            />
+                            <circle
+                              className="rings-dot"
+                              data-ring={ring}
+                              r={r}
+                            />
+                          </>
+                        )}
+                      </>
                     ) : (
-                      <circle
-                        className="rings-status-ring"
-                        data-thriving={node.vitality === "thriving" || undefined}
-                        r={haloRadius}
-                      />
+                      /* Resting Obsidian galaxy star dots */
+                      <>
+                        {node.isFeaturedHub && node.health === "active" ? (
+                          <>
+                            <circle r={13} fill={`url(#${uid}-halo-emerald)`} />
+                            <circle className="rings-hub-ring" r={r + 3.6} />
+                          </>
+                        ) : null}
+                        {node.health === "review" ? (
+                          <circle className="rings-status-review" r={r + 3.6} />
+                        ) : null}
+                        {isTypeMatch ? (
+                          <circle className="rings-type-ring" r={r + 4.2} />
+                        ) : null}
+                        <circle
+                          className={
+                            node.health === "review"
+                              ? "rings-dot rings-dot-review"
+                              : node.isFeaturedHub
+                                ? "rings-dot rings-dot-emerald"
+                                : node.isOrphan
+                                  ? "rings-dot rings-dot-orphan"
+                                  : node.degree >= 3
+                                    ? "rings-dot rings-dot-bright"
+                                    : "rings-dot rings-dot-muted"
+                          }
+                          r={isHot ? r * 1.28 : r}
+                        />
+                      </>
                     )}
+
+                    {/* Team ownership subtle emerald ring in `All` scope */}
                     {isTeam && !chat ? (
-                      <circle className="rings-team-ring" r={haloRadius + 2.2} />
+                      <circle className="rings-team-ring" r={r + 6.5} />
                     ) : null}
+
+                    {/* Live SSE pulse ripple */}
                     {pulsing ? (
                       <>
-                        <circle className="rings-live-ring" r={haloRadius + 2.2} />
+                        <circle className="rings-live-ring" r={r + 6.5} />
                         <circle
                           key={`pulse-${pulseAt}`}
                           className="rings-live-ripple"
-                          r={haloRadius + 2.2}
+                          r={r + 6.5}
                         />
                       </>
                     ) : null}
+
+                    {/* Live GraphChat traversal highlight ring + pulsing active hop */}
                     {chat ? (
                       <circle
                         className="rings-chat"
-                        r={haloRadius + 2.6}
+                        r={r + 6.8}
                         stroke={chatStroke}
                       />
                     ) : null}
                     {isChatFocus ? (
                       <circle
                         className="rings-hop-ring"
-                        r={haloRadius + 5 * Math.min(1.5, invScale)}
+                        r={r + 10.5 * Math.min(1.45, invScale)}
                         style={
                           chat?.state === "cited" && chatStroke
                             ? { stroke: chatStroke }
@@ -1867,7 +2620,7 @@ export default function Rings({
                       <circle
                         key={`hop-${node.id}-${chat.at}`}
                         className="rings-hop-ripple"
-                        r={haloRadius + 3.5 * Math.min(1.5, invScale)}
+                        r={r + 8.5 * Math.min(1.45, invScale)}
                         style={
                           chat.state === "cited" && chatStroke
                             ? { stroke: chatStroke }
@@ -1875,25 +2628,50 @@ export default function Rings({
                         }
                       />
                     ) : null}
-                    <circle className="rings-dot" r={r} />
                   </g>
+
+                  {/* Crisp node label (for focused rings, hovered nodes, and chat highlights) */}
                   {showLabel ? (
-                    <text
-                      className={
-                        node.kind === "tree" ? "rings-label" : "rings-label rings-label-island"
-                      }
-                      x={lx}
-                      y={ly}
-                      textAnchor={anchor}
-                      data-depth={node.depth}
-                      data-struck={node.vitality === "superseded" || undefined}
+                    <g
+                      className="rings-label-group"
                       style={{
-                        fontSize: `${fontSize.toFixed(1)}px`,
-                        strokeWidth: `${(3.6 * labelScale).toFixed(1)}px`,
+                        opacity: (isRingMember && m > 0.15 ? orbitOpacity : 1).toFixed(3),
                       }}
                     >
-                      {trunc(node.title, node.depth === 0 ? 38 : node.depth === 1 ? 28 : 22)}
-                    </text>
+                      <text
+                        className="rings-label"
+                        x={lx}
+                        y={ly}
+                        textAnchor={anchor}
+                        data-ring={ring}
+                        data-live={isLiveHighlightNode || undefined}
+                        data-review={node.health === "review" || undefined}
+                        data-struck={node.vitality === "superseded" || undefined}
+                        style={{
+                          fontSize: `${fontSize.toFixed(1)}px`,
+                          strokeWidth:
+                            node.vitality === "superseded"
+                              ? "0px"
+                              : `${(3.8 * labelScale).toFixed(1)}px`,
+                        }}
+                      >
+                        {trunc(node.title, isFocusedCenter ? 36 : ring === 1 ? 26 : 22)}
+                      </text>
+                      {ring === 1 &&
+                      node.vitality &&
+                      REVIEW_VITALITY[node.vitality] &&
+                      m > 0.5 ? (
+                        <text
+                          className="rings-label-sub"
+                          x={lx}
+                          y={ly + (subAbove ? -13 : 12.5) * labelScale}
+                          textAnchor={anchor}
+                          style={{ fontSize: `${(9.5 * labelScale).toFixed(1)}px` }}
+                        >
+                          {REVIEW_VITALITY[node.vitality]!.toLowerCase()}
+                        </text>
+                      ) : null}
+                    </g>
                   ) : null}
                 </g>
               );
@@ -1902,13 +2680,37 @@ export default function Rings({
         </g>
       </svg>
 
-      {/* Crisp screen-space floating label on the currently visited live GraphChat hop node */}
+      {/* Quiet floating topic cluster labels at rest (zero boxes, soft muted typography) */}
+      {visibleClusterLabels.length > 0 && restLabelOpacity > 0.02 ? (
+        <div
+          className="rings-cluster-labels"
+          aria-hidden
+          style={{ opacity: restLabelOpacity.toFixed(3) }}
+        >
+          {visibleClusterLabels.map((cl) => (
+            <div
+              key={`cl-${cl.clusterId}`}
+              className="rings-cluster-label"
+              data-dim={(hot !== null || focusType !== null) || undefined}
+              style={{
+                left: `${cl.sx.toFixed(1)}px`,
+                top: `${cl.sy.toFixed(1)}px`,
+              }}
+            >
+              <span className="rings-cluster-name">{cl.title}</span>
+              <span className="rings-cluster-count">{cl.count}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Crisp screen-space floating HOP pill on the currently visited live GraphChat node */}
       {chatFocusNode && chatFocusHighlight && chatFocusScreen && chatFocusInView ? (
         <div
           className="rings-hop-pill"
           style={{
             left: clamp(chatFocusScreen.x, 96, width - 96),
-            top: clamp(chatFocusScreen.y - (chatFocusNode.r * cam.k + 28), 16, height - 120),
+            top: clamp(chatFocusScreen.y - 26, 16, height - 110),
           }}
         >
           <span
@@ -1921,8 +2723,8 @@ export default function Rings({
         </div>
       ) : null}
 
-      {/* Hover / Tour preview card */}
-      {hotNode && hotScreen && hotNode.depth !== 0 && !panning && !(width < 640 && hotNode.id === front) ? (
+      {/* Clean hover preview card */}
+      {hotNode && hotScreen && hotNode.id !== activeFocusId && !panning ? (
         <div
           className="rings-card"
           style={{
@@ -1932,9 +2734,9 @@ export default function Rings({
               Math.max(12, width - 256),
             ),
             top: clamp(
-              hotScreen.y < height / 2 ? hotScreen.y + 20 : hotScreen.y - 144,
+              hotScreen.y < height / 2 ? hotScreen.y + 20 : hotScreen.y - 138,
               12,
-              Math.max(12, height - 216),
+              Math.max(12, height - 208),
             ),
           }}
         >
@@ -1949,11 +2751,11 @@ export default function Rings({
               <span className="rings-card-status">{REVIEW_VITALITY[hotNode.vitality]}</span>
             ) : null}
             <span className="rings-card-hops">
-              {hotNode.depth > 0
-                ? `${hotNode.depth} hop${hotNode.depth > 1 ? "s" : ""}`
-                : hotNode.clusterSize >= 2
-                  ? `Island · ${hotNode.clusterSize}`
-                  : "Orphan"}
+              {hotRing > 0
+                ? `${hotRing} hop${hotRing > 1 ? "s" : ""}`
+                : hotNode.isOrphan
+                  ? "Unlinked"
+                  : `${hotNode.degree} ${hotNode.degree === 1 ? "link" : "links"}`}
             </span>
           </div>
           <div
@@ -1962,218 +2764,128 @@ export default function Rings({
           >
             {hotNode.title}
           </div>
-          {parentNode && hotNode.kind === "tree" && hotNode.predicate ? (
+          {hotParentNode && hotParentMeta && hotRing > 0 ? (
             <div className="rings-card-via">
-              {hotNode.outbound ? (
+              {hotParentMeta.outbound ? (
                 <>
-                  {trunc(parentNode.title, 26)} <b>{hotNode.predicate.replace(/_/g, " ")}</b> this
+                  {trunc(hotParentNode.title, 24)}{" "}
+                  <b>{hotParentMeta.predicate.replace(/_/g, " ")}</b> this
                 </>
               ) : (
                 <>
-                  this <b>{hotNode.predicate.replace(/_/g, " ")}</b> {trunc(parentNode.title, 26)}
+                  this <b>{hotParentMeta.predicate.replace(/_/g, " ")}</b>{" "}
+                  {trunc(hotParentNode.title, 24)}
                 </>
               )}
             </div>
-          ) : hotNode.kind !== "tree" ? (
-            <div className="rings-card-via">
-              {hotNode.clusterSize >= 2
-                ? `Disconnected cluster · ${hotNode.clusterSize} notes`
-                : "Unlinked memory"}
-            </div>
           ) : null}
-          <div className="rings-card-hint">Click to centre &amp; inspect</div>
+          <div className="rings-card-hint">
+            {activeFocusId ? "Click to re-center rings" : "Click to inspect rings"}
+          </div>
         </div>
       ) : null}
 
-      {/* Compact bottom bar: 1-hop tour + zoom (+ / − / Fit) + Near | All + rolling universe legend */}
-      <div className="rings-ctl" role="group" aria-label="Rings controls">
-        <div className="rings-ctl-top">
-          {legs.length > 1 ? (
-            <>
-              <div className="rings-ctl-nav">
-                <button
-                  type="button"
-                  className="rings-ctl-btn"
-                  onClick={() => step(-1)}
-                  aria-label="Previous 1-hop note"
-                >
-                  <ChevronLeft size={15} strokeWidth={2.2} />
-                </button>
-                <button
-                  type="button"
-                  className="rings-ctl-btn"
-                  data-main
-                  onClick={togglePlay}
-                  aria-label={playing ? "Pause 1-hop tour" : "Play 1-hop tour"}
-                >
-                  {playing ? (
-                    <Pause size={12} strokeWidth={2.4} fill="currentColor" />
-                  ) : (
-                    <Play size={12} strokeWidth={2.4} fill="currentColor" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="rings-ctl-btn"
-                  onClick={() => step(1)}
-                  aria-label="Next 1-hop note"
-                >
-                  <ChevronRight size={15} strokeWidth={2.2} />
-                </button>
-              </div>
-              <div className="rings-ctl-body">
-                <div className="rings-ctl-title" aria-live="polite">
-                  {chatFocusNode && chatFocusHighlight ? (
-                    <>
-                      <span className="rings-ctl-n">
-                        {CHAT_STATE_SHORT[chatFocusHighlight.state]}
-                      </span>
-                      {trunc(chatFocusNode.title, 28)}
-                    </>
-                  ) : frontNode ? (
-                    <>
-                      <span className="rings-ctl-n">{String(leg + 1).padStart(2, "0")}</span>
-                      {trunc(frontNode.title, 28)}
-                    </>
-                  ) : (
-                    <span className="rings-ctl-hint">Drag to pan · scroll to zoom</span>
-                  )}
-                </div>
-                <div className="rings-legs">
-                  {legs.slice(0, 32).map((id, k) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className="rings-leg"
-                      data-done={(leg >= 0 && k < leg) || undefined}
-                      data-on={k === leg || undefined}
-                      data-run={(playing && k === leg) || undefined}
-                      style={{ "--leg-ms": `${LEG_MS}ms` } as CSSProperties}
-                      aria-label={geo.placed.get(id)!.title}
-                      onClick={() => {
-                        setPlaying(false);
-                        focusTourNode(id);
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="rings-ctl-body rings-ctl-body-solo">
-              <div className="rings-ctl-title">
-                {chatFocusNode && chatFocusHighlight ? (
-                  <>
-                    <span className="rings-ctl-n">
-                      {CHAT_STATE_SHORT[chatFocusHighlight.state]}
-                    </span>
-                    {trunc(chatFocusNode.title, 30)}
-                  </>
-                ) : (
-                  <span className="rings-ctl-hint">{trunc(geo.placed.get(centre)!.title, 32)}</span>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="rings-zoom" role="group" aria-label="Zoom controls">
-            <button
-              type="button"
-              className="rings-ctl-btn rings-zoom-btn"
-              onClick={() => zoomBy(1 / 1.35)}
-              title="Zoom out (−)"
-              aria-label="Zoom out"
-            >
-              <Minus size={13} strokeWidth={2.2} />
-            </button>
-            <button
-              type="button"
-              className="rings-ctl-btn rings-zoom-btn rings-zoom-fit"
-              onClick={() => {
-                playTick(0.35);
-                chatCamInterruptedRef.current = false;
-                fitCurrent(true);
-              }}
-              title="Fit entire graph (0)"
-              aria-label="Fit entire graph"
-            >
-              <Maximize2 size={12} strokeWidth={2.1} />
-            </button>
-            <button
-              type="button"
-              className="rings-ctl-btn rings-zoom-btn"
-              onClick={() => zoomBy(1.35)}
-              title="Zoom in (+)"
-              aria-label="Zoom in"
-            >
-              <Plus size={13} strokeWidth={2.2} />
-            </button>
-          </div>
-
-          <div className="rings-seg" role="radiogroup" aria-label="Ring depth">
-            {(["near", "all"] as ViewScope[]).map((s) => {
-              const on = scope === s;
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  data-on={on || undefined}
-                  onClick={() => pickScope(s)}
-                >
-                  {on ? (
-                    <motion.span
-                      layoutId={`${uid}-hops-pill`}
-                      className="rings-seg-pill"
-                      transition={still ? { duration: 0 } : SETTLE}
-                    />
-                  ) : null}
-                  <span className="rings-seg-label">{s === "near" ? "Near" : "All"}</span>
-                </button>
-              );
-            })}
-          </div>
+      {/* Minimal Compact Bottom Bar: zoom (− / Fit / +), total memories readout, and `Full graph Esc` when focused */}
+      <div className="rings-ctl" role="group" aria-label="Graph controls">
+        <div className="rings-zoom" role="group" aria-label="Zoom controls">
+          <button
+            type="button"
+            className="rings-ctl-btn rings-zoom-btn"
+            onClick={() => zoomBy(1 / 1.35)}
+            title="Zoom out (−)"
+            aria-label="Zoom out"
+          >
+            <Minus size={13} strokeWidth={2.2} />
+          </button>
+          <button
+            type="button"
+            className="rings-ctl-btn rings-zoom-btn rings-zoom-fit"
+            onClick={() => {
+              playTick(0.35);
+              chatCamInterruptedRef.current = false;
+              fitCurrent(true);
+            }}
+            title="Fit graph (0)"
+            aria-label="Fit graph"
+          >
+            <Maximize2 size={12} strokeWidth={2.1} />
+          </button>
+          <button
+            type="button"
+            className="rings-ctl-btn rings-zoom-btn"
+            onClick={() => zoomBy(1.35)}
+            title="Zoom in (+)"
+            aria-label="Zoom in"
+          >
+            <Plus size={13} strokeWidth={2.2} />
+          </button>
         </div>
 
-        <div className="rings-legend" aria-label="Visible memory counts">
-          <span className="rings-stat">
-            <svg className="rings-key" width={11} height={11} viewBox="0 0 12 12" aria-hidden>
-              <circle className="rings-key-solid" cx={6} cy={6} r={4.5} />
-              <circle className="rings-key-dot" cx={6} cy={6} r={2} />
-            </svg>
-            <span>{scope === "all" ? "All" : "Near"}</span>
-            <RollingFig value={visibleCount} reducedMotion={still} />
-            <span>{visibleCount === 1 ? "note" : "notes"}</span>
-          </span>
-          <span className="rings-sep" aria-hidden>·</span>
-          <span className="rings-stat">
-            <span>1-hop</span>
-            <RollingFig value={hop1Count} reducedMotion={still} />
-          </span>
-          <span className="rings-sep" aria-hidden>·</span>
-          <span className="rings-stat" data-review={reviewCount > 0 || undefined}>
-            <svg className="rings-key" width={11} height={11} viewBox="0 0 12 12" aria-hidden>
-              <circle className="rings-key-review" cx={6} cy={6} r={4.5} />
-              <circle className="rings-key-dot-review" cx={6} cy={6} r={2} />
-            </svg>
-            <span>Review</span>
-            <RollingFig value={reviewCount} reducedMotion={still} />
-          </span>
-          {islandsCount > 0 ? (
+        <span className="rings-ctl-div" aria-hidden />
+
+        <div className="rings-stats" aria-label="Memory counts">
+          {ringMorph ? (
             <>
+              <span className="rings-stat">
+                <RollingFig value={ringMorph.ring1Count} reducedMotion={still} />
+                <span>direct</span>
+              </span>
+              {ringMorph.ring2Count > 0 ? (
+                <>
+                  <span className="rings-sep" aria-hidden>·</span>
+                  <span className="rings-stat">
+                    <RollingFig value={ringMorph.ring2Count} reducedMotion={still} />
+                    <span>2-hop</span>
+                  </span>
+                </>
+              ) : null}
               <span className="rings-sep" aria-hidden>·</span>
               <span className="rings-stat">
-                <svg className="rings-key" width={11} height={11} viewBox="0 0 12 12" aria-hidden>
-                  <circle className="rings-key-island" cx={6} cy={6} r={4.5} />
-                  <circle className="rings-key-dot" cx={6} cy={6} r={1.8} />
-                </svg>
-                <span>Islands</span>
-                <RollingFig value={islandsCount} reducedMotion={still} />
+                <RollingFig value={obsidian.nodes.length} reducedMotion={still} />
+                <span>total</span>
               </span>
             </>
-          ) : null}
+          ) : (
+            <>
+              <span className="rings-stat">
+                <RollingFig value={obsidian.nodes.length} reducedMotion={still} />
+                <span>{obsidian.nodes.length === 1 ? "memory" : "memories"}</span>
+              </span>
+              <span className="rings-sep" aria-hidden>·</span>
+              <span className="rings-stat">
+                <RollingFig value={obsidian.edges.length} reducedMotion={still} />
+                <span>{obsidian.edges.length === 1 ? "link" : "links"}</span>
+              </span>
+              {obsidian.reviewCount > 0 ? (
+                <>
+                  <span className="rings-sep" aria-hidden>·</span>
+                  <span className="rings-stat" data-review>
+                    <span className="rings-stat-dot rings-stat-dot-amber" aria-hidden />
+                    <RollingFig value={obsidian.reviewCount} reducedMotion={still} />
+                    <span>review</span>
+                  </span>
+                </>
+              ) : null}
+            </>
+          )}
         </div>
+
+        {activeFocusId ? (
+          <>
+            <span className="rings-ctl-div" aria-hidden />
+            <button
+              type="button"
+              className="rings-full-btn"
+              onClick={() => {
+                playTick(0.32);
+                onSelect(null);
+              }}
+            >
+              <span>Full graph</span>
+              <kbd className="rings-kbd">Esc</kbd>
+            </button>
+          </>
+        ) : null}
       </div>
     </div>
   );

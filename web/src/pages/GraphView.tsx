@@ -641,12 +641,15 @@ export function GraphView({
     .filter((text) => text.trim().length > 3 && !/^-+$/.test(text.trim()));
 
   return (
-    <div ref={containerRef} className="graph-stage relative h-full w-full overflow-hidden bg-background text-foreground">
+    <div
+      ref={containerRef}
+      className={`graph-stage relative h-full w-full overflow-hidden text-foreground ${dark ? "bg-[#07080a]" : "bg-background"}`}
+    >
       {snapshot ? (
         <Rings
           ref={ringsRef}
           snapshot={snapshot}
-          centreId={selectedId}
+          focusNodeId={selectedId}
           width={canvasWidth}
           height={canvasHeight}
           dark={dark}
@@ -659,7 +662,7 @@ export function GraphView({
           livePulses={livePulses}
           livePulseVersion={livePulseVersion}
           onHover={setHoverId}
-          onSelect={(id) => selectNode(id)}
+          onSelect={selectNode}
         />
       ) : (
         <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
