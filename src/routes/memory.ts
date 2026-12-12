@@ -14,9 +14,12 @@ import {
 } from "../contracts.js";
 import { EdgeValidityConflictError, type GraphStore } from "../graphCore.js";
 import { publishLiveEvent } from "../liveEvents.js";
+import type { TroveService } from "../troveService.js";
 
 export type MemoryRouteDeps = {
   store: GraphStore;
+  /** Optional hook-bearing service facade (policy, idempotency, receipts). */
+  service?: TroveService;
   authorizeRequest: (headers: Headers, scopes: TroveScope[]) => Promise<AuthContext | Response>;
   assertRoomToWrite: (
     auth: AuthContext | undefined,
@@ -60,7 +63,7 @@ async function withEdgeValidityConflict<T>(
 }
 
 export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
-  const { store, authorizeRequest, assertRoomToWrite, assertRoomToRecall, onForgetTombstoned } = deps;
+  const { store, service, authorizeRequest, assertRoomToWrite, assertRoomToRecall, onForgetTombstoned } = deps;
   const router = new Hono();
 
   router.post("/v1/search", async (context) => {
@@ -92,6 +95,9 @@ export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
     const input = await parseJsonOrThrow(context.req.json(), recallInputSchema);
     await assertRoomToRecall(auth);
     const op = operationContextFromAuth(auth);
+    if (service) {
+      return context.json(await service.recall(input, op));
+    }
     const result = await store.recall(input, op);
     publishLiveEvent(liveOwnerForOperation(op), {
       type: "recall",
@@ -118,15 +124,18 @@ export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
     if (auth instanceof Response) return auth;
     const input = await parseJsonOrThrow(context.req.json(), linkInputSchema);
     const op = operationContextFromAuth(auth);
-    const edge = await withEdgeValidityConflict(context, () => store.link(input, op));
+    const edge = await withEdgeValidityConflict(context, () =>
+      service ? service.connect(input, op) : store.link(input, op));
     if (edge instanceof Response) return edge;
     if (!edge) return context.json({ error: "Unable to resolve link endpoints" }, 404);
-    publishLiveEvent(liveOwnerForOperation(op), {
-      type: "link",
-      actorId: auth.actorId,
-      nodeIds: [edge.fromNodeId, edge.toNodeId],
-      title: edge.predicate,
-    });
+    if (!service) {
+      publishLiveEvent(liveOwnerForOperation(op), {
+        type: "link",
+        actorId: auth.actorId,
+        nodeIds: [edge.fromNodeId, edge.toNodeId],
+        title: edge.predicate,
+      });
+    }
     return context.json({ edge }, 201);
   });
 
@@ -136,6 +145,14 @@ export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
     const input = await parseJsonOrThrow(context.req.json(), rememberInputSchema);
     await assertRoomToWrite(auth, { space: input.space, revises: !!(input.nodeId || input.slug) });
     const op = operationContextFromAuth(auth);
+    if (service) {
+      const result = await service.remember(
+        input,
+        op,
+        input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : undefined,
+      );
+      return context.json(result, 201);
+    }
     const result = await remember(store, input, op);
     publishLiveEvent(liveOwnerForOperation(op, result.space ?? input.space), {
       type: "remember",
@@ -151,24 +168,26 @@ export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
     if (auth instanceof Response) return auth;
     const input = await parseJsonOrThrow(context.req.json(), forgetInputSchema);
     const op = operationContextFromAuth(auth);
-    const result = await forget(store, input, op);
+    const result = service ? await service.forget(input, op) : await forget(store, input, op);
     if (!result.dryRun) {
       if (result.tombstoned > 0) {
         onForgetTombstoned?.(auth);
       }
-      const affectedIds = [
-        ...result.nodes.map((node) => node.nodeId),
-        ...result.edges.flatMap((edge) =>
-          [edge.fromNodeId, edge.toNodeId].filter((id): id is string => Boolean(id)),
-        ),
-      ];
-      publishLiveEvent(liveOwnerForOperation(op), {
-        type: "forget",
-        actorId: auth.actorId,
-        nodeIds: affectedIds,
-        count: result.tombstoned + result.retired,
-        title: result.nodes[0]?.title ?? null,
-      });
+      if (!service) {
+        const affectedIds = [
+          ...result.nodes.map((node) => node.nodeId),
+          ...result.edges.flatMap((edge) =>
+            [edge.fromNodeId, edge.toNodeId].filter((id): id is string => Boolean(id)),
+          ),
+        ];
+        publishLiveEvent(liveOwnerForOperation(op), {
+          type: "forget",
+          actorId: auth.actorId,
+          nodeIds: affectedIds,
+          count: result.tombstoned + result.retired,
+          title: result.nodes[0]?.title ?? null,
+        });
+      }
     }
     return context.json(result);
   });

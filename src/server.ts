@@ -169,6 +169,33 @@ import { createClerkClient } from "@clerk/backend";
 import { createHealthRouter } from "./routes/health.js";
 import { createGraphRouter, dashboardScope } from "./routes/graph.js";
 import { createMemoryRouter, liveOwnerForOperation, parseJsonOrThrow } from "./routes/memory.js";
+import { createPolicyRouter } from "./routes/policy.js";
+import { createReceiptsRouter } from "./routes/receipts.js";
+import { createGraduatedSkillsRouter } from "./routes/skills.js";
+import {
+  InMemoryGraduatedSkillStore,
+  PgGraduatedSkillStore,
+  type GraduatedSkillStore,
+} from "./graduatedSkills.js";
+import {
+  createReceiptAndIdempotencyHooks,
+  InMemoryReceiptStore,
+  PgReceiptStore,
+  type RecallReceiptStore,
+} from "./receipts.js";
+import {
+  composeTroveHooks,
+  createTroveService,
+  type TroveServiceHooks,
+} from "./troveService.js";
+import {
+  createPolicyHooks,
+  InMemoryPolicyStore,
+  PgPolicyStore,
+  PolicyViolationError,
+  seedPolicyFromFile,
+  type WorkspacePolicyStore,
+} from "./workspacePolicy.js";
 
 const KB = 1024;
 const MB = 1024 * 1024;
@@ -324,6 +351,9 @@ export type CreateAppDeps = {
   mcpSkills?: Awaited<ReturnType<typeof loadMcpSkillCatalog>>;
   clerkBackend?: ReturnType<typeof createClerkClient> | null;
   rateLimiter?: RateLimiter;
+  policyStore?: WorkspacePolicyStore;
+  receiptStore?: RecallReceiptStore;
+  graduatedSkillStore?: GraduatedSkillStore;
   onMcpHandler?: (handler: ReturnType<typeof createMcpHandler>) => void;
 };
 
@@ -350,6 +380,30 @@ export function createApp(deps: CreateAppDeps): Hono {
   const clerkBackend = deps.clerkBackend ?? null;
   const rateLimiter = deps.rateLimiter ?? new RateLimiter();
   const getAuthMode = deps.resolveAuthMode ?? (() => resolveAuthMode(process.env, authResolvers));
+
+  const pgPool = store instanceof PgGraphStore ? store.getPool() : undefined;
+  const policyStore: WorkspacePolicyStore = deps.policyStore
+    ?? (pgPool ? new PgPolicyStore(pgPool) : new InMemoryPolicyStore());
+  const receiptStore: RecallReceiptStore = deps.receiptStore
+    ?? (pgPool ? new PgReceiptStore(pgPool) : new InMemoryReceiptStore());
+  const graduatedSkillStore: GraduatedSkillStore = deps.graduatedSkillStore
+    ?? (pgPool ? new PgGraduatedSkillStore(pgPool) : new InMemoryGraduatedSkillStore());
+
+  const utilityCountsHook: TroveServiceHooks = {
+    beforeRecall(ctx) {
+      const scope = ownerScope(ctx.context);
+      const ownerId = scope.scoped ? scope.ownerId : null;
+      ctx.meta.loadUtilityCounts = (nodeIds: string[]) => receiptStore.getUtilityCounts(ownerId, nodeIds);
+    },
+  };
+  const service = createTroveService(
+    store,
+    composeTroveHooks(
+      createPolicyHooks(policyStore),
+      createReceiptAndIdempotencyHooks(receiptStore),
+      utilityCountsHook,
+    ),
+  );
 
   let mcpSkillsPromise: Promise<Awaited<ReturnType<typeof loadMcpSkillCatalog>>> | null = null;
   const getMcpSkills = () => {
@@ -580,6 +634,10 @@ export function createApp(deps: CreateAppDeps): Hono {
         era: ctx.era,
         tasks: taskStore !== null,
         skills: mcpSkills,
+        policyStore,
+        receiptStore,
+        graduatedSkillStore,
+        service,
         beforeWrite: (write) => assertRoomToWrite(authContext, write),
         afterImport: ({ space, importBytes }) => recordImportAdded(authContext, space, importBytes),
         beforeRecall: () => assertRoomToRecall(authContext),
@@ -693,11 +751,12 @@ app.use("/mcp", cors({
   exposeHeaders: ["mcp-session-id", "mcp-protocol-version"],
 }));
 
-// Mount modular domain routers (health/readiness, graph/events, core memory CRUD).
+// Mount modular domain routers (health/readiness, graph/events, core memory CRUD, Wave 2 policy/receipts/skills).
 app.route("/", createHealthRouter({ store, driver, authorizeRequest, resolveAuthMode: getAuthMode }));
 app.route("/", createGraphRouter({ store, authorizeRequest }));
 app.route("/", createMemoryRouter({
   store,
+  service,
   authorizeRequest,
   assertRoomToWrite,
   assertRoomToRecall,
@@ -707,6 +766,9 @@ app.route("/", createMemoryRouter({
     }
   },
 }));
+app.route("/", createPolicyRouter({ policyStore, authorizeRequest }));
+app.route("/", createReceiptsRouter({ store, receiptStore, authorizeRequest }));
+app.route("/", createGraduatedSkillsRouter({ graduatedSkillStore, authorizeRequest }));
 
 // OAuth 2.0 Protected Resource Metadata (RFC 9728). Browser MCP connectors
 // (claude.ai) read this to discover the Clerk authorization server. Served at
@@ -776,6 +838,9 @@ app.all("/mcp", async (context) => {
 // through to Hono's default handler as a bare 500 and the caller never saw
 // which field was wrong. Auth errors keep their own status codes above.
 app.onError((error, context) => {
+  if (error instanceof PolicyViolationError) {
+    return context.json(error.toJSON(), 422);
+  }
   if (error instanceof TeamSpaceError) return context.json({ error: error.code, message: error.message }, 400);
   if (error instanceof RateLimitError) {
     const { result } = error;
@@ -1212,15 +1277,12 @@ app.post("/v1/ingest", async (context) => {
   const importBytes = Buffer.byteLength(input.contentText, "utf8");
   await assertRoomToWrite(auth, { space: input.space, revises: false, importBytes });
   const op = operationContextFromAuth(auth);
-  const result = await ingest(store, input, op);
+  const result = await service.ingest(
+    input,
+    op,
+    input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : undefined,
+  );
   recordImportAdded(auth, input.space, importBytes);
-  publishLiveEvent(liveOwnerForOperation(op, input.space), {
-    type: "ingest",
-    actorId: auth.actorId,
-    nodeIds: [],
-    title: result.source.title,
-    count: result.textUnits.length,
-  });
   return context.json(result, 201);
 });
 
@@ -2013,6 +2075,24 @@ export async function startServer(): Promise<void> {
     ? createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY })
     : null;
 
+  const policyStore: WorkspacePolicyStore = sharedPool
+    ? new PgPolicyStore(sharedPool)
+    : new InMemoryPolicyStore();
+  const receiptStore: RecallReceiptStore = sharedPool
+    ? new PgReceiptStore(sharedPool)
+    : new InMemoryReceiptStore();
+  const graduatedSkillStore: GraduatedSkillStore = sharedPool
+    ? new PgGraduatedSkillStore(sharedPool)
+    : new InMemoryGraduatedSkillStore();
+
+  const policyFile = process.env.TROVE_POLICY_FILE?.trim();
+  if (policyFile) {
+    const seeded = await seedPolicyFromFile(policyStore, null, policyFile);
+    console.log(
+      `[policy] seeded workspace policy from ${policyFile} (enforcement: ${seeded.policy.enforcement ?? "nudge"}).`,
+    );
+  }
+
   let mcpHandler: ReturnType<typeof createMcpHandler> | null = null;
   const app = createApp({
     store,
@@ -2028,6 +2108,9 @@ export async function startServer(): Promise<void> {
     taskStore,
     mcpSkills,
     clerkBackend,
+    policyStore,
+    receiptStore,
+    graduatedSkillStore,
     onMcpHandler: (handler) => {
       mcpHandler = handler;
     },

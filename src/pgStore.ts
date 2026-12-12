@@ -85,8 +85,8 @@ import {
   type ProjectResult,
   type ReadResult,
   type RefreshEmbeddingsResult,
+  type RecallCallOptions,
   type RecallResult,
-  type RecallTrace,
   type SearchResult,
   type TextQuoteMatch,
   type TopicBriefCacheEntry,
@@ -1951,7 +1951,7 @@ export class PgGraphStore implements GraphStore {
     }
   }
 
-  async recall(input: RecallInput, context?: GraphOperationContext, options: { onTrace?: RecallTrace } = {}): Promise<RecallResult> {
+  async recall(input: RecallInput, context?: GraphOperationContext, options: RecallCallOptions = {}): Promise<RecallResult> {
     return performRecall(this, input, context, { reranker: this.reranker, ...options });
   }
 

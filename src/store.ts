@@ -104,8 +104,8 @@ import {
   type NeighborhoodResult,
   type ProjectResult,
   type ReadResult,
+  type RecallCallOptions,
   type RecallResult,
-  type RecallTrace,
   type SearchResult,
   type TextQuoteMatch,
 } from "./graphCore.js";
@@ -941,7 +941,7 @@ export class InMemoryGraphStore implements GraphStore {
     }, context);
   }
 
-  recall(input: RecallInput, context?: GraphOperationContext, options: { onTrace?: RecallTrace } = {}): Promise<RecallResult> {
+  recall(input: RecallInput, context?: GraphOperationContext, options: RecallCallOptions = {}): Promise<RecallResult> {
     return performRecall(this, input, context, { reranker: this.reranker, ...options });
   }
 
