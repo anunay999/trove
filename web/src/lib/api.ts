@@ -995,3 +995,51 @@ export const deleteCleanupSources = (
   sendJson<{ deleted: number; freedBytes: number }>("/v1/cleanup/delete-sources", {
     body: { sourceIds },
   });
+
+// ---- Immutable recall receipts & causal replay (src/receipts.ts) --------------
+
+export type RecallOutcomeStatus = "pending" | "helped" | "mixed" | "misled";
+
+export type RecallReceiptSummary = {
+  id: string;
+  ownerId: string;
+  actorId: string | null;
+  query: string;
+  asOf: string;
+  scope: string;
+  tokenBudget: number | null;
+  atomIds: string[];
+  revisionIds: Record<string, string>;
+  edgeIds: string[];
+  scores: Record<string, number>;
+  outcomeStatus: RecallOutcomeStatus;
+  createdAt: string;
+};
+
+export type RecallReplaySupersededAtom = {
+  nodeId: string;
+  slug: string;
+  title: string;
+  replacedByTitle?: string;
+  replacedByNodeId?: string;
+};
+
+export type RecallReplayRevisedAtom = {
+  nodeId: string;
+  slug: string;
+  title: string;
+  thenRevisionId: string;
+  nowRevisionId: string;
+};
+
+export type RecallReplay = {
+  receipt: RecallReceiptSummary;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  supersededNow: RecallReplaySupersededAtom[];
+  revisedSince?: RecallReplayRevisedAtom[];
+};
+
+export function fetchRecallReceipt(id: string, signal?: AbortSignal): Promise<RecallReplay> {
+  return getJson<RecallReplay>(`/v1/receipts/${encodeURIComponent(id)}`, signal);
+}

@@ -75,6 +75,7 @@ export const graphNodeSchema = z.object({
   updatedAt: z.string(),
   accessCount: z.number().int().min(0),
   lastAccessedAt: z.string().nullable(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 // Why an edge stopped being believed. Exactly one of these is recorded
@@ -246,6 +247,9 @@ export const ingestInputSchema = z.object({
   storageUri: z.string().min(1).optional(),
   mimeType: z.string().min(1).optional(),
   byteSize: z.number().int().min(0).optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional().describe(
+    "Optional caller-supplied idempotency key so retries replay the original ingest result safely.",
+  ),
 });
 
 export const evidenceRefSchema = z.object({
@@ -302,6 +306,12 @@ export const rememberInputSchema = z.object({
   space: writeSpaceSchema.optional(),
   inferred: z.boolean().optional().describe(
     "Set true when saving an explicit ungrounded synthesis or agent inference without a source citation.",
+  ),
+  kind: z.string().trim().min(1).max(64).optional().describe(
+    "Optional domain subtype registered in workspace policy (persisted in node metadata.kind).",
+  ),
+  idempotencyKey: z.string().trim().min(1).max(128).optional().describe(
+    "Optional caller-supplied idempotency key so retries replay the original write result safely.",
   ),
 });
 
@@ -470,6 +480,7 @@ export const eventFeedInputSchema = z.object({
   order: z.enum(["asc", "desc"]).optional(),
 }).default({ limit: 100 });
 
+export type NodeType = z.infer<typeof nodeTypeSchema>;
 export type GraphSource = z.infer<typeof graphSourceSchema>;
 export type TextUnit = z.infer<typeof textUnitSchema>;
 export type GraphNode = z.infer<typeof graphNodeSchema>;

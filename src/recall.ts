@@ -14,10 +14,11 @@ import type {
   RecallEvidence,
   RecallNode,
   RecallCitation,
-  RecallResult,
+  RecallResult as GraphCoreRecallResult,
   RecallTrace,
   RecallTraceEvent,
 } from "./graphCore.js";
+import { computeLaplaceUtilityPrior, type UtilityCounts } from "./receipts.js";
 import { contentTerms, normalizeMatchToken, tokenizeForMatch } from "./queryNormalize.js";
 import {
   mmrOrder,
@@ -292,11 +293,27 @@ function renderRecallEvidence(unit: TextUnit, maxChars = 1200): string {
   return `> ${text} [source:${unit.sourceId}]\n`;
 }
 
+export type RecallUtilityCounts = Map<string, UtilityCounts>;
+
+export type RecallOptions = {
+  reranker?: Reranker | null;
+  onTrace?: RecallTrace;
+  utilityCounts?: RecallUtilityCounts | null;
+  loadUtilityCounts?: (
+    nodeIds: string[],
+  ) => Promise<RecallUtilityCounts | null | undefined> | RecallUtilityCounts | null | undefined;
+};
+
+export type RecallResult = GraphCoreRecallResult & {
+  receiptId?: string;
+  replayUrl?: string;
+};
+
 export async function performRecall(
   store: GraphStore,
   rawInput: RecallInput,
   context?: GraphOperationContext,
-  options: { reranker?: Reranker | null; onTrace?: RecallTrace } = {},
+  options: RecallOptions = {},
 ): Promise<RecallResult> {
   const parsed = recallInputSchema.parse(rawInput);
   // A retriever, and the root of its own trace when an agent calls recall over
@@ -335,7 +352,7 @@ async function performRecallInner(
   // `input.includeEvidence` as the boolean the schema guarantees.
   input: ReturnType<(typeof recallInputSchema)["parse"]>,
   context?: GraphOperationContext,
-  options: { reranker?: Reranker | null; onTrace?: RecallTrace } = {},
+  options: RecallOptions = {},
 ): Promise<RecallResult> {
   // A watcher never breaks the thing it watches: recall must return the same
   // pack whether or not anyone is listening, so a throwing observer is
@@ -449,6 +466,19 @@ async function performRecallInner(
     // Prefer more specific (shorter) pages when scores tie.
     (left.node.content?.length ?? 0) - (right.node.content?.length ?? 0) ||
     left.node.slug.localeCompare(right.node.slug);
+  const utilityCounts =
+    options.utilityCounts ??
+    (options.loadUtilityCounts && candidates.size > 0
+      ? await options.loadUtilityCounts([...candidates.keys()])
+      : null) ??
+    null;
+  const utilityPrior = (nodeId: string): number => {
+    if (!utilityCounts) return 0;
+    const counts = utilityCounts.get(nodeId);
+    if (!counts) return 0;
+    return computeLaplaceUtilityPrior(counts.helped, counts.misled);
+  };
+
   type Scored = Candidate & { score: number };
   const coverage = termCoverage(searchQuery, [...candidates.values()].map((candidate) => candidate.node));
   const blended = [...candidates.values()]
@@ -469,7 +499,8 @@ async function performRecallInner(
             BLEND.activation * activationScore(candidate.node, nowMs) +
             BLEND.degree * (candidate.degree / maxDegree)
           ) +
-          (candidate.hops === 0 ? BLEND.directHit : 0) -
+          (candidate.hops === 0 ? BLEND.directHit : 0) +
+          utilityPrior(candidate.node.id) -
           giantContentPenalty(candidate.node),
       };
     })
@@ -511,7 +542,8 @@ async function performRecallInner(
           //   so it cannot subsume this.
           score:
             RERANK_RELEVANCE_WEIGHT * (rerankScores.get(candidate.node.id) ?? 0) +
-            RERANK_ACTIVATION_WEIGHT * activationScore(candidate.node, nowMs) -
+            RERANK_ACTIVATION_WEIGHT * activationScore(candidate.node, nowMs) +
+            utilityPrior(candidate.node.id) -
             giantContentPenalty(candidate.node),
         }))
         .sort(byScore),

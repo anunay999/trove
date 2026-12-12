@@ -488,6 +488,10 @@ export type RecallResult = {
    */
   weakMatch: boolean;
   temporalScope?: RecallTemporalScope;
+  /** Immutable receipt ID stamped by Wave 2 recall receipt hooks (when enabled). */
+  receiptId?: string;
+  /** Deep-link to 1-click causal replay in the graph view (`/graph?receipt=<id>`). */
+  replayUrl?: string;
 };
 
 /**
@@ -516,6 +520,14 @@ export type RecallTraceEvent =
   | { stage: "ranked"; reranked: boolean; nodes: Array<{ node: GraphNode; score: number; hops: number }> };
 
 export type RecallTrace = (event: RecallTraceEvent) => void;
+
+export type RecallCallOptions = {
+  onTrace?: RecallTrace;
+  utilityCounts?: Map<string, { helped: number; misled: number }> | null;
+  loadUtilityCounts?: (
+    nodeIds: string[],
+  ) => MaybePromise<Map<string, { helped: number; misled: number }> | null | undefined>;
+};
 
 export type ProjectResult =
   | { format: "markdown"; content: string }
@@ -667,7 +679,7 @@ export type GraphStore = {
    * agent prefers the successor instead of reading two co-equal "truths".
    */
   supersededBy(nodeIds: string[], context?: GraphOperationContext): MaybePromise<Map<string, { byNodeId: string; byTitle: string }>>;
-  recall(input: RecallInput, context?: GraphOperationContext, options?: { onTrace?: RecallTrace }): MaybePromise<RecallResult>;
+  recall(input: RecallInput, context?: GraphOperationContext, options?: RecallCallOptions): MaybePromise<RecallResult>;
   link(input: LinkInput, context?: GraphOperationContext): MaybePromise<GraphEdge | null>;
   invalidateEdge(input: InvalidateEdgeInput, context?: GraphOperationContext): MaybePromise<GraphEdge | null>;
   capture(input: CaptureInput, context?: GraphOperationContext): MaybePromise<GraphNode>;

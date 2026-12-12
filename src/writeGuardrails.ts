@@ -2,6 +2,7 @@ import type { GraphEdge, GraphNode } from "./contracts.js";
 import type { GraphSnapshot } from "./graphCore.js";
 import { contentTerms, normalizeMatchToken } from "./queryNormalize.js";
 import { GIANT_CONTENT_CHARS } from "./retrievalPolicy.js";
+import type { ResolvedWorkspacePolicy } from "./workspacePolicy.js";
 
 /**
  * Pure, deterministic, zero-LLM write-time guardrails ("make creating a bad
@@ -136,6 +137,10 @@ export type RememberGuardrailsInput = {
   suggestedHubs?: SuggestedHub[] | undefined;
   /** True when at least one suggested hub matched this note lexically (title/summary overlap > 0). */
   hasLexicalHubMatch?: boolean | undefined;
+  /** Optional domain kind (`metadata.kind`) for policy kind-rule lookup. */
+  kind?: string | undefined;
+  /** Optional resolved Living Workspace Policy for anchors, kind defaults, and citation norms. */
+  policy?: ResolvedWorkspacePolicy | undefined;
 };
 
 export type RememberGuardrailsResult = {
@@ -162,6 +167,8 @@ export type ConnectGuardrailsInput = {
     replacedBySlug: string;
     replacedByTitle: string;
   } | null;
+  /** Optional resolved Living Workspace Policy for custom predicates and predicateAliases. */
+  policy?: ResolvedWorkspacePolicy | undefined;
 };
 
 export type ConnectGuardrailsResult = {
@@ -169,6 +176,8 @@ export type ConnectGuardrailsResult = {
   toDegree: number;
   supersededTargetWarning?: SupersededTargetWarning;
   predicateHint?: string;
+  /** Present when `policy.predicateAliases` maps `predicate` to a canonical target. */
+  normalizedPredicate?: string;
 };
 
 /**
@@ -208,7 +217,12 @@ export function trigramSimilarity(left: string, right: string): number {
 export function rankHubSuggestions(
   snapshot: Pick<GraphSnapshot, "nodes" | "edges">,
   queryText: string,
-  options: { excludeNodeId?: string; limit?: number } = {},
+  options: {
+    excludeNodeId?: string;
+    limit?: number;
+    policy?: ResolvedWorkspacePolicy | undefined;
+    kind?: string | undefined;
+  } = {},
 ): Array<{ hub: SuggestedHub; overlap: number }> {
   const limit = Math.max(1, options.limit ?? 3);
   const liveById = new Map<string, GraphNode>();
@@ -241,6 +255,11 @@ export function rankHubSuggestions(
   );
   if (hubs.length === 0) return [];
 
+  const policy = options.policy;
+  const kindSpec = options.kind && policy ? policy.kinds[options.kind.trim()] : undefined;
+  const defaultHubSlug = kindSpec?.defaultHub;
+  const anchorSet = policy?.anchorSet;
+
   const queryTerms = new Set(contentTerms(queryText).map(normalizeMatchToken));
 
   const ranked = hubs.map((hub) => {
@@ -257,16 +276,23 @@ export function rankHubSuggestions(
       const summaryOnlyHits = totalHits - titleHits;
       overlap = (titleHits * 2 + summaryOnlyHits) / (queryTerms.size * 2);
     }
+    const isDefaultHub = defaultHubSlug !== undefined && hub.slug === defaultHubSlug ? 1 : 0;
+    const isAnchor = anchorSet?.has(hub.slug) ? 1 : 0;
     return {
       hub,
       overlap,
+      isDefaultHub,
+      isAnchor,
+      effectiveScore: overlap + isAnchor * 0.25,
       degree: degree.get(hub.id) ?? 0,
     };
   });
 
   ranked.sort(
     (left, right) =>
-      right.overlap - left.overlap ||
+      right.isDefaultHub - left.isDefaultHub ||
+      right.effectiveScore - left.effectiveScore ||
+      right.isAnchor - left.isAnchor ||
       right.degree - left.degree ||
       right.hub.accessCount - left.hub.accessCount ||
       left.hub.slug.localeCompare(right.hub.slug),
@@ -286,7 +312,12 @@ export function rankHubSuggestions(
 export function suggestHubs(
   snapshot: Pick<GraphSnapshot, "nodes" | "edges">,
   queryText: string,
-  options: { excludeNodeId?: string; limit?: number } = {},
+  options: {
+    excludeNodeId?: string;
+    limit?: number;
+    policy?: ResolvedWorkspacePolicy | undefined;
+    kind?: string | undefined;
+  } = {},
 ): SuggestedHub[] {
   return rankHubSuggestions(snapshot, queryText, options).map((entry) => entry.hub);
 }
@@ -310,18 +341,39 @@ export function isHighSimilarityMatch(candidate: SimilarCandidate, inputTitle: s
  * compact 0..1 quality scorecard. Pure function: zero I/O, zero LLM calls.
  */
 export function evaluateRememberGuardrails(input: RememberGuardrailsInput): RememberGuardrailsResult {
-  const { action, node, edgeCount, hasEvidence, inferred, similar } = input;
-  const suggestedHubs = input.suggestedHubs ?? [];
+  const { action, node, edgeCount, hasEvidence, inferred, similar, policy } = input;
+  const rawSuggestedHubs = input.suggestedHubs ?? [];
   const isFact = FACT_TYPES.has(node.type);
+  const normalizedKind = input.kind?.trim();
+  const kindSpec = normalizedKind && policy ? policy.kinds[normalizedKind] : undefined;
+  const preferredHubSlug = kindSpec?.defaultHub;
+  const preferredPredicate = kindSpec?.predicate ?? "part_of";
 
-  // 1. Orphan prevention (new fact nodes with 0 edges when workspace has hubs).
+  // Promote a kind's configured defaultHub to index 0 of suggestedHubs when applicable.
+  let suggestedHubs = rawSuggestedHubs;
+  if (preferredHubSlug) {
+    const existingIdx = rawSuggestedHubs.findIndex((hub) => hub.slug === preferredHubSlug);
+    if (existingIdx > 0) {
+      suggestedHubs = [
+        rawSuggestedHubs[existingIdx]!,
+        ...rawSuggestedHubs.filter((_, idx) => idx !== existingIdx),
+      ];
+    } else if (existingIdx === -1) {
+      suggestedHubs = [
+        { slug: preferredHubSlug, title: preferredHubSlug, type: "domain" as const, degree: 0 },
+        ...rawSuggestedHubs,
+      ].slice(0, 3);
+    }
+  }
+
+  // 1. Orphan prevention (new fact nodes with 0 edges when workspace has hubs or kind specifies defaultHub).
   let orphanWarning: OrphanWarning | undefined;
   if (action === "created" && isFact && edgeCount === 0 && suggestedHubs.length > 0) {
     const topHub = suggestedHubs[0]!;
     orphanWarning = {
       message:
         `Created unlinked ${node.type} "${node.title}" (${node.slug}) with 0 edges. ` +
-        `Attach it to a hub with connect(fromSlug: '${node.slug}', toSlug: '${topHub.slug}', predicate: 'part_of').`,
+        `Attach it to a hub with connect(fromSlug: '${node.slug}', toSlug: '${topHub.slug}', predicate: '${preferredPredicate}').`,
       suggestedHubs,
     };
   }
@@ -350,9 +402,12 @@ export function evaluateRememberGuardrails(input: RememberGuardrailsInput): Reme
     };
   }
 
-  // 4. Provenance accountability (claim | decision | pattern without evidence and without inferred: true).
+  // 4. Provenance accountability (honoring kindSpec.requireCitation override when configured).
   let uncitedClaim: UncitedClaimWarning | undefined;
-  const requiresCitation = CITED_FACT_TYPES.has(node.type);
+  const requiresCitation =
+    kindSpec?.requireCitation !== undefined
+      ? kindSpec.requireCitation
+      : CITED_FACT_TYPES.has(node.type);
   if (requiresCitation && !hasEvidence && inferred !== true) {
     uncitedClaim = { hint: UNCITED_CLAIM_HINT };
   }
@@ -372,8 +427,8 @@ export function evaluateRememberGuardrails(input: RememberGuardrailsInput): Reme
       hint = duplicateWarning.hint;
     } else if (!linked) {
       hint = orphanWarning?.suggestedHubs[0]
-        ? `Link this note to a hub with connect(fromSlug: '${node.slug}', toSlug: '${orphanWarning.suggestedHubs[0].slug}', predicate: 'part_of').`
-        : "Create a topic hub (project/domain/entity) and link this note with connect(..., predicate: 'part_of').";
+        ? `Link this note to a hub with connect(fromSlug: '${node.slug}', toSlug: '${orphanWarning.suggestedHubs[0].slug}', predicate: '${preferredPredicate}').`
+        : `Create a topic hub (project/domain/entity) and link this note with connect(..., predicate: '${preferredPredicate}').`;
     } else if (!atomic && oversizedAtom) {
       hint = oversizedAtom.hint;
     } else if (!cited && uncitedClaim) {
@@ -389,7 +444,9 @@ export function evaluateRememberGuardrails(input: RememberGuardrailsInput): Reme
 
   const orphanIncomplete =
     orphanWarning !== undefined &&
-    (Boolean(input.hasLexicalHubMatch) || suggestedHubs.some((hub) => hub.degree > 0));
+    (Boolean(input.hasLexicalHubMatch) ||
+      Boolean(preferredHubSlug) ||
+      suggestedHubs.some((hub) => hub.degree > 0));
 
   return {
     ...(orphanWarning ? { orphanWarning } : {}),
@@ -401,25 +458,53 @@ export function evaluateRememberGuardrails(input: RememberGuardrailsInput): Reme
   };
 }
 
+function lookupPolicyPredicateAlias(
+  predicate: string,
+  policy?: ResolvedWorkspacePolicy,
+): string | undefined {
+  if (!policy || Object.keys(policy.predicateAliases).length === 0) return undefined;
+  const trimmed = predicate.trim();
+  const normalized = trimmed.toLowerCase().replace(/[\s-]+/g, "_");
+  const direct = policy.predicateAliases[trimmed] ?? policy.predicateAliases[normalized];
+  if (direct && direct !== predicate) return direct;
+  for (const [alias, target] of Object.entries(policy.predicateAliases)) {
+    if (alias.trim().toLowerCase().replace(/[\s-]+/g, "_") === normalized && target !== predicate) {
+      return target;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Soft, non-blocking predicate hygiene check for `connect`. Never rejects
- * custom predicates; nudges off-vocabulary predicates toward the canonical set.
+ * custom predicates; nudges off-vocabulary or aliased predicates toward the
+ * workspace's canonical set.
  */
-export function evaluatePredicateHygiene(predicate: string): string | undefined {
-  if (CANONICAL_PREDICATE_SET.has(predicate)) return undefined;
-  const normalized = predicate.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  if (CANONICAL_PREDICATE_SET.has(normalized)) {
-    return `Predicate "${predicate}" is non-canonical (edge still created). Did you mean "${normalized}"? Canonical predicates: ${CANONICAL_PREDICATES.join(", ")}.`;
+export function evaluatePredicateHygiene(
+  predicate: string,
+  policy?: ResolvedWorkspacePolicy,
+): string | undefined {
+  const aliasTarget = lookupPolicyPredicateAlias(predicate, policy);
+  if (aliasTarget) {
+    return `Predicate "${predicate}" is aliased to "${aliasTarget}" by workspace policy (prefer "${aliasTarget}").`;
   }
-  return `Predicate "${predicate}" is outside the canonical set (edge still created). Prefer canonical predicates when they fit: ${CANONICAL_PREDICATES.join(", ")}.`;
+  const allowedSet = policy?.predicateSet ?? CANONICAL_PREDICATE_SET;
+  const allowedList = policy?.predicates ?? CANONICAL_PREDICATES;
+  if (allowedSet.has(predicate)) return undefined;
+  const normalized = predicate.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (allowedSet.has(normalized)) {
+    return `Predicate "${predicate}" is non-canonical (edge still created). Did you mean "${normalized}"? Canonical predicates: ${allowedList.join(", ")}.`;
+  }
+  return `Predicate "${predicate}" is outside the canonical set (edge still created). Prefer canonical predicates when they fit: ${allowedList.join(", ")}.`;
 }
 
 /**
  * Evaluate write-time link hygiene for `connect`: superseded target warning,
- * soft predicate hint, and endpoint degrees. Pure function.
+ * soft predicate hint (policy-aware), alias target, and endpoint degrees. Pure function.
  */
 export function evaluateConnectGuardrails(input: ConnectGuardrailsInput): ConnectGuardrailsResult {
-  const predicateHint = evaluatePredicateHygiene(input.predicate);
+  const normalizedPredicate = lookupPolicyPredicateAlias(input.predicate, input.policy);
+  const predicateHint = evaluatePredicateHygiene(input.predicate, input.policy);
   let supersededTargetWarning: SupersededTargetWarning | undefined;
   if (input.supersededTarget) {
     const { targetSlug, replacedBySlug, replacedByTitle } = input.supersededTarget;
@@ -435,6 +520,7 @@ export function evaluateConnectGuardrails(input: ConnectGuardrailsInput): Connec
     toDegree: input.toDegree,
     ...(supersededTargetWarning ? { supersededTargetWarning } : {}),
     ...(predicateHint ? { predicateHint } : {}),
+    ...(normalizedPredicate ? { normalizedPredicate } : {}),
   };
 }
 
