@@ -21,16 +21,23 @@ COPY web ./
 RUN npm run build
 
 FROM node:22-slim AS runtime
+LABEL org.opencontainers.image.source="https://github.com/anunay999/trove" \
+      org.opencontainers.image.description="Living bitemporal memory graph for AI agents over MCP and HTTP" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
-COPY --from=web /app/web/dist ./web/dist
-COPY package.json ./
-COPY db ./db
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/dist ./dist
+COPY --from=web --chown=node:node /app/web/dist ./web/dist
+COPY --chown=node:node package.json ./
+COPY --chown=node:node db ./db
 # Served at /skills.md and as MCP prompts; see src/skills.ts.
-COPY skills ./skills
+COPY --chown=node:node skills ./skills
+RUN chown node:node /app
+USER node
 EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8787)+'/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 # Run node directly rather than via `npm run start:container`. Going through npm
 # put four processes between the container and the server
 # (npm -> sh -> npm -> sh -> node, ~88 MB of wrappers) and, worse, left npm as

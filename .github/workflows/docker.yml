@@ -1,0 +1,192 @@
+name: Docker
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/anunay999/trove
+
+jobs:
+  smoke-test:
+    name: smoke test (memory + fresh Postgres)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build local amd64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: trove:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test zero-DB memory mode
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f trove-smoke-mem >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d \
+            --name trove-smoke-mem \
+            -p 18787:8787 \
+            -e TROVE_STORE=memory \
+            -e TROVE_ALLOW_UNAUTHENTICATED=1 \
+            trove:smoke
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18787/health >/tmp/mem-health.json 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "Memory container did not become healthy in time:"
+            docker logs trove-smoke-mem || true
+            exit 1
+          fi
+
+          cat /tmp/mem-health.json
+          grep -q '"ok":true' /tmp/mem-health.json
+          grep -q '"store":"memory"' /tmp/mem-health.json
+
+          status=$(curl -sS -o /tmp/mem-index.html -w "%{http_code}" http://127.0.0.1:18787/)
+          test "$status" = "200"
+          grep -qiE "<!doctype html|<html" /tmp/mem-index.html
+
+          docker logs trove-smoke-mem | grep -q "Skipping DB migrations"
+
+      - name: Smoke test fresh empty Postgres bootstrap + migrations
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f trove-smoke-pg-app trove-smoke-pg >/dev/null 2>&1 || true
+            docker network rm trove-smoke-net >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker network create trove-smoke-net
+
+          docker run -d \
+            --name trove-smoke-pg \
+            --network trove-smoke-net \
+            -e POSTGRES_USER=trove \
+            -e POSTGRES_PASSWORD=trove \
+            -e POSTGRES_DB=trove \
+            pgvector/pgvector:pg18
+
+          pg_ready=0
+          for _ in $(seq 1 30); do
+            if docker exec trove-smoke-pg pg_isready -U trove -d trove >/dev/null 2>&1; then
+              pg_ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$pg_ready" -ne 1 ]; then
+            echo "Postgres container did not become ready in time:"
+            docker logs trove-smoke-pg || true
+            exit 1
+          fi
+
+          docker run -d \
+            --name trove-smoke-pg-app \
+            --network trove-smoke-net \
+            -p 18788:8787 \
+            -e DATABASE_URL=postgres://trove:trove@trove-smoke-pg:5432/trove \
+            -e TROVE_ALLOW_UNAUTHENTICATED=1 \
+            trove:smoke
+
+          app_ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18788/ready >/tmp/pg-ready.json 2>/dev/null; then
+              app_ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$app_ready" -ne 1 ]; then
+            echo "Trove container did not become ready against fresh Postgres:"
+            docker logs trove-smoke-pg-app || true
+            docker logs trove-smoke-pg || true
+            exit 1
+          fi
+
+          cat /tmp/pg-ready.json
+          grep -q '"ok":true' /tmp/pg-ready.json
+          grep -q '"store":"postgres"' /tmp/pg-ready.json
+
+          status=$(curl -sS -o /tmp/pg-index.html -w "%{http_code}" http://127.0.0.1:18788/)
+          test "$status" = "200"
+          grep -qiE "<!doctype html|<html" /tmp/pg-index.html
+
+          docker logs trove-smoke-pg-app | grep -q "Bootstrapped base schema"
+          docker logs trove-smoke-pg-app | grep -q "Applied migration"
+
+  publish:
+    name: publish multi-arch image
+    needs: smoke-test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=edge,branch=main
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true

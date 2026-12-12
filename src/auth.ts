@@ -1,4 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
+import { optedIn } from "./flags.js";
+
+export type AuthMode = "disabled" | "token" | "clerk";
 
 export type TroveScope =
   | "graph:admin"
@@ -90,6 +93,50 @@ const allLocalScopes: TroveScope[] = [
   "graph:export",
 ];
 
+/**
+ * Resolve the active authentication mode from environment variables and
+ * optional runtime resolvers. Auth is only `"disabled"` when neither a valid
+ * `TROVE_SERVICE_TOKENS` entry nor Clerk authentication is configured.
+ */
+export function resolveAuthMode(
+  env: Record<string, string | undefined> = process.env,
+  resolvers: AuthResolvers = {},
+): AuthMode {
+  if (parseServiceTokens(env.TROVE_SERVICE_TOKENS).length > 0) return "token";
+  if (
+    env.CLERK_SECRET_KEY?.trim()
+    || env.CLERK_PUBLISHABLE_KEY?.trim()
+    || resolvers.resolveClerkToken
+    || resolvers.resolveOAuthToken
+  ) {
+    return "clerk";
+  }
+  return "disabled";
+}
+
+/**
+ * Guard against silently booting in production with authentication disabled
+ * (`mode: "disabled", superuser: true`). In `NODE_ENV=production`, Trove
+ * refuses to start unless at least one valid `TROVE_SERVICE_TOKENS` entry or
+ * Clerk authentication (`CLERK_SECRET_KEY` / `CLERK_PUBLISHABLE_KEY`) is
+ * configured, OR the operator explicitly opts in with
+ * `TROVE_ALLOW_UNAUTHENTICATED=1` (or `true`).
+ */
+export function assertStrictProductionConfig(
+  env: Record<string, string | undefined> = process.env,
+): void {
+  if (env.NODE_ENV?.trim().toLowerCase() !== "production") return;
+  if (resolveAuthMode(env) !== "disabled") return;
+  if (optedIn(env.TROVE_ALLOW_UNAUTHENTICATED)) return;
+
+  throw new Error(
+    "Refusing to start Trove in production (NODE_ENV=production) with authentication disabled: "
+    + "no valid TROVE_SERVICE_TOKENS and no Clerk keys (CLERK_SECRET_KEY / CLERK_PUBLISHABLE_KEY) are configured. "
+    + "Configure TROVE_SERVICE_TOKENS (format: token|actor_id|scope,scope) or Clerk authentication, "
+    + "or explicitly opt into unauthenticated mode with TROVE_ALLOW_UNAUTHENTICATED=1.",
+  );
+}
+
 export async function requireAuthFromHeaders(
   headers: Headers,
   requiredScopes: TroveScope[],
@@ -100,7 +147,7 @@ export async function requireAuthFromHeaders(
   const interfaceId = interfaceIdFromHeaders(headers, defaultInterfaceId);
   const requestId = requestIdFromHeaders(headers);
 
-  if (tokens.length === 0) {
+  if (resolveAuthMode(process.env, resolvers) === "disabled") {
     // Auth disabled (local dev / CI): single operator, sees the whole graph.
     return {
       actorId: "local-dev",

@@ -160,10 +160,28 @@ export function followUpRequest(job: GraphJob): JobRequest | null {
   };
 }
 
-/** What a driver lends the job runners: its store, its judge, and the two data operations only it can do. */
+/**
+ * Optional budgeted LLM hook for Hybrid Dream v2.
+ * Deterministic dream remains the default when `dreamModel` is absent or null.
+ */
+export type DreamModel = {
+  /** Model identifier for observability and result metadata. */
+  readonly model?: string;
+  /** Synthesize or adjudicate a consolidation prompt into text or JSON. */
+  complete(input: {
+    system: string;
+    prompt: string;
+    maxTokens?: number;
+    json?: boolean;
+  }): Promise<string>;
+};
+
+/** What a driver lends the job runners: its store, its judge, optional dream model, and the two data operations only it can do. */
 export type JobHost = {
   store: GraphStore;
   reconcileJudge: ReconcileJudge | null;
+  /** Optional pluggable LLM hook for Hybrid Dream v2 passes. */
+  dreamModel?: DreamModel | null;
   prune(): Promise<{ jobs: number; events: number }>;
   refreshEmbeddings(owner: string | null, limit: number): Promise<RefreshEmbeddingsResult>;
 };
@@ -174,7 +192,17 @@ export const EMBEDDING_JOB_DEFAULT_LIMIT = 256;
 const positiveNumber = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 
-const RUNNERS: { [K in GraphJobKind]: (host: JobHost, owner: string | null, payload: Record<string, unknown>) => Promise<GraphJobResultMap[K]> } = {
+/** Result returned by any built-in or custom registered job kind runner. */
+export type JobKindResult = GraphJobResult | Record<string, unknown>;
+
+/** Runner signature for a single registered job kind. */
+export type JobKindRunner<R extends JobKindResult = JobKindResult> = (
+  host: JobHost,
+  owner: string | null,
+  payload: Record<string, unknown>,
+) => Promise<R>;
+
+const BUILTIN_RUNNERS: { [K in GraphJobKind]: (host: JobHost, owner: string | null, payload: Record<string, unknown>) => Promise<GraphJobResultMap[K]> } = {
   async lint_graph(host, owner) {
     const report = await host.store.lint(owner ? { ownerId: owner } : undefined);
     const pruned = await host.prune();
@@ -198,20 +226,88 @@ const RUNNERS: { [K in GraphJobKind]: (host: JobHost, owner: string | null, payl
   },
 };
 
+/**
+ * Open registry mapping job kind names to async runners.
+ * Pre-populated on `defaultJobRegistry` with all built-in Trove job kinds;
+ * extensions (webhooks, custom maintenance, Wave 2 pipelines) register new
+ * kinds at runtime without schema migrations (see `045_open_job_kind.sql`).
+ */
+export class JobRegistry {
+  private readonly runners = new Map<string, JobKindRunner>();
+
+  constructor(initial?: ReadonlyMap<string, JobKindRunner> | Record<string, JobKindRunner>) {
+    if (initial instanceof Map) {
+      for (const [kind, runner] of initial) this.register(kind, runner);
+    } else if (initial) {
+      for (const [kind, runner] of Object.entries(initial)) this.register(kind, runner);
+    }
+  }
+
+  register(kind: string, runner: JobKindRunner): void {
+    const normalized = kind.trim();
+    if (!normalized) throw new Error("JobRegistry.register: job kind must be non-empty");
+    this.runners.set(normalized, runner);
+  }
+
+  unregister(kind: string): boolean {
+    return this.runners.delete(kind.trim());
+  }
+
+  get(kind: string): JobKindRunner | undefined {
+    return this.runners.get(kind);
+  }
+
+  has(kind: string): boolean {
+    return this.runners.has(kind);
+  }
+
+  listKinds(): string[] {
+    return [...this.runners.keys()];
+  }
+}
+
+/** Default global registry pre-populated with all built-in Trove job runners. */
+export const defaultJobRegistry = new JobRegistry(BUILTIN_RUNNERS);
+
+/** Register (or replace) a runner for `kind` in the global JobRegistry. */
+export function registerJobRunner(kind: string, runner: JobKindRunner): void {
+  defaultJobRegistry.register(kind, runner);
+}
+
+/** Remove a runner for `kind` from the global JobRegistry. Returns true if present. */
+export function unregisterJobRunner(kind: string): boolean {
+  return defaultJobRegistry.unregister(kind);
+}
+
+/** Look up the registered runner for `kind`, or undefined. */
+export function getJobRunner(kind: string): JobKindRunner | undefined {
+  return defaultJobRegistry.get(kind);
+}
+
+/** List all currently registered job kinds. */
+export function listJobKinds(): string[] {
+  return defaultJobRegistry.listKinds();
+}
+
 /** What a store is built with. Anything left out comes from the environment (memory: no reranker or judge). */
 export type StoreOptions = {
   reconcileJudge?: ReconcileJudge | null;
   reranker?: Reranker | null;
   embeddings?: EmbeddingProvider | null;
+  dreamModel?: DreamModel | null;
   jobRunner?: JobRunner;
 };
 
 /** How a store turns a claimed job into a result. runJobKind is the real one; tests pass their own. */
-export type JobRunner = (host: JobHost, job: GraphJob) => Promise<GraphJobResult>;
+export type JobRunner = (host: JobHost, job: GraphJob) => Promise<JobKindResult>;
 
-/** Run one claimed job, traced under its owner. Throws for a kind with no runner. */
-export async function runJobKind(host: JobHost, job: GraphJob): Promise<GraphJobResult> {
-  const runner = RUNNERS[job.kind] as ((host: JobHost, owner: string | null, payload: Record<string, unknown>) => Promise<GraphJobResult>) | undefined;
+/** Run one claimed job from `registry` (defaults to `defaultJobRegistry`), traced under its owner. */
+export async function runJobKind(
+  host: JobHost,
+  job: Pick<GraphJob, "id" | "payload"> & { kind: string },
+  registry: JobRegistry = defaultJobRegistry,
+): Promise<JobKindResult> {
+  const runner = registry.get(job.kind);
   if (!runner) throw new Error(`no runner for job kind ${job.kind}`);
   const owner = jobOwner(job);
   return withTraceAttributes(

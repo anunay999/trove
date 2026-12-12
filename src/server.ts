@@ -1,11 +1,7 @@
-try {
-  process.loadEnvFile(new URL("../.env", import.meta.url).pathname);
-} catch {
-  // .env is optional; real environment variables always win.
-}
-
 import { randomUUID } from "node:crypto";
-import v8 from "node:v8";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -22,30 +18,21 @@ import {
   createViewInputSchema,
   deleteViewInputSchema,
   enqueueJobInputSchema,
-  eventFeedInputSchema,
-  forgetInputSchema,
   shareInputSchema,
   shareableInputSchema,
   graphChatInputSchema,
   grepInputSchema,
   ingestInputSchema,
-  invalidateEdgeInputSchema,
-  linkInputSchema,
   listViewsInputSchema,
   listJobsInputSchema,
-  neighborhoodInputSchema,
   projectInputSchema,
   readViewInputSchema,
-  readInputSchema,
   readDocumentInputSchema,
   readSourceInputSchema,
-  recallInputSchema,
-  rememberInputSchema,
   runJobInputSchema,
-  searchInputSchema,
   updateInputSchema,
 } from "./contracts.js";
-import { forget, ingest, remember } from "./agentOps.js";
+import { ingest } from "./agentOps.js";
 import {
   deleteCleanupSources,
   deleteSourcesInputSchema,
@@ -58,11 +45,14 @@ import { TeamSpaceError } from "./spaces.js";
 import {
   AuthError,
   applyImpersonation,
+  assertStrictProductionConfig,
   authErrorBody,
   listServiceTokenSummaries,
   operationContextFromAuth,
   requireAuthFromHeaders,
+  resolveAuthMode,
   type AuthContext,
+  type AuthMode,
   type AuthResolvers,
   type TroveScope,
 } from "./auth.js";
@@ -81,20 +71,16 @@ import {
 } from "./oauthMetadata.js";
 import { createGraphStore } from "./createStore.js";
 import {
-  EdgeValidityConflictError,
   ownerScope,
-  selectSkeletonNodeIds,
   type GraphEvent,
-  type GraphSkeletonEdge,
-  type GraphSkeletonNode,
-  type GraphSkeletonResult,
-  type GraphTotals,
+  type GraphStore,
 } from "./graphCore.js";
 import { isSmokeEvent } from "./events.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
 import { buildMorningBriefing, buildTopicBrief } from "./briefing.js";
-import { createLiveEventStreamResponse, publishLiveEvent } from "./liveEvents.js";
+import { attachLiveEventBridge, publishLiveEvent } from "./liveEvents.js";
+import { createPgNotifier, PG_CHANNEL_EVENT, PG_CHANNEL_JOB } from "./pgNotify.js";
 import { buildCompositionSwarm, buildVitalitySwarm, classifyGraphVitality } from "./vitality.js";
 import { sourceDaySeries } from "./sourceStats.js";
 import { jobResultAs } from "./jobResults.js";
@@ -180,297 +166,67 @@ import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
 import { Lifecycle, lifecycleConfigFromEnv } from "./lifecycle.js";
 import { runLifecycleDailyPass, startLifecycleDaily } from "./lifecycleDaily.js";
 import { createClerkClient } from "@clerk/backend";
-
-const app = new Hono();
-const compressMiddleware = compress();
-// Compress JSON API responses and static assets (skips SSE streams like /v1/graph-chat, /v1/events/stream and /mcp).
-app.use("*", async (context, next) => {
-  const path = context.req.path;
-  if (path === "/v1/graph-chat" || path === "/v1/chat" || path === "/v1/events/stream" || path === "/mcp") {
-    return next();
-  }
-  return compressMiddleware(context, next);
-});
+import { createHealthRouter } from "./routes/health.js";
+import { createGraphRouter, dashboardScope } from "./routes/graph.js";
+import { createMemoryRouter, liveOwnerForOperation, parseJsonOrThrow } from "./routes/memory.js";
 
 const KB = 1024;
 const MB = 1024 * 1024;
-const onPayloadTooLarge = (context: HonoContext) =>
-  context.json({ error: "payload_too_large", message: "Request body exceeds the maximum allowed size." }, 413);
-
-app.use("/v1/billing/webhook", bodyLimit({ maxSize: 256 * KB, onError: onPayloadTooLarge }));
-app.use("/v1/ingest", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
-app.use("/mcp", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
-const defaultApiBodyLimit = bodyLimit({ maxSize: 2 * MB, onError: onPayloadTooLarge });
-app.use("/v1/*", async (context, next) => {
-  const path = context.req.path;
-  if (path === "/v1/ingest" || path === "/v1/billing/webhook") return next();
-  return defaultApiBodyLimit(context, next);
-});
-
-const rateLimiter = new RateLimiter();
-
-function enforceRateLimit(
-  auth: AuthContext | undefined,
-  bucket: RateLimitBucket,
-  headers?: Headers,
-): void {
-  if (bucket === "webhook" || bucket === "waitlist") {
-    rateLimiter.assertAllowed(bucket, `ip:${headers ? clientIpFromHeaders(headers) : "unknown"}`);
-    return;
-  }
-  // Only rate-limit signed-in hosted accounts; admins and self-hosted/service callers pass.
-  if (!auth?.identity || auth.identity.role === "admin") return;
-  rateLimiter.assertAllowed(bucket, `user:${auth.identity.userId}`);
-}
-const { store, driver } = createGraphStore();
-const chatModel = createGraphChatModelFromEnv();
-
-const sharedPool = store instanceof PgGraphStore ? store.getPool() : undefined;
-
-// User accounts and per-user API keys need Postgres; without it (in-memory
-// dev store) the Clerk/key resolvers stay off and env tokens rule alone.
-const userStore = process.env.DATABASE_URL
-  ? new UserStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
-  : null;
-// Paid plans (src/billing.ts): on only when a payment provider is configured
-// and accounts exist. Self-hosted, both are null and nothing is metered.
-const billing = userStore ? billingConfigFromEnv() : null;
-const billingStore = billing && process.env.DATABASE_URL
-  ? new BillingStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
-  : null;
-// Cloudflare R2 / S3 multimodal blob storage (src/blobStore.ts). Optional:
-// unset disables binary uploads cleanly with 501 storage_not_configured.
-const blobConfig = blobConfigFromEnv();
-// Loops communications (src/loops.ts): off when LOOPS_API_KEY is unset or no
-// user directory exists; best-effort and never blocks API responses.
-const loops = userStore ? loopsConfigFromEnv() : null;
-const welcomedUsers = new Set<string>();
 const WELCOMED_CACHE_CAP = 2_000;
-function markWelcomedInMemory(userId: string): void {
-  if (welcomedUsers.size >= WELCOMED_CACHE_CAP) {
-    const oldest = welcomedUsers.values().next();
-    if (!oldest.done) welcomedUsers.delete(oldest.value);
-  }
-  welcomedUsers.add(userId);
-}
-
-// Lifecycle emails and operator pings (src/lifecycle.ts). Off unless
-// LOOPS_API_KEY / TROVE_SLACK_WEBHOOK_URL are set.
-const lifecycle = new Lifecycle(lifecycleConfigFromEnv(loops));
-const lifecycleProducts = {
-  annualProductId: billing?.proAnnualProductId ?? null,
-  foundingProductId: billing?.proFoundingProductId ?? null,
-};
-userStore?.onLifecycle({
-  userCreated: (user) => void lifecycle.userCreated(user),
-});
-
-/** Run a metered check; when it refuses, tell the lifecycle once before rethrowing. */
-async function meteredCheck(
-  auth: AuthContext,
-  plan: Awaited<ReturnType<typeof resolveCallerBilling>>["plan"],
-  period: string,
-  check: () => void,
-): Promise<void> {
-  try {
-    check();
-  } catch (error) {
-    if (error instanceof PlanLimitError && auth.identity) {
-      void lifecycle.limitReached(
-        { id: auth.identity.userId, email: auth.identity.email },
-        plan,
-        error.metric,
-        period,
-      );
-    }
-    throw error;
-  }
-}
-
-async function resolveCallerBilling(auth: AuthContext) {
-  const userId = auth.identity!.userId;
-  const [account, allPlans] = await Promise.all([
-    billingStore!.account(userId),
-    billingStore!.plans(),
-  ]);
-  const planId = effectivePlan(account);
-  const plan = resolvePlanLimits(allPlans[planId], account?.limitOverrides);
-  return {
-    account,
-    allPlans,
-    planId,
-    plan,
-    ownerId: auth.ownerId ?? userId,
-  };
-}
-
-/**
- * Throws PlanLimitError when this caller's plan has no room for another note
- * or imported document. Only metered: a signed-in account writing to its own
- * space. Service tokens, admins, "view as" sessions, team spaces and revisions
- * of an existing note all pass, as does every write when billing is off.
- */
-async function assertRoomToWrite(
-  auth: AuthContext | undefined,
-  write: { space?: string | undefined; revises: boolean; importBytes?: number },
-): Promise<void> {
-  enforceRateLimit(auth, write.importBytes !== undefined ? "ingest" : "write");
-  if (!billingStore || !auth?.identity || auth.impersonating) return;
-  if (auth.identity.role === "admin" || write.space === "team") return;
-  if (write.importBytes !== undefined) {
-    const { plan, ownerId } = await resolveCallerBilling(auth);
-    if (plan.importBytesLimit === null) return;
-    const imported = await billingStore.importedBytes(ownerId);
-    await meteredCheck(auth, plan, "all", () => assertRoomForImport(plan, imported, write.importBytes!));
-    return;
-  }
-  if (write.revises) return;
-  const { plan, ownerId } = await resolveCallerBilling(auth);
-  if (plan.noteLimit === null) return;
-  const liveNotes = await billingStore.liveNotes(ownerId);
-  await meteredCheck(auth, plan, "all", () => assertRoomFor(plan, liveNotes));
-  // Notes only count up one at a time, so the note this write adds is the one that can cross 80%.
-  void lifecycle.usageMoved(
-    { id: auth.identity.userId, email: auth.identity.email },
-    plan,
-    "notes",
-    liveNotes + 1,
-    "all",
-  );
-}
-
-function recordImportAdded(auth: AuthContext | undefined, space: string | undefined, importBytes: number): void {
-  if (!billingStore || !auth?.identity || auth.impersonating || space === "team") return;
-  billingStore.noteImportAdded(auth.ownerId ?? auth.identity.userId, importBytes);
-}
-
-/**
- * Throws PlanLimitError when this caller's plan cannot accept another media
- * upload (single-file cap, total media storage, or monthly media ingests).
- * Rate limiting is enforced separately by the caller.
- */
-async function assertRoomForMediaUpload(
-  auth: AuthContext | undefined,
-  upload: { space?: string | undefined; byteSize: number },
-): Promise<{
-  plan: Awaited<ReturnType<typeof resolveCallerBilling>>["plan"];
-  ownerId: string;
-  period: string;
-} | null> {
-  if (!billingStore || !auth?.identity || auth.impersonating) return null;
-  if (auth.identity.role === "admin" || upload.space === "team") return null;
-  const { plan, ownerId } = await resolveCallerBilling(auth);
-  const period = utcPeriodYm();
-  const [usedStorage, usedMediaIngests] = await Promise.all([
-    billingStore.storageBytes(ownerId),
-    billingStore.monthlyMediaIngests(ownerId, period),
-  ]);
-  await meteredCheck(auth, plan, "all", () => assertRoomForStorage(plan, usedStorage, upload.byteSize));
-  await meteredCheck(auth, plan, period, () => assertRoomForMediaIngest(plan, usedMediaIngests));
-  return { plan, ownerId, period };
-}
-
-/**
- * Throws PlanLimitError when this caller has exhausted their monthly recall
- * allowance, and records the recall when allowed. Direct read/grep/export are
- * never metered.
- */
-async function assertRoomToRecall(auth: AuthContext | undefined): Promise<void> {
-  enforceRateLimit(auth, "recall");
-  if (!billingStore || !auth?.identity || auth.impersonating) return;
-  if (auth.identity.role === "admin") return;
-  const { plan, ownerId } = await resolveCallerBilling(auth);
-  const period = utcPeriodYm();
-  if (plan.monthlyRecallLimit !== null) {
-    const used = await billingStore.monthlyRecalls(ownerId);
-    await meteredCheck(auth, plan, period, () => assertRoomForRecall(plan, used));
-  }
-  const recalls = await billingStore.recordRecall(ownerId);
-  void lifecycle.usageMoved({ id: auth.identity.userId, email: auth.identity.email }, plan, "recalls", recalls, period);
-}
-
-/**
- * Throws PlanLimitError when this caller has exhausted their monthly AI
- * graph-chat (LLM prose) allowance, and records the call when allowed.
- */
-async function assertRoomToChat(auth: AuthContext | undefined): Promise<void> {
-  enforceRateLimit(auth, "graph_chat");
-  if (!billingStore || !auth?.identity || auth.impersonating) return;
-  if (auth.identity.role === "admin") return;
-  const { plan, ownerId } = await resolveCallerBilling(auth);
-  const period = utcPeriodYm();
-  if (plan.monthlyChatLimit !== null) {
-    const used = await billingStore.monthlyChats(ownerId);
-    await meteredCheck(auth, plan, period, () => assertRoomForChat(plan, used));
-  }
-  const chats = await billingStore.recordChat(ownerId);
-  void lifecycle.usageMoved({ id: auth.identity.userId, email: auth.identity.email }, plan, "chats", chats, period);
-}
-
-const authResolvers: AuthResolvers = {};
-if (userStore) {
-  const sharedResolveSpaces = createSpacesResolver(userStore);
-  authResolvers.resolveApiKey = createApiKeyResolver(userStore, sharedResolveSpaces);
-  const clerkResolver = createClerkResolver(userStore);
-  if (clerkResolver) authResolvers.resolveClerkToken = clerkResolver;
-  const oauthResolver = createOAuthResolver(userStore, sharedResolveSpaces);
-  if (oauthResolver) authResolvers.resolveOAuthToken = oauthResolver;
-  authResolvers.resolveServiceOwnerId = createServiceOwnerResolver(userStore);
-}
-
-app.use("/mcp", cors({
-  origin: "*",
-  allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
-  allowHeaders: [
-    "Authorization",
-    "Content-Type",
-    "X-Trove-Interface",
-    "X-Request-Id",
-    "mcp-session-id",
-    "Last-Event-ID",
-    "mcp-protocol-version",
-    // Required on every 2026-07-28 POST (SEP-2243): without these in the CORS
-    // allowlist a browser connector (claude.ai, Cursor web) cannot send them,
-    // and every request dies at the -32020 header check.
-    "Mcp-Method",
-    "Mcp-Name",
-    "Mcp-Param-*",
-  ],
-  exposeHeaders: ["mcp-session-id", "mcp-protocol-version"],
-}));
-
-// ---- MCP serving (SDK v2: protocol 2026-07-28 + 2025-era fallback) ----------
-//
-// One web-standard handler serves both eras from /mcp: modern requests carry
-// their own per-request _meta envelope (no initialize, no session ids); 2025
-// clients keep their handshake and are served per-request statelessly — the
-// same posture the old code built by hand. The factory runs once per request
-// (per connection on stdio), and the per-caller auth context travels through
-// the handler's documented authInfo pass-through: the SDK never reads
-// Authorization itself.
-const taskStore = process.env.DATABASE_URL
-  ? new McpTaskStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
-  : null;
-
 /** Identity the server stamps in every result's _meta (2026-07-28 SHOULD). */
 const TROVE_MCP_SERVER_INFO = { name: "trove", version: "0.2.0" };
+const JSON_RPC_HEADERS = { "content-type": "application/json" };
+const MARKDOWN = "text/markdown; charset=utf-8";
+const SKILLS_CACHE = "public, max-age=300";
 
-const mcpSkills = await loadMcpSkillCatalog();
+const sourceAssetIdParamSchema = z.string().uuid();
 
-const mcpHandler = createMcpHandler(
-  async (ctx) => {
-    const authContext = mcpAuthContextFrom(ctx.authInfo);
-    return createTroveMcpServerWithPrimer(store, authContext, {
-      era: ctx.era,
-      tasks: taskStore !== null,
-      skills: mcpSkills,
-      beforeWrite: (write) => assertRoomToWrite(authContext, write),
-      afterImport: ({ space, importBytes }) => recordImportAdded(authContext, space, importBytes),
-      beforeRecall: () => assertRoomToRecall(authContext),
-    });
-  },
-  { onerror: (error) => console.error("[mcp]", error) },
-);
+const createKeyInputSchema = z.object({
+  name: z.string().min(1).max(80),
+  scopes: z.array(z.enum(["graph:read", "graph:write", "graph:export"])).min(1),
+});
+
+const approveUserInputSchema = z.object({
+  clerkUserId: z.string().min(1),
+});
+
+const setUserStatusInputSchema = z.object({
+  clerkUserId: z.string().min(1),
+  status: z.enum(["active", "waitlisted", "suspended"]),
+});
+
+const updateCommunicationsInputSchema = z.object({
+  digestOptOut: z.boolean(),
+});
+
+const checkoutInputSchema = z.object({
+  interval: z.enum(["monthly", "yearly"]).optional(),
+}).optional();
+
+const waitlistInputSchema = z.object({ email: z.string().trim().toLowerCase().email().max(254) });
+
+const updateBillingPlanInputSchema = z.object({
+  name: z.string().trim().min(1).max(64).optional(),
+  noteLimit: z.number().int().min(0).nullable().optional(),
+  importBytesLimit: z.number().int().min(0).nullable().optional(),
+  monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
+  monthlyChatLimit: z.number().int().min(0).nullable().optional(),
+  storageBytesLimit: z.number().int().min(0).nullable().optional(),
+  maxFileBytes: z.number().int().min(0).nullable().optional(),
+  monthlyMediaIngestLimit: z.number().int().min(0).nullable().optional(),
+  priceUsdMonthly: z.number().int().min(0).optional(),
+  priceUsdYearly: z.number().int().min(0).optional(),
+});
+
+const setLimitOverridesInputSchema = z.object({
+  noteLimit: z.number().int().min(0).nullable().optional(),
+  importBytesLimit: z.number().int().min(0).nullable().optional(),
+  monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
+  monthlyChatLimit: z.number().int().min(0).nullable().optional(),
+  storageBytesLimit: z.number().int().min(0).nullable().optional(),
+  maxFileBytes: z.number().int().min(0).nullable().optional(),
+  monthlyMediaIngestLimit: z.number().int().min(0).nullable().optional(),
+});
 
 /** Pull the trove AuthContext back out of the authInfo pass-through. */
 function mcpAuthContextFrom(authInfo: AuthInfo | undefined): AuthContext | undefined {
@@ -523,8 +279,6 @@ function taskViewerFrom(authContext: AuthContext): TaskViewer {
   };
 }
 
-const JSON_RPC_HEADERS = { "content-type": "application/json" };
-
 function jsonRpcResultResponse(id: unknown, result: unknown): Response {
   if (id === undefined) return new Response(null, { status: 202 });
   return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), { status: 200, headers: JSON_RPC_HEADERS });
@@ -538,69 +292,421 @@ function jsonRpcErrorResponse(id: unknown, code: number, message: string, data?:
   );
 }
 
-/** tasks/get | tasks/update | tasks/cancel, dispatched ahead of the SDK. */
-async function tasksMethodResponse(parsed: JsonRpcRequestLike, authContext: AuthContext): Promise<Response> {
-  if (!declaresTasksExtension(parsed)) {
-    // The extension's methods exist only for clients that declared the
-    // capability — on any request shape (spec: MUST return -32021).
-    return jsonRpcErrorResponse(parsed.id, -32021, "Missing required client capability", {
-      requiredCapabilities: { extensions: { [TASKS_EXTENSION_ID]: {} } },
-    });
+function billingProviderFailure(context: HonoContext, error: unknown): Response {
+  if (error instanceof BillingProviderError) {
+    console.error("[billing]", error.message);
+    return context.json({ error: "billing_unavailable", message: "The payment provider could not be reached. Try again in a minute." }, 502);
   }
-  if (!taskStore) {
-    return jsonRpcErrorResponse(parsed.id, -32603, "Task store unavailable (no DATABASE_URL configured).");
-  }
-  const taskId = (parsed.params as { taskId?: unknown } | undefined)?.taskId;
-  if (typeof taskId !== "string") {
-    return jsonRpcErrorResponse(parsed.id, -32602, "Invalid params: taskId is required.");
-  }
-  const task = await taskStore.get(taskId, taskViewerFrom(authContext));
-  if (!task) {
-    return jsonRpcErrorResponse(parsed.id, -32602, "Failed to retrieve task: Task not found");
-  }
-  if (parsed.method === "tasks/get") {
-    return jsonRpcResultResponse(parsed.id, taskDetailedResult(task, TROVE_MCP_SERVER_INFO));
-  }
-  if (parsed.method === "tasks/update") {
-    // Trove tasks never enter input_required (no mid-task elicitation), so
-    // no input request is ever outstanding — per spec, responses for
-    // non-outstanding keys are ignored and the update is acknowledged.
-    return jsonRpcResultResponse(parsed.id, taskAckResult(TROVE_MCP_SERVER_INFO));
-  }
-  // tasks/cancel: cooperative. The row flips to cancelled only if the work
-  // had not finished; either way the client is done with the handle.
-  await taskStore.cancel(taskId);
-  return jsonRpcResultResponse(parsed.id, taskAckResult(TROVE_MCP_SERVER_INFO));
+  throw error;
 }
+
+function publicBaseUrl(context: { req: { url: string; header: (name: string) => string | undefined } }): string {
+  const url = new URL(context.req.url);
+  const proto = context.req.header("x-forwarded-proto") ?? url.protocol.replace(":", "");
+  const host = context.req.header("x-forwarded-host") ?? context.req.header("host") ?? url.host;
+  return `${proto}://${host}`;
+}
+
+export type CreateAppDeps = {
+  store: GraphStore;
+  driver?: string;
+  authResolvers?: AuthResolvers;
+  authorizeRequest?: (headers: Headers, scopes: TroveScope[]) => Promise<AuthContext | Response>;
+  resolveAuthMode?: () => AuthMode;
+  chatModel?: ReturnType<typeof createGraphChatModelFromEnv>;
+  userStore?: UserStore | null;
+  billing?: ReturnType<typeof billingConfigFromEnv>;
+  billingStore?: BillingStore | null;
+  blobConfig?: ReturnType<typeof blobConfigFromEnv>;
+  loops?: ReturnType<typeof loopsConfigFromEnv>;
+  lifecycle?: Lifecycle;
+  taskStore?: McpTaskStore | null;
+  mcpSkills?: Awaited<ReturnType<typeof loadMcpSkillCatalog>>;
+  clerkBackend?: ReturnType<typeof createClerkClient> | null;
+  rateLimiter?: RateLimiter;
+  onMcpHandler?: (handler: ReturnType<typeof createMcpHandler>) => void;
+};
 
 /**
- * export_obsidian with the tasks extension negotiated: insert the durable
- * task row (its commit is the extension's "durably created" requirement),
- * answer tools/call with the task handle, run the export off the request,
- * and let the client poll tasks/get for the CallToolResult.
+ * Build the Trove Hono HTTP + MCP application with injected dependencies and
+ * zero module-level side effects (no DB pools, no sockets, no background timers).
  */
-async function exportObsidianTaskResponse(parsed: JsonRpcRequestLike, authContext: AuthContext): Promise<Response> {
-  const owner = operationContextFromAuth(authContext);
-  const task = await taskStore!.create({
-    kind: "export_obsidian",
-    request: {
-      tool: "export_obsidian",
-      arguments: (parsed.params as { arguments?: unknown } | undefined)?.arguments ?? {},
-    },
-    viewer: taskViewerFrom(authContext),
-  });
-  startExportObsidianTask(store, taskStore!, task.id, owner);
-  return jsonRpcResultResponse(parsed.id, taskCreateResult(task, TROVE_MCP_SERVER_INFO));
-}
+export function createApp(deps: CreateAppDeps): Hono {
+  const { store } = deps;
+  const driver = deps.driver ?? (store instanceof PgGraphStore ? "postgres" : "memory");
+  const authResolvers: AuthResolvers = deps.authResolvers ?? {};
+  const chatModel = deps.chatModel ?? null;
+  const userStore = deps.userStore ?? null;
+  const billing = deps.billing ?? null;
+  const billingStore = deps.billingStore ?? null;
+  const blobConfig = deps.blobConfig ?? null;
+  const loops = deps.loops ?? null;
+  const lifecycle = deps.lifecycle ?? new Lifecycle({ loops: null, slackWebhookUrl: null });
+  const lifecycleProducts = {
+    annualProductId: billing?.proAnnualProductId ?? null,
+    foundingProductId: billing?.proFoundingProductId ?? null,
+  };
+  const taskStore = deps.taskStore ?? null;
+  const clerkBackend = deps.clerkBackend ?? null;
+  const rateLimiter = deps.rateLimiter ?? new RateLimiter();
+  const getAuthMode = deps.resolveAuthMode ?? (() => resolveAuthMode(process.env, authResolvers));
 
-app.get("/health", (context) => {
-  return context.json({
-    ok: true,
-    service: "trove",
-    store: driver,
-    auth: process.env.TROVE_SERVICE_TOKENS?.trim() ? "token" : "disabled",
+  let mcpSkillsPromise: Promise<Awaited<ReturnType<typeof loadMcpSkillCatalog>>> | null = null;
+  const getMcpSkills = () => {
+    if (deps.mcpSkills) return Promise.resolve(deps.mcpSkills);
+    mcpSkillsPromise ??= loadMcpSkillCatalog();
+    return mcpSkillsPromise;
+  };
+
+  const welcomedUsers = new Set<string>();
+  function markWelcomedInMemory(userId: string): void {
+    if (welcomedUsers.size >= WELCOMED_CACHE_CAP) {
+      const oldest = welcomedUsers.values().next();
+      if (!oldest.done) welcomedUsers.delete(oldest.value);
+    }
+    welcomedUsers.add(userId);
+  }
+
+  function enforceRateLimit(
+    auth: AuthContext | undefined,
+    bucket: RateLimitBucket,
+    headers?: Headers,
+  ): void {
+    if (bucket === "webhook" || bucket === "waitlist") {
+      rateLimiter.assertAllowed(bucket, `ip:${headers ? clientIpFromHeaders(headers) : "unknown"}`);
+      return;
+    }
+    // Only rate-limit signed-in hosted accounts; admins and self-hosted/service callers pass.
+    if (!auth?.identity || auth.identity.role === "admin") return;
+    rateLimiter.assertAllowed(bucket, `user:${auth.identity.userId}`);
+  }
+
+  /** Run a metered check; when it refuses, tell the lifecycle once before rethrowing. */
+  async function meteredCheck(
+    auth: AuthContext,
+    plan: Awaited<ReturnType<typeof resolveCallerBilling>>["plan"],
+    period: string,
+    check: () => void,
+  ): Promise<void> {
+    try {
+      check();
+    } catch (error) {
+      if (error instanceof PlanLimitError && auth.identity) {
+        void lifecycle.limitReached(
+          { id: auth.identity.userId, email: auth.identity.email },
+          plan,
+          error.metric,
+          period,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async function resolveCallerBilling(auth: AuthContext) {
+    const userId = auth.identity!.userId;
+    const [account, allPlans] = await Promise.all([
+      billingStore!.account(userId),
+      billingStore!.plans(),
+    ]);
+    const planId = effectivePlan(account);
+    const plan = resolvePlanLimits(allPlans[planId], account?.limitOverrides);
+    return {
+      account,
+      allPlans,
+      planId,
+      plan,
+      ownerId: auth.ownerId ?? userId,
+    };
+  }
+
+  /**
+   * Throws PlanLimitError when this caller's plan has no room for another note
+   * or imported document. Only metered: a signed-in account writing to its own
+   * space. Service tokens, admins, "view as" sessions, team spaces and revisions
+   * of an existing note all pass, as does every write when billing is off.
+   */
+  async function assertRoomToWrite(
+    auth: AuthContext | undefined,
+    write: { space?: string | undefined; revises: boolean; importBytes?: number },
+  ): Promise<void> {
+    enforceRateLimit(auth, write.importBytes !== undefined ? "ingest" : "write");
+    if (!billingStore || !auth?.identity || auth.impersonating) return;
+    if (auth.identity.role === "admin" || write.space === "team") return;
+    if (write.importBytes !== undefined) {
+      const { plan, ownerId } = await resolveCallerBilling(auth);
+      if (plan.importBytesLimit === null) return;
+      const imported = await billingStore.importedBytes(ownerId);
+      await meteredCheck(auth, plan, "all", () => assertRoomForImport(plan, imported, write.importBytes!));
+      return;
+    }
+    if (write.revises) return;
+    const { plan, ownerId } = await resolveCallerBilling(auth);
+    if (plan.noteLimit === null) return;
+    const liveNotes = await billingStore.liveNotes(ownerId);
+    await meteredCheck(auth, plan, "all", () => assertRoomFor(plan, liveNotes));
+    // Notes only count up one at a time, so the note this write adds is the one that can cross 80%.
+    void lifecycle.usageMoved(
+      { id: auth.identity.userId, email: auth.identity.email },
+      plan,
+      "notes",
+      liveNotes + 1,
+      "all",
+    );
+  }
+
+  function recordImportAdded(auth: AuthContext | undefined, space: string | undefined, importBytes: number): void {
+    if (!billingStore || !auth?.identity || auth.impersonating || space === "team") return;
+    billingStore.noteImportAdded(auth.ownerId ?? auth.identity.userId, importBytes);
+  }
+
+  /**
+   * Throws PlanLimitError when this caller's plan cannot accept another media
+   * upload (single-file cap, total media storage, or monthly media ingests).
+   * Rate limiting is enforced separately by the caller.
+   */
+  async function assertRoomForMediaUpload(
+    auth: AuthContext | undefined,
+    upload: { space?: string | undefined; byteSize: number },
+  ): Promise<{
+    plan: Awaited<ReturnType<typeof resolveCallerBilling>>["plan"];
+    ownerId: string;
+    period: string;
+  } | null> {
+    if (!billingStore || !auth?.identity || auth.impersonating) return null;
+    if (auth.identity.role === "admin" || upload.space === "team") return null;
+    const { plan, ownerId } = await resolveCallerBilling(auth);
+    const period = utcPeriodYm();
+    const [usedStorage, usedMediaIngests] = await Promise.all([
+      billingStore.storageBytes(ownerId),
+      billingStore.monthlyMediaIngests(ownerId, period),
+    ]);
+    await meteredCheck(auth, plan, "all", () => assertRoomForStorage(plan, usedStorage, upload.byteSize));
+    await meteredCheck(auth, plan, period, () => assertRoomForMediaIngest(plan, usedMediaIngests));
+    return { plan, ownerId, period };
+  }
+
+  /**
+   * Throws PlanLimitError when this caller has exhausted their monthly recall
+   * allowance, and records the recall when allowed. Direct read/grep/export are
+   * never metered.
+   */
+  async function assertRoomToRecall(auth: AuthContext | undefined): Promise<void> {
+    enforceRateLimit(auth, "recall");
+    if (!billingStore || !auth?.identity || auth.impersonating) return;
+    if (auth.identity.role === "admin") return;
+    const { plan, ownerId } = await resolveCallerBilling(auth);
+    const period = utcPeriodYm();
+    if (plan.monthlyRecallLimit !== null) {
+      const used = await billingStore.monthlyRecalls(ownerId);
+      await meteredCheck(auth, plan, period, () => assertRoomForRecall(plan, used));
+    }
+    const recalls = await billingStore.recordRecall(ownerId);
+    void lifecycle.usageMoved({ id: auth.identity.userId, email: auth.identity.email }, plan, "recalls", recalls, period);
+  }
+
+  /**
+   * Throws PlanLimitError when this caller has exhausted their monthly AI
+   * graph-chat (LLM prose) allowance, and records the call when allowed.
+   */
+  async function assertRoomToChat(auth: AuthContext | undefined): Promise<void> {
+    enforceRateLimit(auth, "graph_chat");
+    if (!billingStore || !auth?.identity || auth.impersonating) return;
+    if (auth.identity.role === "admin") return;
+    const { plan, ownerId } = await resolveCallerBilling(auth);
+    const period = utcPeriodYm();
+    if (plan.monthlyChatLimit !== null) {
+      const used = await billingStore.monthlyChats(ownerId);
+      await meteredCheck(auth, plan, period, () => assertRoomForChat(plan, used));
+    }
+    const chats = await billingStore.recordChat(ownerId);
+    void lifecycle.usageMoved({ id: auth.identity.userId, email: auth.identity.email }, plan, "chats", chats, period);
+  }
+
+  const authorizeRequest = deps.authorizeRequest ?? (async (headers: Headers, scopes: TroveScope[]): Promise<AuthContext | Response> => {
+    try {
+      const auth = await requireAuthFromHeaders(headers, scopes, "http", authResolvers);
+      // With no user directory (no DATABASE_URL) nothing resolves, so the header
+      // is refused rather than ignored — a silently dropped impersonation would
+      // write into the caller's own graph while the caller believed otherwise.
+      return await applyImpersonation(auth, headers, async (clerkUserId) => {
+        const user = await userStore?.userByClerkId(clerkUserId);
+        return user
+          ? { userId: user.id, clerkUserId: user.clerkUserId, email: user.email, role: user.role, status: user.status }
+          : null;
+      });
+    } catch (error) {
+      if (error instanceof AuthError) return new Response(JSON.stringify(authErrorBody(error)), {
+        status: error.status,
+        headers: { "content-type": "application/json" },
+      });
+      throw error;
+    }
   });
+
+  /**
+   * Always the real caller, never an impersonated account: API keys are bearer
+   * credentials that outlive the "view as" session, so viewing as a member must
+   * not read, mint or revoke their keys.
+   */
+  function requireIdentity(auth: AuthContext): Response | NonNullable<AuthContext["identity"]> {
+    const identity = auth.identity;
+    if (!identity || !userStore) {
+      return new Response(
+        JSON.stringify({ error: "clerk_required", message: "Sign in with Clerk to manage API keys." }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      );
+    }
+    return identity;
+  }
+
+  function requireAdmin(auth: AuthContext): Response | NonNullable<AuthContext["identity"]> {
+    const identity = requireIdentity(auth);
+    if (identity instanceof Response) return identity;
+    if (identity.role !== "admin" || identity.status !== "active") {
+      return new Response(
+        JSON.stringify({ error: "admin_required", message: "Superuser access required." }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      );
+    }
+    return identity;
+  }
+
+  const mcpHandler = createMcpHandler(
+    async (ctx) => {
+      const authContext = mcpAuthContextFrom(ctx.authInfo);
+      const mcpSkills = await getMcpSkills();
+      return createTroveMcpServerWithPrimer(store, authContext, {
+        era: ctx.era,
+        tasks: taskStore !== null,
+        skills: mcpSkills,
+        beforeWrite: (write) => assertRoomToWrite(authContext, write),
+        afterImport: ({ space, importBytes }) => recordImportAdded(authContext, space, importBytes),
+        beforeRecall: () => assertRoomToRecall(authContext),
+      });
+    },
+    { onerror: (error) => console.error("[mcp]", error) },
+  );
+  deps.onMcpHandler?.(mcpHandler);
+
+  /** tasks/get | tasks/update | tasks/cancel, dispatched ahead of the SDK. */
+  async function tasksMethodResponse(parsed: JsonRpcRequestLike, authContext: AuthContext): Promise<Response> {
+    if (!declaresTasksExtension(parsed)) {
+      // The extension's methods exist only for clients that declared the
+      // capability — on any request shape (spec: MUST return -32021).
+      return jsonRpcErrorResponse(parsed.id, -32021, "Missing required client capability", {
+        requiredCapabilities: { extensions: { [TASKS_EXTENSION_ID]: {} } },
+      });
+    }
+    if (!taskStore) {
+      return jsonRpcErrorResponse(parsed.id, -32603, "Task store unavailable (no DATABASE_URL configured).");
+    }
+    const taskId = (parsed.params as { taskId?: unknown } | undefined)?.taskId;
+    if (typeof taskId !== "string") {
+      return jsonRpcErrorResponse(parsed.id, -32602, "Invalid params: taskId is required.");
+    }
+    const task = await taskStore.get(taskId, taskViewerFrom(authContext));
+    if (!task) {
+      return jsonRpcErrorResponse(parsed.id, -32602, "Failed to retrieve task: Task not found");
+    }
+    if (parsed.method === "tasks/get") {
+      return jsonRpcResultResponse(parsed.id, taskDetailedResult(task, TROVE_MCP_SERVER_INFO));
+    }
+    if (parsed.method === "tasks/update") {
+      // Trove tasks never enter input_required (no mid-task elicitation), so
+      // no input request is ever outstanding — per spec, responses for
+      // non-outstanding keys are ignored and the update is acknowledged.
+      return jsonRpcResultResponse(parsed.id, taskAckResult(TROVE_MCP_SERVER_INFO));
+    }
+    // tasks/cancel: cooperative. The row flips to cancelled only if the work
+    // had not finished; either way the client is done with the handle.
+    await taskStore.cancel(taskId);
+    return jsonRpcResultResponse(parsed.id, taskAckResult(TROVE_MCP_SERVER_INFO));
+  }
+
+  /**
+   * export_obsidian with the tasks extension negotiated: insert the durable
+   * task row (its commit is the extension's "durably created" requirement),
+   * answer tools/call with the task handle, run the export off the request,
+   * and let the client poll tasks/get for the CallToolResult.
+   */
+  async function exportObsidianTaskResponse(parsed: JsonRpcRequestLike, authContext: AuthContext): Promise<Response> {
+    const owner = operationContextFromAuth(authContext);
+    const task = await taskStore!.create({
+      kind: "export_obsidian",
+      request: {
+        tool: "export_obsidian",
+        arguments: (parsed.params as { arguments?: unknown } | undefined)?.arguments ?? {},
+      },
+      viewer: taskViewerFrom(authContext),
+    });
+    startExportObsidianTask(store, taskStore!, task.id, owner);
+    return jsonRpcResultResponse(parsed.id, taskCreateResult(task, TROVE_MCP_SERVER_INFO));
+  }
+
+  const app = new Hono();
+  const compressMiddleware = compress();
+  const onPayloadTooLarge = (context: HonoContext) =>
+    context.json({ error: "payload_too_large", message: "Request body exceeds the maximum allowed size." }, 413);
+  const defaultApiBodyLimit = bodyLimit({ maxSize: 2 * MB, onError: onPayloadTooLarge });
+
+// Note: `app.<method>(...)` registrations below stay flush-left so
+// `tests/web-routes.test.ts`'s static route-table check (`^app\.`) keeps
+// verifying every route registered directly on `app` against DASHBOARD_PATHS.
+
+// Compress JSON API responses and static assets (skips SSE streams like /v1/graph-chat, /v1/events/stream and /mcp).
+app.use("*", async (context, next) => {
+  const path = context.req.path;
+  if (path === "/v1/graph-chat" || path === "/v1/chat" || path === "/v1/events/stream" || path === "/mcp") {
+    return next();
+  }
+  return compressMiddleware(context, next);
 });
+
+app.use("/v1/billing/webhook", bodyLimit({ maxSize: 256 * KB, onError: onPayloadTooLarge }));
+app.use("/v1/ingest", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
+app.use("/mcp", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
+app.use("/v1/*", async (context, next) => {
+  const path = context.req.path;
+  if (path === "/v1/ingest" || path === "/v1/billing/webhook") return next();
+  return defaultApiBodyLimit(context, next);
+});
+
+app.use("/mcp", cors({
+  origin: "*",
+  allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
+  allowHeaders: [
+    "Authorization",
+    "Content-Type",
+    "X-Trove-Interface",
+    "X-Request-Id",
+    "mcp-session-id",
+    "Last-Event-ID",
+    "mcp-protocol-version",
+    // Required on every 2026-07-28 POST (SEP-2243): without these in the CORS
+    // allowlist a browser connector (claude.ai, Cursor web) cannot send them,
+    // and every request dies at the -32020 header check.
+    "Mcp-Method",
+    "Mcp-Name",
+    "Mcp-Param-*",
+  ],
+  exposeHeaders: ["mcp-session-id", "mcp-protocol-version"],
+}));
+
+// Mount modular domain routers (health/readiness, graph/events, core memory CRUD).
+app.route("/", createHealthRouter({ store, driver, authorizeRequest, resolveAuthMode: getAuthMode }));
+app.route("/", createGraphRouter({ store, authorizeRequest }));
+app.route("/", createMemoryRouter({
+  store,
+  authorizeRequest,
+  assertRoomToWrite,
+  assertRoomToRecall,
+  onForgetTombstoned: (auth) => {
+    if (billingStore && auth.identity && !auth.impersonating) {
+      billingStore.invalidateUsage(auth.ownerId ?? auth.identity.userId);
+    }
+  },
+}));
 
 // OAuth 2.0 Protected Resource Metadata (RFC 9728). Browser MCP connectors
 // (claude.ai) read this to discover the Clerk authorization server. Served at
@@ -616,20 +722,6 @@ const serveProtectedResourceMetadata = (context: HonoContext) => {
 };
 app.get("/.well-known/oauth-protected-resource", serveProtectedResourceMetadata);
 app.get("/.well-known/oauth-protected-resource/mcp", serveProtectedResourceMetadata);
-
-app.get("/ready", async (context) => {
-  try {
-    await store.health();
-    return context.json({ ok: true, service: "trove", store: driver });
-  } catch (error) {
-    return context.json({
-      ok: false,
-      service: "trove",
-      store: driver,
-      error: error instanceof Error ? error.message : "Unknown readiness error",
-    }, 503);
-  }
-});
 
 app.all("/mcp", async (context) => {
   try {
@@ -735,348 +827,8 @@ app.get("/v1/tools", async (context) => {
   });
 });
 
-/**
- * The space a dashboard read looks at. "team" swaps the owner for the team's
- * shared space, so every own-space read below reads that space unchanged; the
- * caller's membership was already checked when their spaces were resolved.
- */
-function dashboardScope(auth: AuthContext, scope: string | undefined, allowed: string[]) {
-  const own = operationContextFromAuth(auth);
-  const choice = scope ?? "mine";
-  if (!allowed.includes(choice)) {
-    return Response.json({ error: "invalid_scope", message: `scope must be one of ${allowed.join(", ")}.` }, { status: 400 });
-  }
-  if (choice === "mine") return { choice, own, team: null };
-  const teamSpace = auth.sharedOwnerIds?.[0];
-  if (!teamSpace) return Response.json({ error: "no_team", message: "You are not in a team." }, { status: 404 });
-  return { choice, own, team: { ...own, ownerId: teamSpace, sharedOwnerIds: [] } };
-}
-
-function liveOwnerForOperation(
-  op: ReturnType<typeof operationContextFromAuth>,
-  space?: "mine" | "team",
-): string | null {
-  if (space === "team" && op.sharedOwnerIds?.[0]) return op.sharedOwnerIds[0];
-  return op.ownerId ?? null;
-}
-
-const graphExpandInputSchema = z.object({
-  scope: z.enum(["mine", "team", "all"]).optional(),
-  focus: z.string().trim().min(1).optional(),
-  ids: z.array(z.string().trim().min(1)).max(200).optional(),
-  depth: z.union([z.literal(1), z.literal(2)]).optional(),
-  limit: z.number().int().min(1).max(300).optional(),
-});
-
-function parsePositiveIntQuery(raw: string | undefined, min: number, max: number): number | null | "invalid" {
-  if (raw === undefined || raw === "") return null;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) return "invalid";
-  return Math.max(min, Math.min(max, parsed));
-}
-
-function mergeGraphTotals(a: GraphTotals, b: GraphTotals): GraphTotals {
-  const byType: Record<string, number> = { ...a.byType };
-  for (const [key, count] of Object.entries(b.byType)) {
-    byType[key] = (byType[key] ?? 0) + count;
-  }
-  return {
-    nodes: a.nodes + b.nodes,
-    edges: a.edges + b.edges,
-    review: a.review + b.review,
-    orphans: a.orphans + b.orphans,
-    byType,
-  };
-}
-
-function mergeSkeletonResults(
-  mine: GraphSkeletonResult,
-  team: GraphSkeletonResult,
-  limit: number,
-  focus?: string,
-): GraphSkeletonResult & { teamNodeIds: string[] } {
-  const totals = mergeGraphTotals(mine.totals, team.totals);
-  const nodeById = new Map<string, GraphSkeletonNode>();
-  const teamIds = new Set<string>();
-  for (const node of mine.nodes) nodeById.set(node.id, node);
-  for (const node of team.nodes) {
-    teamIds.add(node.id);
-    if (!nodeById.has(node.id)) nodeById.set(node.id, node);
-  }
-  const edgeById = new Map<string, GraphSkeletonEdge>();
-  for (const edge of [...mine.edges, ...team.edges]) {
-    if (!edgeById.has(edge.id)) edgeById.set(edge.id, edge);
-  }
-
-  const allNodes = [...nodeById.values()];
-  const allEdges = [...edgeById.values()];
-  let keptNodes = allNodes;
-  if (allNodes.length > limit) {
-    const focusNode = focus
-      ? allNodes.find((node) => node.id === focus || node.slug === focus)
-      : undefined;
-    const selectedIds = selectSkeletonNodeIds({
-      nodes: allNodes.map((node) => ({
-        id: node.id,
-        degree: node.degree,
-        accessCount: node.accessCount,
-        updatedAt: node.updatedAt,
-        isReview:
-          node.type !== "view" &&
-          (node.vitality === "fading" || node.vitality === "contested" || node.vitality === "superseded"),
-      })),
-      edges: allEdges,
-      limit,
-      focusId: focusNode?.id ?? null,
-      totalNodes: totals.nodes,
-    });
-    keptNodes = selectedIds
-      .map((id) => nodeById.get(id))
-      .filter((node): node is GraphSkeletonNode => node !== undefined);
-  }
-
-  const keptSet = new Set(keptNodes.map((node) => node.id));
-  const keptEdges = allEdges.filter(
-    (edge) => keptSet.has(edge.fromNodeId) && keptSet.has(edge.toNodeId),
-  );
-  const teamNodeIds = keptNodes.filter((node) => teamIds.has(node.id)).map((node) => node.id);
-
-  return {
-    nodes: keptNodes,
-    edges: keptEdges,
-    teamNodeIds,
-    truncated: keptNodes.length < totals.nodes,
-    totals,
-  };
-}
-
-function searchMatchRank(node: GraphSkeletonNode, qLower: string): number {
-  const titleLower = node.title.toLowerCase();
-  const slugLower = node.slug.toLowerCase();
-  if (titleLower === qLower || slugLower === qLower) return 0;
-  if (titleLower.startsWith(qLower) || slugLower.startsWith(qLower)) return 1;
-  return 2;
-}
-
-app.get("/v1/graph", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team", "all"]);
-  if (scope instanceof Response) return scope;
-
-  const parsedLimit = parsePositiveIntQuery(context.req.query("limit"), 1, 1000);
-  if (parsedLimit === "invalid") {
-    return context.json({ error: "invalid_input", message: "limit must be a positive integer." }, 400);
-  }
-
-  // Fast skeleton mode: bounded payload, exact global totals & degrees, zero store.lint(), zero node_revision join.
-  if (parsedLimit !== null) {
-    const focus = context.req.query("focus")?.trim() || undefined;
-    const skeletonOpts = { limit: parsedLimit, ...(focus ? { focus } : {}) };
-    if (!scope.team) {
-      const skeleton = await store.graphSkeleton(scope.own, skeletonOpts);
-      return context.json(skeleton);
-    }
-    if (scope.choice === "team") {
-      const skeleton = await store.graphSkeleton(scope.team, skeletonOpts);
-      return context.json({
-        ...skeleton,
-        teamNodeIds: skeleton.nodes.map((node) => node.id),
-      });
-    }
-    const [mine, team] = await Promise.all([
-      store.graphSkeleton(scope.own, skeletonOpts),
-      store.graphSkeleton(scope.team, skeletonOpts),
-    ]);
-    return context.json(mergeSkeletonResults(mine, team, parsedLimit, focus));
-  }
-
-  // Legacy full-export path (when `limit` is omitted) — backwards-compatible with existing callers.
-  // Omit unused views even on legacy exports so graph_view isn't queried unnecessarily.
-  const exportOpts = {
-    includeContent: context.req.query("include") === "content",
-    includeViews: false,
-  };
-  if (!scope.team) {
-    const [snapshot, lintReport] = await Promise.all([
-      store.exportGraph(scope.own, exportOpts),
-      store.lint(scope.own),
-    ]);
-    const { byNodeId } = classifyGraphVitality(snapshot.nodes, snapshot.edges, lintReport.findings);
-    return context.json({
-      ...snapshot,
-      nodes: snapshot.nodes.map((node) => ({
-        ...node,
-        vitality: byNodeId.get(node.id)?.state ?? "steady",
-      })),
-    });
-  }
-  if (scope.choice === "team") {
-    const [team, lintReport] = await Promise.all([
-      store.exportGraph(scope.team, exportOpts),
-      store.lint(scope.team),
-    ]);
-    const { byNodeId } = classifyGraphVitality(team.nodes, team.edges, lintReport.findings);
-    return context.json({
-      ...team,
-      nodes: team.nodes.map((node) => ({
-        ...node,
-        vitality: byNodeId.get(node.id)?.state ?? "steady",
-      })),
-      teamNodeIds: team.nodes.map((node) => node.id),
-    });
-  }
-  // Each edge lives in one space; a private one may point at a team memory, and the union holds both ends.
-  const [mine, team, mineLint, teamLint] = await Promise.all([
-    store.exportGraph(scope.own, exportOpts),
-    store.exportGraph(scope.team, exportOpts),
-    store.lint(scope.own),
-    store.lint(scope.team),
-  ]);
-  const combinedNodes = [...mine.nodes, ...team.nodes];
-  const combinedEdges = [...mine.edges, ...team.edges];
-  const { byNodeId } = classifyGraphVitality(combinedNodes, combinedEdges, [...mineLint.findings, ...teamLint.findings]);
-  const teamNodeIds = team.nodes.map((node) => node.id);
-  return context.json({
-    nodes: combinedNodes.map((node) => ({
-      ...node,
-      vitality: byNodeId.get(node.id)?.state ?? "steady",
-    })),
-    edges: combinedEdges,
-    views: mine.views,
-    teamNodeIds,
-  });
-});
-
-app.get("/v1/graph/search", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team", "all"]);
-  if (scope instanceof Response) return scope;
-
-  const parsedLimit = parsePositiveIntQuery(context.req.query("limit"), 1, 50);
-  if (parsedLimit === "invalid") {
-    return context.json({ error: "invalid_input", message: "limit must be a positive integer." }, 400);
-  }
-  const limit = parsedLimit ?? 12;
-  const q = (context.req.query("q") ?? "").trim();
-  if (q.length < 2) {
-    return context.json({
-      nodes: [],
-      ...(scope.choice === "mine" ? {} : { teamNodeIds: [] }),
-    });
-  }
-
-  if (!scope.team) {
-    const nodes = await store.searchGraphStubs(scope.own, { q, limit });
-    return context.json({ nodes });
-  }
-  if (scope.choice === "team") {
-    const nodes = await store.searchGraphStubs(scope.team, { q, limit });
-    return context.json({ nodes, teamNodeIds: nodes.map((node) => node.id) });
-  }
-
-  const [mineNodes, teamNodes] = await Promise.all([
-    store.searchGraphStubs(scope.own, { q, limit }),
-    store.searchGraphStubs(scope.team, { q, limit }),
-  ]);
-  const byId = new Map<string, GraphSkeletonNode>();
-  const teamIds = new Set<string>();
-  for (const node of mineNodes) byId.set(node.id, node);
-  for (const node of teamNodes) {
-    teamIds.add(node.id);
-    if (!byId.has(node.id)) byId.set(node.id, node);
-  }
-  const qLower = q.toLowerCase();
-  const merged = [...byId.values()]
-    .sort(
-      (a, b) =>
-        searchMatchRank(a, qLower) - searchMatchRank(b, qLower) ||
-        b.degree - a.degree ||
-        b.accessCount - a.accessCount ||
-        b.updatedAt.localeCompare(a.updatedAt) ||
-        a.id.localeCompare(b.id),
-    )
-    .slice(0, limit);
-  const teamNodeIds = merged.filter((node) => teamIds.has(node.id)).map((node) => node.id);
-  return context.json({ nodes: merged, teamNodeIds });
-});
-
-app.post("/v1/graph/expand", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const rawBody = await context.req.json().catch(() => ({}));
-  const body = graphExpandInputSchema.parse(rawBody);
-  const scope = dashboardScope(auth, body.scope ?? context.req.query("scope"), ["mine", "team", "all"]);
-  if (scope instanceof Response) return scope;
-
-  const limit = body.limit ?? 80;
-  const expandOpts = {
-    ...(body.focus ? { focus: body.focus } : {}),
-    ...(body.ids ? { ids: body.ids } : {}),
-    ...(body.depth !== undefined ? { depth: body.depth } : {}),
-    limit,
-  };
-
-  if (!scope.team) {
-    const expanded = await store.expandGraph(scope.own, expandOpts);
-    return context.json(expanded);
-  }
-  if (scope.choice === "team") {
-    const expanded = await store.expandGraph(scope.team, expandOpts);
-    return context.json({
-      ...expanded,
-      teamNodeIds: expanded.nodes.map((node) => node.id),
-    });
-  }
-
-  const [mine, team] = await Promise.all([
-    store.expandGraph(scope.own, expandOpts),
-    store.expandGraph(scope.team, expandOpts),
-  ]);
-  const nodeById = new Map<string, GraphSkeletonNode>();
-  const teamIds = new Set<string>();
-  for (const node of mine.nodes) nodeById.set(node.id, node);
-  for (const node of team.nodes) {
-    teamIds.add(node.id);
-    if (!nodeById.has(node.id)) nodeById.set(node.id, node);
-  }
-
-  const seedRefs = new Set<string>([
-    ...(body.focus ? [body.focus] : []),
-    ...(body.ids ?? []),
-  ]);
-  const allNodes = [...nodeById.values()];
-  let keptNodes = allNodes;
-  if (allNodes.length > limit) {
-    const seeds = allNodes.filter((node) => seedRefs.has(node.id) || seedRefs.has(node.slug));
-    const seedIdSet = new Set(seeds.map((node) => node.id));
-    const rest = allNodes
-      .filter((node) => !seedIdSet.has(node.id))
-      .sort(
-        (a, b) =>
-          b.degree - a.degree ||
-          b.accessCount - a.accessCount ||
-          b.updatedAt.localeCompare(a.updatedAt) ||
-          a.id.localeCompare(b.id),
-      );
-    keptNodes = [...seeds, ...rest].slice(0, limit);
-  }
-
-  const keptSet = new Set(keptNodes.map((node) => node.id));
-  const edgeById = new Map<string, GraphSkeletonEdge>();
-  for (const edge of [...mine.edges, ...team.edges]) {
-    if (keptSet.has(edge.fromNodeId) && keptSet.has(edge.toNodeId) && !edgeById.has(edge.id)) {
-      edgeById.set(edge.id, edge);
-    }
-  }
-  const teamNodeIds = keptNodes.filter((node) => teamIds.has(node.id)).map((node) => node.id);
-  return context.json({
-    nodes: keptNodes,
-    edges: [...edgeById.values()],
-    teamNodeIds,
-  });
-});
+// Graph routes (/v1/graph, /v1/graph/search, /v1/graph/expand, /v1/events*, /v1/timeline)
+// are mounted from src/routes/graph.ts above.
 
 app.get("/v1/stats", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
@@ -1225,28 +977,9 @@ app.get("/v1/leaderboard", async (context) => {
   return context.json({ scope: scope.choice, days, entries });
 });
 
-app.post("/v1/search", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const input = await parseJsonOrThrow(context.req.json(), searchInputSchema);
-  return context.json(await store.search(input, operationContextFromAuth(auth)));
-});
-
-app.post("/v1/read", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const input = await parseJsonOrThrow(context.req.json(), readInputSchema);
-  const node = await store.read(input, operationContextFromAuth(auth));
-  if (!node) return context.json({ error: "Node not found" }, 404);
-  return context.json({ node });
-});
-
-app.post("/v1/neighborhood", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const input = await parseJsonOrThrow(context.req.json(), neighborhoodInputSchema);
-  return context.json(await store.neighborhood(input, operationContextFromAuth(auth)));
-});
+// Core memory routes (/v1/search, /v1/read, /v1/neighborhood, /v1/recall,
+// /v1/link, /v1/invalidate-edge, /v1/remember, /v1/forget) are mounted from
+// src/routes/memory.ts above.
 
 app.post("/v1/document", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
@@ -1265,8 +998,6 @@ app.post("/v1/source", async (context) => {
   if (!source) return context.json({ error: "Source not found" }, 404);
   return context.json({ source });
 });
-
-const sourceAssetIdParamSchema = z.string().uuid();
 
 // Step 1 of multimodal upload: validate MIME + quotas and return a SigV4 PUT URL.
 app.post("/v1/sources/upload-url", async (context) => {
@@ -1456,23 +1187,6 @@ app.get("/v1/sources/:id/asset", async (context) => {
   });
 });
 
-app.post("/v1/recall", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const input = await parseJsonOrThrow(context.req.json(), recallInputSchema);
-  await assertRoomToRecall(auth);
-  const op = operationContextFromAuth(auth);
-  const result = await store.recall(input, op);
-  publishLiveEvent(liveOwnerForOperation(op), {
-    type: "recall",
-    actorId: auth.actorId,
-    nodeIds: result.atoms.map((atom) => atom.node.id),
-    count: result.atoms.length,
-    title: input.query,
-  });
-  return context.json(result);
-});
-
 // The dashboard's graph chat. The same read scope and the same owner scoping as
 // /v1/recall, because it IS a recall — narrated. The response is a Server-Sent
 // Event stream of the traversal as it happens, then the answer's tokens, then
@@ -1490,50 +1204,6 @@ app.post("/v1/graph-chat", async (context) => {
     signal: context.req.raw.signal,
   });
 });
-
-app.post("/v1/invalidate-edge", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
-  if (auth instanceof Response) return auth;
-  const input = await parseJsonOrThrow(context.req.json(), invalidateEdgeInputSchema);
-  const edge = await withEdgeValidityConflict(context, () => store.invalidateEdge(input, operationContextFromAuth(auth)));
-  if (edge instanceof Response) return edge;
-  if (!edge) return context.json({ error: "Edge not found" }, 404);
-  return context.json({ edge });
-});
-
-app.post("/v1/link", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
-  if (auth instanceof Response) return auth;
-  const input = await parseJsonOrThrow(context.req.json(), linkInputSchema);
-  const op = operationContextFromAuth(auth);
-  const edge = await withEdgeValidityConflict(context, () => store.link(input, op));
-  if (edge instanceof Response) return edge;
-  if (!edge) return context.json({ error: "Unable to resolve link endpoints" }, 404);
-  publishLiveEvent(liveOwnerForOperation(op), {
-    type: "link",
-    actorId: auth.actorId,
-    nodeIds: [edge.fromNodeId, edge.toNodeId],
-    title: edge.predicate,
-  });
-  return context.json({ edge }, 201);
-});
-
-// A write that would give one link two versions at the same world-time
-// instant, or end a version before it began, is the caller's conflict (409),
-// not a server failure. The body names the edge that owns the interval.
-async function withEdgeValidityConflict<T>(
-  context: HonoContext,
-  run: () => T | Promise<T>,
-): Promise<T | Response> {
-  try {
-    return await run();
-  } catch (error) {
-    if (error instanceof EdgeValidityConflictError) {
-      return context.json({ error: error.message, conflictingEdgeId: error.conflictingEdgeId }, 409);
-    }
-    throw error;
-  }
-}
 
 app.post("/v1/ingest", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:ingest"]);
@@ -1570,54 +1240,11 @@ app.post("/v1/capture", async (context) => {
   return context.json({ node }, 201);
 });
 
-app.post("/v1/remember", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:capture"]);
-  if (auth instanceof Response) return auth;
-  const input = await parseJsonOrThrow(context.req.json(), rememberInputSchema);
-  await assertRoomToWrite(auth, { space: input.space, revises: !!(input.nodeId || input.slug) });
-  const op = operationContextFromAuth(auth);
-  const result = await remember(store, input, op);
-  publishLiveEvent(liveOwnerForOperation(op, result.space ?? input.space), {
-    type: "remember",
-    actorId: auth.actorId,
-    nodeIds: [result.node.id],
-    title: result.node.title,
-  });
-  return context.json(result, 201);
-});
-
 app.post("/v1/grep", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
   if (auth instanceof Response) return auth;
   const input = await parseJsonOrThrow(context.req.json(), grepInputSchema);
   return context.json(await store.grep(input, operationContextFromAuth(auth)));
-});
-
-app.post("/v1/forget", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:link"]);
-  if (auth instanceof Response) return auth;
-  const input = await parseJsonOrThrow(context.req.json(), forgetInputSchema);
-  const op = operationContextFromAuth(auth);
-  const result = await forget(store, input, op);
-  if (!result.dryRun) {
-    if (result.tombstoned > 0 && billingStore && auth.identity && !auth.impersonating) {
-      billingStore.invalidateUsage(auth.ownerId ?? auth.identity.userId);
-    }
-    const affectedIds = [
-      ...result.nodes.map((node) => node.nodeId),
-      ...result.edges.flatMap((edge) =>
-        [edge.fromNodeId, edge.toNodeId].filter((id): id is string => Boolean(id)),
-      ),
-    ];
-    publishLiveEvent(liveOwnerForOperation(op), {
-      type: "forget",
-      actorId: auth.actorId,
-      nodeIds: affectedIds,
-      count: result.tombstoned + result.retired,
-      title: result.nodes[0]?.title ?? null,
-    });
-  }
-  return context.json(result);
 });
 
 app.post("/v1/shareable", async (context) => {
@@ -1670,38 +1297,6 @@ app.post("/v1/project", async (context) => {
   const result = await store.project(input, operationContextFromAuth(auth));
   if (!result) return context.json({ error: "Node not found" }, 404);
   return context.json(result);
-});
-
-app.get("/v1/timeline", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  return context.json({ events: await store.timeline(operationContextFromAuth(auth)) });
-});
-
-app.get("/v1/events", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const input = eventFeedInputSchema.parse({
-    afterCursor: context.req.query("afterCursor") || undefined,
-    limit: context.req.query("limit") ? Number(context.req.query("limit")) : undefined,
-  });
-  return context.json(await store.events(input, operationContextFromAuth(auth)));
-});
-
-// Live breathing event stream (SSE). Skipped by compressMiddleware so frames
-// flush immediately; cleans up listeners and keepalive timer on disconnect.
-app.get("/v1/events/stream", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
-  if (auth instanceof Response) return auth;
-  const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team", "all"]);
-  if (scope instanceof Response) return scope;
-  const ownerIds: Array<string | null> =
-    !scope.team
-      ? [scope.own.ownerId ?? null]
-      : scope.choice === "team"
-        ? [scope.team.ownerId ?? null]
-        : [scope.own.ownerId ?? null, scope.team.ownerId ?? null];
-  return createLiveEventStreamResponse(ownerIds, context.req.raw.signal);
 });
 
 // Deterministic, zero-LLM Morning Briefing for the caller's graph.
@@ -1824,26 +1419,6 @@ app.post("/v1/jobs/run", async (context) => {
   return context.json({ job });
 });
 
-// Memory forensics. Production RSS climbed ~0.42 GB/day from Aug 25 with flat
-// CPU and no FD growth, and the leak could not be pinned from outside the
-// process: the cgroup only says "anonymous memory", which is true of a JS
-// object leak, a Buffer leak and heap fragmentation alike. These three numbers
-// separate those cases — heapUsed climbing means JS objects are retained,
-// external/arrayBuffers climbing means Buffers (pg rows, fetch bodies) are, and
-// neither climbing while rss does means native allocator fragmentation.
-// Admin-only: heap space names and sizes are an internal detail.
-app.get("/v1/debug/memory", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, ["graph:admin"]);
-  if (auth instanceof Response) return auth;
-  return context.json({
-    uptimeSeconds: Math.round(process.uptime()),
-    memoryUsage: process.memoryUsage(),
-    heapStatistics: v8.getHeapStatistics(),
-    heapSpaceStatistics: v8.getHeapSpaceStatistics(),
-    resourceUsage: process.resourceUsage(),
-  });
-});
-
 app.get("/v1/export/obsidian", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:export"]);
   if (auth instanceof Response) return auth;
@@ -1856,24 +1431,6 @@ app.get("/v1/export/obsidian", async (context) => {
 });
 
 // ---- Identity, per-user API keys, admin ----------------------------------
-
-const createKeyInputSchema = z.object({
-  name: z.string().min(1).max(80),
-  scopes: z.array(z.enum(["graph:read", "graph:write", "graph:export"])).min(1),
-});
-
-const approveUserInputSchema = z.object({
-  clerkUserId: z.string().min(1),
-});
-
-const setUserStatusInputSchema = z.object({
-  clerkUserId: z.string().min(1),
-  status: z.enum(["active", "waitlisted", "suspended"]),
-});
-
-const updateCommunicationsInputSchema = z.object({
-  digestOptOut: z.boolean(),
-});
 
 // Who am I? Passes with zero scopes so waitlisted users can see their status.
 app.get("/v1/me", async (context) => {
@@ -1941,22 +1498,6 @@ app.put("/v1/me/communications", async (context) => {
   await userStore!.setDigestOptOut(identity.userId, input.digestOptOut);
   return context.json({ digestOptOut: input.digestOptOut });
 });
-
-/**
- * Always the real caller, never an impersonated account: API keys are bearer
- * credentials that outlive the "view as" session, so viewing as a member must
- * not read, mint or revoke their keys.
- */
-function requireIdentity(auth: AuthContext): Response | NonNullable<AuthContext["identity"]> {
-  const identity = auth.identity;
-  if (!identity || !userStore) {
-    return new Response(
-      JSON.stringify({ error: "clerk_required", message: "Sign in with Clerk to manage API keys." }),
-      { status: 403, headers: { "content-type": "application/json" } },
-    );
-  }
-  return identity;
-}
 
 app.get("/v1/keys", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, []);
@@ -2047,18 +1588,6 @@ app.get("/v1/billing", async (context) => {
     plans: Object.values(allPlans),
   });
 });
-
-function billingProviderFailure(context: HonoContext, error: unknown): Response {
-  if (error instanceof BillingProviderError) {
-    console.error("[billing]", error.message);
-    return context.json({ error: "billing_unavailable", message: "The payment provider could not be reached. Try again in a minute." }, 502);
-  }
-  throw error;
-}
-
-const checkoutInputSchema = z.object({
-  interval: z.enum(["monthly", "yearly"]).optional(),
-}).optional();
 
 // Start a Pro checkout. The provider's page collects the card and the tax.
 app.post("/v1/billing/checkout", async (context) => {
@@ -2242,18 +1771,6 @@ app.post("/v1/cleanup/delete-sources", async (context) => {
   return context.json(result);
 });
 
-function requireAdmin(auth: AuthContext): Response | NonNullable<AuthContext["identity"]> {
-  const identity = requireIdentity(auth);
-  if (identity instanceof Response) return identity;
-  if (identity.role !== "admin" || identity.status !== "active") {
-    return new Response(
-      JSON.stringify({ error: "admin_required", message: "Superuser access required." }),
-      { status: 403, headers: { "content-type": "application/json" } },
-    );
-  }
-  return identity;
-}
-
 app.get("/v1/admin/users", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
@@ -2310,8 +1827,6 @@ app.post("/v1/admin/users/status", async (context) => {
 
 // ---- Waitlist -----------------------------------------------------------------
 
-const waitlistInputSchema = z.object({ email: z.string().trim().toLowerCase().email().max(254) });
-
 // The landing page's waitlist form. Public: records the email in Loops (which
 // sends the "you're on the list" email) and pings the operator in Slack with a
 // link to invite them. 404 when Loops is not configured, so the form falls back
@@ -2323,8 +1838,6 @@ app.post("/v1/waitlist", async (context) => {
   await lifecycle.waitlistJoined(input.email);
   return context.json({ joined: true });
 });
-
-const clerkBackend = process.env.CLERK_SECRET_KEY ? createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY }) : null;
 
 // Let a waitlisted email in. An existing account is approved on the spot (the
 // welcome sequence starts from that). An email with no account gets a Clerk
@@ -2358,29 +1871,6 @@ app.post("/v1/admin/waitlist/invite", async (context) => {
     const message = error instanceof Error ? error.message : String(error);
     return context.json({ error: "invite_failed", message: message.slice(0, 300) }, 502);
   }
-});
-
-const updateBillingPlanInputSchema = z.object({
-  name: z.string().trim().min(1).max(64).optional(),
-  noteLimit: z.number().int().min(0).nullable().optional(),
-  importBytesLimit: z.number().int().min(0).nullable().optional(),
-  monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
-  monthlyChatLimit: z.number().int().min(0).nullable().optional(),
-  storageBytesLimit: z.number().int().min(0).nullable().optional(),
-  maxFileBytes: z.number().int().min(0).nullable().optional(),
-  monthlyMediaIngestLimit: z.number().int().min(0).nullable().optional(),
-  priceUsdMonthly: z.number().int().min(0).optional(),
-  priceUsdYearly: z.number().int().min(0).optional(),
-});
-
-const setLimitOverridesInputSchema = z.object({
-  noteLimit: z.number().int().min(0).nullable().optional(),
-  importBytesLimit: z.number().int().min(0).nullable().optional(),
-  monthlyRecallLimit: z.number().int().min(0).nullable().optional(),
-  monthlyChatLimit: z.number().int().min(0).nullable().optional(),
-  storageBytesLimit: z.number().int().min(0).nullable().optional(),
-  maxFileBytes: z.number().int().min(0).nullable().optional(),
-  monthlyMediaIngestLimit: z.number().int().min(0).nullable().optional(),
 });
 
 // Live-configurable plan limits & per-user overrides (no redeploy needed).
@@ -2423,47 +1913,10 @@ app.put("/v1/admin/billing/users/:userId/overrides", async (context) => {
   return context.json({ account });
 });
 
-async function authorizeRequest(headers: Headers, scopes: TroveScope[]): Promise<AuthContext | Response> {
-  try {
-    const auth = await requireAuthFromHeaders(headers, scopes, "http", authResolvers);
-    // With no user directory (no DATABASE_URL) nothing resolves, so the header
-    // is refused rather than ignored — a silently dropped impersonation would
-    // write into the caller's own graph while the caller believed otherwise.
-    return await applyImpersonation(auth, headers, async (clerkUserId) => {
-      const user = await userStore?.userByClerkId(clerkUserId);
-      return user
-        ? { userId: user.id, clerkUserId: user.clerkUserId, email: user.email, role: user.role, status: user.status }
-        : null;
-    });
-  } catch (error) {
-    if (error instanceof AuthError) return new Response(JSON.stringify(authErrorBody(error)), {
-      status: error.status,
-      headers: { "content-type": "application/json" },
-    });
-    throw error;
-  }
-}
-
-async function parseJsonOrThrow<T extends z.ZodType>(
-  jsonPromise: Promise<unknown>,
-  schema: T,
-): Promise<z.infer<T>> {
-  const json = await jsonPromise;
-  return schema.parse(json);
-}
-
 // The companion skills, readable by URL so a user can hand an agent
 // "read https://mytrove.in/skills/trove-curate.md and follow it" instead of
 // pasting. Same files as the npx install and the MCP prompts (src/skills.ts).
 // Public on purpose: they contain procedure, never data.
-const MARKDOWN = "text/markdown; charset=utf-8";
-const SKILLS_CACHE = "public, max-age=300";
-function publicBaseUrl(context: { req: { url: string; header: (name: string) => string | undefined } }): string {
-  const url = new URL(context.req.url);
-  const proto = context.req.header("x-forwarded-proto") ?? url.protocol.replace(":", "");
-  const host = context.req.header("x-forwarded-host") ?? context.req.header("host") ?? url.host;
-  return `${proto}://${host}`;
-}
 app.get("/skills.md", (context) =>
   context.body(skillsIndexMarkdown(publicBaseUrl(context)), 200, { "content-type": MARKDOWN, "cache-control": SKILLS_CACHE }),
 );
@@ -2494,87 +1947,204 @@ for (const path of DASHBOARD_PATHS) {
   app.get(path, serveStatic({ path: "./web/dist/index.html" }));
 }
 
-const port = Number(process.env.PORT ?? "8787");
+  return app;
+}
 
-// Before anything serves. The exporter has to be registered ahead of the first
-// traced call or that call opens against a no-op tracer and is lost — and the
-// first request can arrive the instant the socket is listening.
-void startTracing().then(() => {
-  if (tracingEnabled()) console.log("Langfuse tracing enabled.");
-});
+export const createServerApp = createApp;
 
-serve({ fetch: app.fetch, port }, (info) => {
-  console.log(`Trove listening on http://localhost:${info.port} (${driver})`);
-});
+export async function startServer(): Promise<void> {
+  try {
+    process.loadEnvFile(new URL("../.env", import.meta.url).pathname);
+  } catch {
+    // .env is optional; real environment variables always win.
+  }
 
-// Background maintenance: drain graph_job (embeddings, lint, projections) so
-// ingests become semantically searchable without a manual jobs:run. Claiming
-// uses `for update skip locked`, so extra instances stay safe. Opt out with
-// TROVE_AUTORUN_JOBS=0.
-const worker = (process.env.TROVE_AUTORUN_JOBS ?? "1") !== "0"
-  ? (() => {
-    // How often the in-process worker looks for pending jobs. A constant: no
-    // deployment has ever wanted a different number, and one that did would
-    // rather change it in a diff than in a dashboard.
-    const intervalMs = 30_000;
-    const weeklyDigestTick = sharedPool && loops
-      ? createWeeklyDigestTicker(sharedPool, {
-        config: loops,
-        log: (message) => console.log(`[job-worker] ${message}`),
-      })
-      : undefined;
-    const started = startJobWorker(store, {
-      intervalMs,
-      log: (message) => console.log(`[job-worker] ${message}`),
-      ...(weeklyDigestTick ? { onTick: weeklyDigestTick } : {}),
-    });
-    console.log(`Job worker running (every ${Math.round(intervalMs / 1000)}s; TROVE_AUTORUN_JOBS=0 disables).`);
-    return started;
-  })()
-  : null;
+  // Refuse to boot silently with auth disabled when NODE_ENV=production.
+  assertStrictProductionConfig(process.env);
 
-// Daily lifecycle pass (src/lifecycleDaily.ts): contact sync plus quiet,
-// renewal and founding reminders. Only with Loops configured and Postgres.
-const stopLifecycleDaily = lifecycle.emailsEnabled && sharedPool
-  ? startLifecycleDaily(() => runLifecycleDailyPass({
-    pool: sharedPool,
-    lifecycle,
+  const { store, driver } = createGraphStore();
+  const chatModel = createGraphChatModelFromEnv();
+  const sharedPool = store instanceof PgGraphStore ? store.getPool() : undefined;
+
+  // User accounts and per-user API keys need Postgres; without it (in-memory
+  // dev store) the Clerk/key resolvers stay off and env tokens rule alone.
+  const userStore = process.env.DATABASE_URL
+    ? new UserStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
+    : null;
+  // Paid plans (src/billing.ts): on only when a payment provider is configured
+  // and accounts exist. Self-hosted, both are null and nothing is metered.
+  const billing = userStore ? billingConfigFromEnv() : null;
+  const billingStore = billing && process.env.DATABASE_URL
+    ? new BillingStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
+    : null;
+  // Cloudflare R2 / S3 multimodal blob storage (src/blobStore.ts). Optional:
+  // unset disables binary uploads cleanly with 501 storage_not_configured.
+  const blobConfig = blobConfigFromEnv();
+  // Loops communications (src/loops.ts): off when LOOPS_API_KEY is unset or no
+  // user directory exists; best-effort and never blocks API responses.
+  const loops = userStore ? loopsConfigFromEnv() : null;
+  // Lifecycle emails and operator pings (src/lifecycle.ts). Off unless
+  // LOOPS_API_KEY / TROVE_SLACK_WEBHOOK_URL are set.
+  const lifecycle = new Lifecycle(lifecycleConfigFromEnv(loops));
+  const lifecycleProducts = {
+    annualProductId: billing?.proAnnualProductId ?? null,
+    foundingProductId: billing?.proFoundingProductId ?? null,
+  };
+  userStore?.onLifecycle({
+    userCreated: (user) => void lifecycle.userCreated(user),
+  });
+
+  const authResolvers: AuthResolvers = {};
+  if (userStore) {
+    const sharedResolveSpaces = createSpacesResolver(userStore);
+    authResolvers.resolveApiKey = createApiKeyResolver(userStore, sharedResolveSpaces);
+    const clerkResolver = createClerkResolver(userStore);
+    if (clerkResolver) authResolvers.resolveClerkToken = clerkResolver;
+    const oauthResolver = createOAuthResolver(userStore, sharedResolveSpaces);
+    if (oauthResolver) authResolvers.resolveOAuthToken = oauthResolver;
+    authResolvers.resolveServiceOwnerId = createServiceOwnerResolver(userStore);
+  }
+
+  const taskStore = process.env.DATABASE_URL
+    ? new McpTaskStore({ connectionString: process.env.DATABASE_URL, ...(sharedPool ? { pool: sharedPool } : {}) })
+    : null;
+  const mcpSkills = await loadMcpSkillCatalog();
+  const clerkBackend = process.env.CLERK_SECRET_KEY
+    ? createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY })
+    : null;
+
+  let mcpHandler: ReturnType<typeof createMcpHandler> | null = null;
+  const app = createApp({
+    store,
+    driver,
+    authResolvers,
+    chatModel,
+    userStore,
+    billing,
     billingStore,
-    products: lifecycleProducts,
-  }))
-  : null;
+    blobConfig,
+    loops,
+    lifecycle,
+    taskStore,
+    mcpSkills,
+    clerkBackend,
+    onMcpHandler: (handler) => {
+      mcpHandler = handler;
+    },
+  });
 
-// A signal exits before any timer can fire, so shutdown has to drain the store
-// itself: activation bumps sit in a one-second buffer (src/activation.ts) and
-// would otherwise be lost with the process. Registered whether or not the job
-// worker runs — the buffer fills from reads, not from jobs.
-for (const signal of ["SIGTERM", "SIGINT"] as const) {
-  process.once(signal, () => {
-    void (async () => {
-      // In-flight task executors are fire-and-forget on the request path.
-      // On a deliberate exit, drain them briefly so their rows complete
-      // instead of sitting "working" until the ten-minute stale check fails
-      // them; anything that did not finish inside the grace period is
-      // failed here, honestly and immediately.
-      for (const taskId of await drainExportTasks(20_000)) {
-        await taskStore?.fail(taskId, {
-          code: -32603,
-          message: "Task lost: the server restarted mid-execution.",
-        });
-      }
-      await worker?.stop();
-      stopLifecycleDaily?.();
-      // Tears down the modern MCP leg: aborts in-flight exchanges and closes
-      // their per-request instances. Polling tasks survive in Postgres.
-      await mcpHandler.close();
-      await taskStore?.close();
-      await billingStore?.close();
-      await userStore?.close();
-      if ("close" in store && typeof store.close === "function") await store.close();
-      // Spans are batched, so whatever is still buffered dies with the process
-      // unless the exporter is drained here — and the last minute before a
-      // deploy is exactly the window you most want to see.
-      await flushTracing();
-    })().catch(() => undefined).finally(() => process.exit(0));
+  const port = Number(process.env.PORT ?? "8787");
+
+  // Before anything serves. The exporter has to be registered ahead of the first
+  // traced call or that call opens against a no-op tracer and is lost — and the
+  // first request can arrive the instant the socket is listening.
+  void startTracing().then(() => {
+    if (tracingEnabled()) console.log("Langfuse tracing enabled.");
+  });
+
+  serve({ fetch: app.fetch, port }, (info) => {
+    console.log(`Trove listening on http://localhost:${info.port} (${driver})`);
+  });
+
+  // Postgres LISTEN/NOTIFY bridge: instant job wakeups (<50ms) and cross-replica SSE fanout.
+  const pgNotifier = driver === "postgres" && process.env.DATABASE_URL
+    ? createPgNotifier(process.env.DATABASE_URL, {
+      channels: [PG_CHANNEL_JOB, PG_CHANNEL_EVENT],
+      onError: (error) => console.warn("[pg-notify]", error instanceof Error ? error.message : String(error)),
+    })
+    : null;
+  const detachLiveEventBridge = pgNotifier ? attachLiveEventBridge(pgNotifier) : null;
+  if (pgNotifier) void pgNotifier.start();
+
+  // Background maintenance: drain graph_job (embeddings, lint, projections) so
+  // ingests become semantically searchable without a manual jobs:run. Claiming
+  // uses `for update skip locked`, so extra instances stay safe. Opt out with
+  // TROVE_AUTORUN_JOBS=0.
+  const worker = (process.env.TROVE_AUTORUN_JOBS ?? "1") !== "0"
+    ? (() => {
+      // How often the in-process worker looks for pending jobs. A constant: no
+      // deployment has ever wanted a different number, and one that did would
+      // rather change it in a diff than in a dashboard.
+      const intervalMs = 30_000;
+      const weeklyDigestTick = sharedPool && loops
+        ? createWeeklyDigestTicker(sharedPool, {
+          config: loops,
+          log: (message) => console.log(`[job-worker] ${message}`),
+        })
+        : undefined;
+      const started = startJobWorker(store, {
+        intervalMs,
+        log: (message) => console.log(`[job-worker] ${message}`),
+        ...(pgNotifier ? { notifier: pgNotifier } : {}),
+        ...(weeklyDigestTick ? { onTick: weeklyDigestTick } : {}),
+      });
+      console.log(`Job worker running (every ${Math.round(intervalMs / 1000)}s; TROVE_AUTORUN_JOBS=0 disables).`);
+      return started;
+    })()
+    : null;
+
+  // Daily lifecycle pass (src/lifecycleDaily.ts): contact sync plus quiet,
+  // renewal and founding reminders. Only with Loops configured and Postgres.
+  const stopLifecycleDaily = lifecycle.emailsEnabled && sharedPool
+    ? startLifecycleDaily(() => runLifecycleDailyPass({
+      pool: sharedPool,
+      lifecycle,
+      billingStore,
+      products: lifecycleProducts,
+    }))
+    : null;
+
+  // A signal exits before any timer can fire, so shutdown has to drain the store
+  // itself: activation bumps sit in a one-second buffer (src/activation.ts) and
+  // would otherwise be lost with the process. Registered whether or not the job
+  // worker runs — the buffer fills from reads, not from jobs.
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.once(signal, () => {
+      void (async () => {
+        // In-flight task executors are fire-and-forget on the request path.
+        // On a deliberate exit, drain them briefly so their rows complete
+        // instead of sitting "working" until the ten-minute stale check fails
+        // them; anything that did not finish inside the grace period is
+        // failed here, honestly and immediately.
+        for (const taskId of await drainExportTasks(20_000)) {
+          await taskStore?.fail(taskId, {
+            code: -32603,
+            message: "Task lost: the server restarted mid-execution.",
+          });
+        }
+        await worker?.stop();
+        detachLiveEventBridge?.();
+        await pgNotifier?.close();
+        stopLifecycleDaily?.();
+        // Tears down the modern MCP leg: aborts in-flight exchanges and closes
+        // their per-request instances. Polling tasks survive in Postgres.
+        await mcpHandler?.close();
+        await taskStore?.close();
+        await billingStore?.close();
+        await userStore?.close();
+        if ("close" in store && typeof store.close === "function") await store.close();
+        // Spans are batched, so whatever is still buffered dies with the process
+        // unless the exporter is drained here — and the last minute before a
+        // deploy is exactly the window you most want to see.
+        await flushTracing();
+      })().catch(() => undefined).finally(() => process.exit(0));
+    });
+  }
+}
+
+function isDirectExecution(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(entry) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isDirectExecution()) {
+  void startServer().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
   });
 }

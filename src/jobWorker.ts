@@ -1,4 +1,5 @@
 import type { GraphOperationContext, GraphStore } from "./graphCore.js";
+import { PG_CHANNEL_JOB, type PgNotifier } from "./pgNotify.js";
 
 const WORKER_CONTEXT: GraphOperationContext = {
   actorId: "job-worker",
@@ -6,15 +7,22 @@ const WORKER_CONTEXT: GraphOperationContext = {
 };
 
 export interface JobWorkerOptions {
+  /** Fallback safety polling interval in ms (default: 30_000). */
   intervalMs?: number;
   maxJobsPerTick?: number;
   log?: (message: string) => void;
   onError?: (error: unknown) => void;
-  /** Optional periodic hook invoked after draining jobs on each tick (e.g. weekly digests). */
+  /** Optional periodic hook invoked after draining jobs on each scheduled tick (e.g. weekly digests). */
   onTick?: () => Promise<void>;
+  /** Optional Postgres LISTEN/NOTIFY client; wakes the worker immediately on `trove_job`. */
+  notifier?: Pick<PgNotifier, "subscribe"> | null;
+  /** Postgres NOTIFY channel name to listen on (default: "trove_job"). */
+  notifyChannel?: string;
 }
 
 export interface JobWorkerHandle {
+  /** Trigger an immediate job drain without waiting for the polling interval. */
+  wake(): void;
   stop(): Promise<void>;
 }
 
@@ -28,9 +36,19 @@ export function startJobWorker(store: GraphStore, options: JobWorkerOptions = {}
 
   let stopped = false;
   let timer: NodeJS.Timeout | null = null;
+  let running = false;
+  let wakePending = false;
+  let periodicPending = false;
   let activeTick: Promise<void> = Promise.resolve();
 
-  const tick = async (): Promise<void> => {
+  const clearTimer = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const drainJobs = async (): Promise<void> => {
     let ran = 0;
     while (!stopped && ran < maxJobsPerTick) {
       const job = await store.runJob({}, WORKER_CONTEXT);
@@ -46,25 +64,65 @@ export function startJobWorker(store: GraphStore, options: JobWorkerOptions = {}
       }
     }
     if (ran > 0) log(`drained ${ran} job(s)`);
-    if (!stopped && options.onTick) {
-      await options.onTick();
-    }
   };
 
   const schedule = (): void => {
     if (stopped) return;
+    clearTimer();
     timer = setTimeout(() => {
-      activeTick = tick().catch(onError).finally(schedule);
+      timer = null;
+      trigger(true);
     }, intervalMs);
     timer.unref?.();
   };
 
-  activeTick = tick().catch(onError).finally(schedule);
+  const runLoop = async (initialPeriodic: boolean): Promise<void> => {
+    running = true;
+    let runPeriodic = initialPeriodic;
+    try {
+      while (!stopped) {
+        wakePending = false;
+        await drainJobs();
+        if (!stopped && runPeriodic && options.onTick) {
+          await options.onTick();
+        }
+        runPeriodic = periodicPending;
+        periodicPending = false;
+        if (!wakePending && !runPeriodic) break;
+      }
+    } finally {
+      running = false;
+      schedule();
+    }
+  };
+
+  const trigger = (periodic: boolean): void => {
+    if (stopped) return;
+    if (running) {
+      if (periodic) periodicPending = true;
+      else wakePending = true;
+      return;
+    }
+    clearTimer();
+    activeTick = runLoop(periodic).catch(onError);
+  };
+
+  const unsubscribeNotifier = options.notifier
+    ? options.notifier.subscribe(options.notifyChannel ?? PG_CHANNEL_JOB, () => {
+        trigger(false);
+      })
+    : null;
+
+  trigger(true);
 
   return {
+    wake() {
+      trigger(false);
+    },
     async stop() {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      unsubscribeNotifier?.();
+      clearTimer();
       await activeTick;
     },
   };

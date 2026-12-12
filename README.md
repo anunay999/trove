@@ -102,7 +102,17 @@ The hosted service is free up to 1,000 notes, and Pro (US$12 a month) keeps 50,0
 → **[docs/quickstart.md](docs/quickstart.md)** — local setup, API keys and scopes, connecting agents (Claude Code, stdio, and the claude.ai OAuth connector), importing an Obsidian vault, and enabling semantic search.
 
 ```bash
-# the short version, locally
+# Self-host with Docker + Postgres (persistent, 1 command)
+curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compose.selfhost.yml && docker compose -f docker-compose.selfhost.yml up -d
+# → dashboard & MCP at http://127.0.0.1:8787
+
+# Or try it immediately with zero DB (ephemeral, in-memory, localhost-only)
+docker run --rm -p 127.0.0.1:8787:8787 -e TROVE_ALLOW_UNAUTHENTICATED=1 ghcr.io/anunay999/trove
+```
+
+Prefer building from source?
+
+```bash
 git clone https://github.com/anunay999/trove.git && cd trove
 npm install                 # server + web dashboard
 cp .env.example .env
@@ -113,7 +123,7 @@ npm run web:build && npm start
 
 ## Deploy
 
-Trove ships a production Dockerfile (API + dashboard in one image) and a `railway.json`. The reference deployment is **Railway + Supabase Postgres** — see [docs/deployment.md](docs/deployment.md) for the walkthrough, including custom domains.
+Trove publishes a multi-arch (`linux/amd64`, `linux/arm64`) image at `ghcr.io/anunay999/trove` (API + dashboard in one image) alongside a `Dockerfile`, `docker-compose.selfhost.yml`, and `railway.json`. For a managed cloud deployment (**Railway + Supabase Postgres**), see [docs/deployment.md](docs/deployment.md) for the walkthrough, including custom domains.
 
 ## Learn more
 
