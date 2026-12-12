@@ -61,7 +61,10 @@ const TEST_SEAMS = new Set([
  * somebody makes on purpose — with this line in the diff — rather than the path
  * of least resistance it was for the first forty-four.
  */
-const MAX_DOCUMENTED = 46; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+const MAX_DOCUMENTED = 48; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
+// 46 -> 48 for PostHog browser analytics/logs/error tracking (web/src/lib/posthog.ts):
+// VITE_POSTHOG_PROJECT_TOKEN (project token) and VITE_POSTHOG_HOST (ingestion endpoint),
+// both inlined by Vite at web build time alongside VITE_CLERK_PUBLISHABLE_KEY.
 // 43 -> 46 for Cloudflare R2 / S3 multimodal object storage (src/blobStore.ts):
 // R2_ENDPOINT (endpoint), R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY (credentials).
 // RAW_BLOB_BUCKET was already documented and is now consumed in src/blobStore.ts.
@@ -126,6 +129,8 @@ describe("environment surface", () => {
     // code that reads it is not ours.
     const outsideSrc = new Set([
       "VITE_CLERK_PUBLISHABLE_KEY",
+      "VITE_POSTHOG_PROJECT_TOKEN",
+      "VITE_POSTHOG_HOST",
       "LANGFUSE_BASE_URL",
     ]);
     const stale = documented.filter((name) => !read.has(name) && !outsideSrc.has(name));
