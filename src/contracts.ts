@@ -300,6 +300,9 @@ export const rememberInputSchema = z.object({
   nodeId: z.string().uuid().optional(),
   slug: z.string().min(1).optional(),
   space: writeSpaceSchema.optional(),
+  inferred: z.boolean().optional().describe(
+    "Set true when saving an explicit ungrounded synthesis or agent inference without a source citation.",
+  ),
 });
 
 export const forgetInputSchema = z.object({

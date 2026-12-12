@@ -22,6 +22,7 @@ import {
   SPACE_RULES,
 } from "./contracts.js";
 import type { TroveScope } from "./auth.js";
+import { orientInputSchema } from "./workspacePrimer.js";
 
 /**
  * Tool tiers gate VISIBILITY (which tools a credential is shown), not
@@ -97,10 +98,17 @@ Load before re-deriving. Pick tools by query shape. Ingest raw text, remember di
 export const troveTools = [
   // ---- core ----------------------------------------------------------------
   {
+    name: "orient",
+    tier: "core",
+    description:
+      "Orient yourself in this Trove workspace in one fast call (zero LLM calls). Returns the live workspace primer markdown plus structured top hubs (with exact slugs and degrees to attach new notes to), active patterns/decisions, common edge predicates, graph health / attention counts, and a day-1 starter hub seed plan when the workspace is empty or has fewer than 3 hubs. Call at session start when your MCP client does not auto-load server instructions or trove://workspace-guide.",
+    inputSchema: orientInputSchema,
+  },
+  {
     name: "remember",
     tier: "core",
     description:
-      "Save a short distilled note (a fact, decision, or how-to) — not a raw dump. Same title/slug revises; otherwise creates. Prefer several small linked notes while you work (e.g. 'refunds within 14 days', 'CS owns churn email') over one 'notes from today' blob. Always check returned `similar` (scored by title or, in a team, meaning; in a team each says which space it is in) and re-call with slug if the right note almost matched. Cite evidence as { quote: \"the span's own words, copied from what you were served\" } — Trove resolves it to the right text unit (exact first, then fuzzy) and stores a W3C TextQuoteSelector, so you never echo a UUID. Raw textUnitIds from an ingest/recall/grep/read response still work, but only ids you were actually served this session; resolvable UUID citations always attach, while note-level weak support returns `evidenceUnsupported`. Check `complete`: false means requested attachments were partial; repair details are in `evidenceRejected`, `evidenceUnserved`, `evidenceUnsupported`, `evidenceStale` (an older citation still states the value you just replaced: cite the new span), or `linkRejected`. No source at all? Say it's agent inference in the summary. Link each note to a project or topic hub.",
+      "Save a short distilled note (a fact, decision, or how-to) — not a raw dump. Same title/slug revises; otherwise creates. Prefer several small linked notes while you work (e.g. 'refunds within 14 days', 'CS owns churn email') over one 'notes from today' blob. Always check returned `similar` (scored by title or, in a team, meaning; in a team each says which space it is in) and re-call with slug if the right note almost matched. Cite evidence as { quote: \"the span's own words, copied from what you were served\" } — Trove resolves it to the right text unit (exact first, then fuzzy) and stores a W3C TextQuoteSelector, so you never echo a UUID. Raw textUnitIds from an ingest/recall/grep/read response still work, but only ids you were actually served this session; resolvable UUID citations always attach, while note-level weak support returns `evidenceUnsupported`. Check `complete`: false means requested attachments were partial or a write guardrail fired; repair details are in `evidenceRejected`, `evidenceUnserved`, `evidenceUnsupported`, `evidenceStale` (an older citation still states the value you just replaced: cite the new span), `linkRejected`, `orphanWarning` (with `suggestedHubs`), `duplicateWarning`, `oversizedAtom`, `uncitedClaim`, or `quality`. No source at all? Pass `inferred: true` to explicitly mark agent inference (and note it in the summary) instead of triggering an uncited-claim warning. Link each note to a project or topic hub (see `orient` or `suggestedHubs`).",
     inputSchema: rememberInputSchema,
   },
   {

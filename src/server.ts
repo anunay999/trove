@@ -106,7 +106,7 @@ import {
   taskDetailedResult,
   type TaskViewer,
 } from "./mcpTasks.js";
-import { createTroveMcpServer } from "./mcpTools.js";
+import { createTroveMcpServerWithPrimer } from "./mcpTools.js";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
 import { PgGraphStore } from "./pgStore.js";
 import { troveTools, visibleTiers } from "./toolDefinitions.js";
@@ -449,9 +449,9 @@ const TROVE_MCP_SERVER_INFO = { name: "trove", version: "0.2.0" };
 const mcpSkills = await loadMcpSkillCatalog();
 
 const mcpHandler = createMcpHandler(
-  (ctx) => {
+  async (ctx) => {
     const authContext = mcpAuthContextFrom(ctx.authInfo);
-    return createTroveMcpServer(store, authContext, {
+    return createTroveMcpServerWithPrimer(store, authContext, {
       era: ctx.era,
       tasks: taskStore !== null,
       skills: mcpSkills,
