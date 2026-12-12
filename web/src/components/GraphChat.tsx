@@ -24,6 +24,7 @@ import {
   type PlanLimitPayload,
 } from "@/lib/api";
 import { gothicTheme } from "@/themes/gothic";
+import { posthog } from "@/lib/posthog";
 import {
   CHAT_STATE_RANK,
   progressPhrase,
@@ -812,6 +813,10 @@ export function GraphChat({
     abortRef.current = controller;
 
     const history = buildHistoryFromTurns(turnsRef.current);
+    posthog.capture("graph_chat_question_asked", {
+      query_length: query.length,
+      is_follow_up: history.length > 0,
+    });
     const turnId = nextTurnId();
     runningTurnIdRef.current = turnId;
     replayTurnIdRef.current = turnId;
@@ -962,6 +967,11 @@ export function GraphChat({
             break;
           case "done": {
             sawDone = true;
+            posthog.capture("graph_chat_answer_completed", {
+              finish: event.finish,
+              cited_note_count: event.citedNodeIds.length,
+              elapsed_ms: event.elapsedMs,
+            });
             const nodes = event.citedNodeIds.map((id): ReplayPromotion => ({ id, state: "cited" }));
             recordPromotions(nodes);
             const snapshot = new Map(turnHighlights);

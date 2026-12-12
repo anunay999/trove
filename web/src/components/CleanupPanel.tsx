@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { posthog } from "@/lib/posthog";
+import { appLog } from "@/lib/logs";
 import {
   deleteCleanupSources,
   fetchCleanupCandidates,
@@ -199,6 +201,7 @@ export function CleanupPanel({
     try {
       const ids = [...selectedNoteIds];
       const result = await retireCleanupNotes(ids, "Cleaned up from Usage & billing");
+      posthog.capture("cleanup_notes_retired", { requested_count: ids.length, retired_count: result.retired });
       setSelectedNoteIds(new Set());
       setFeedback(
         result.retired > 0
@@ -209,6 +212,7 @@ export function CleanupPanel({
       onUsageChanged();
       notifyBillingUpdated();
     } catch {
+      appLog.error("cleanup retire notes failed", { requested_count: selectedNoteIds.size });
       setError("Could not retire selected notes. Try again in a moment.");
     } finally {
       setBusy(false);
@@ -223,6 +227,11 @@ export function CleanupPanel({
     try {
       const ids = [...selectedSourceIds];
       const result = await deleteCleanupSources(ids);
+      posthog.capture("cleanup_imports_deleted", {
+        requested_count: ids.length,
+        deleted_count: result.deleted,
+        freed_bytes: result.freedBytes,
+      });
       setSelectedSourceIds(new Set());
       setConfirmCitedDelete(false);
       setFeedback(
@@ -234,6 +243,7 @@ export function CleanupPanel({
       onUsageChanged();
       notifyBillingUpdated();
     } catch {
+      appLog.error("cleanup delete imports failed", { requested_count: selectedSourceIds.size });
       setError("Could not remove selected imports. Try again in a moment.");
     } finally {
       setBusy(false);

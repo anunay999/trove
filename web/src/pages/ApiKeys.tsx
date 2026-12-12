@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { posthog } from "@/lib/posthog";
+import { appLog } from "@/lib/logs";
 import { createKey, fetchKeys, revokeKey, type ApiKeySummary, type ServiceTokenSummary } from "@/lib/api";
 
 const SCOPE_OPTIONS = [
@@ -46,11 +48,14 @@ export function ApiKeys({ onOpenAgents }: { onOpenAgents?: () => void }) {
     setError(null);
     try {
       const result = await createKey(name.trim(), scopes);
+      posthog.capture("api_key_created", { scopes, scope_count: scopes.length });
+      appLog.info("api key created", { scope_count: scopes.length });
       setFreshSecret(result.secret);
       setName("");
       setCopied(false);
       await load();
     } catch (cause) {
+      appLog.error("api key creation failed", { scope_count: scopes.length });
       setError(cause instanceof Error ? cause.message : "Failed to create key.");
     } finally {
       setBusy(false);
@@ -205,7 +210,10 @@ export function ApiKeys({ onOpenAgents }: { onOpenAgents?: () => void }) {
                     type="button"
                     onClick={() => {
                       if (window.confirm(`Revoke "${key.name}"? Agents using it will lose access immediately.`)) {
-                        void revokeKey(key.id).then(load);
+                        void revokeKey(key.id).then(() => {
+                          posthog.capture("api_key_revoked", { scopes: key.scopes, was_used: Boolean(key.lastUsedAt) });
+                          return load();
+                        });
                       }
                     }}
                     className="h-8 shrink-0 rounded-md border px-3 text-[12px] text-muted-foreground transition-colors hover:border-destructive/50 hover:text-destructive"
