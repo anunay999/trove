@@ -24,7 +24,7 @@ import {
   runJobInputSchema,
 } from "./contracts.js";
 import { assertScopes, operationContextFromAuth, type AuthContext, type TroveScope } from "./auth.js";
-import { exportGraphSpaces, forget, ingest, lintSpaces, readAny, remember } from "./agentOps.js";
+import { connect, exportGraphSpaces, forget, ingest, lintSpaces, readAny, remember } from "./agentOps.js";
 import { isTextUnit, ownerScope, type GraphOperationContext, type GraphStore } from "./graphCore.js";
 import { blobConfigFromEnv, parseStorageUri, presignGetUrl } from "./blobStore.js";
 import { scopeEnqueueInput } from "./jobs.js";
@@ -32,9 +32,17 @@ import { buildMemoryIndex } from "./memoryIndex.js";
 import { buildMorningBriefing, buildTopicBrief } from "./briefing.js";
 import { publishLiveEvent } from "./liveEvents.js";
 import { toolDescription, TROVE_AGENT_DOCTRINE, visibleTiers } from "./toolDefinitions.js";
-import { getSkill } from "./skills.js";
-import type { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
+import { createWorkspaceSkillsExtension, getSkill } from "./skills.js";
+import { SkillCatalog, type SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
+import {
+  buildWorkspacePrimer,
+  orientInputSchema,
+  renderWorkspaceGuideSkill,
+  WORKSPACE_GUIDE_RESOURCE_URI,
+  WORKSPACE_GUIDE_SKILL_NAME,
+  type WorkspacePrimer,
+} from "./workspacePrimer.js";
 
 /**
  * Serving posture for one McpServer instance. The HTTP handler constructs one
@@ -52,6 +60,12 @@ export type TroveMcpServerOptions = {
   /** Skills extension catalog (SEP-2640), loaded once by the entry point. */
   skills?: SkillsExtension | null;
   /**
+   * Optional precomputed Live Workspace Primer appended to TROVE_AGENT_DOCTRINE
+   * in MCP server `instructions` so every client gets the evolving workspace
+   * map on connect without reinstalling skills.
+   */
+  workspacePrimer?: WorkspacePrimer | string | null;
+  /**
    * Called before a write that can add a note or imported document; throws
    * when the caller's plan has no room (src/billing.ts). Absent when self-hosted.
    */
@@ -61,6 +75,56 @@ export type TroveMcpServerOptions = {
   /** Called before a metered recall; throws PlanLimitError when exhausted. */
   beforeRecall?: () => Promise<void>;
 };
+
+/** Compose MCP server instructions from the static doctrine plus an optional live primer. */
+export function composeMcpInstructions(workspacePrimer?: WorkspacePrimer | string | null): string {
+  const primerText = typeof workspacePrimer === "string"
+    ? workspacePrimer.trim()
+    : workspacePrimer?.primer.trim() ?? "";
+  if (!primerText) return TROVE_AGENT_DOCTRINE;
+  return `${TROVE_AGENT_DOCTRINE}\n\n---\n\n${primerText}`;
+}
+
+/**
+ * Safely build the caller's compact Live Workspace Primer for per-request MCP
+ * instructions. Always falls back to null on missing read scope or store errors
+ * so server boot, unauthenticated probes, or transient failures never break connect.
+ */
+export async function safeBuildWorkspacePrimer(
+  store: GraphStore,
+  authContext?: AuthContext,
+): Promise<WorkspacePrimer | null> {
+  if (authContext) {
+    try {
+      assertScopes(authContext, ["graph:read"]);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const operationContext = authContext ? operationContextFromAuth(authContext) : undefined;
+    return await buildWorkspacePrimer(store, operationContext);
+  } catch (error) {
+    console.warn("[mcp] live workspace primer skipped:", error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+/**
+ * Async variant of createTroveMcpServer for per-request HTTP handlers: builds
+ * the owner's Live Workspace Primer (with error-safe fallback) and injects it
+ * into MCP `instructions` before constructing the server.
+ */
+export async function createTroveMcpServerWithPrimer(
+  store: GraphStore,
+  authContext?: AuthContext,
+  options: TroveMcpServerOptions = {},
+): Promise<McpServer> {
+  const workspacePrimer = options.workspacePrimer !== undefined
+    ? options.workspacePrimer
+    : await safeBuildWorkspacePrimer(store, authContext);
+  return createTroveMcpServer(store, authContext, { ...options, workspacePrimer });
+}
 
 export function createTroveMcpServer(
   store: GraphStore,
@@ -73,11 +137,12 @@ export function createTroveMcpServer(
     || authContext.scopes.includes("graph:admin")
     || authContext.scopes.some((scope) => scope.startsWith("graph:write"));
   // Server-level instructions reach any MCP client that surfaces them on
-  // initialize (Claude, Cursor, Codex, custom hosts). Skills are optional.
+  // initialize (Claude, Cursor, Codex, custom hosts). When a live primer is
+  // supplied, append it so every client sees the workspace's hubs & rules.
   const server = new McpServer(
     { name: "trove", version: "0.2.0" },
     {
-      instructions: TROVE_AGENT_DOCTRINE,
+      instructions: composeMcpInstructions(options.workspacePrimer),
       // 2026-07-28 cache hints: tool/resource/prompt lists are stable for a
       // given caller between deploys, but they are per-caller (scope-tiered),
       // so a shared intermediary must never cache them — ttlMs is a gift to
@@ -100,7 +165,23 @@ export function createTroveMcpServer(
 
   registerTroveResources(server, store, authContext, operationContext);
   registerTrovePrompts(server);
-  options.skills?.attach(server);
+
+  const workspaceGuideProvider = {
+    name: WORKSPACE_GUIDE_SKILL_NAME,
+    aliases: ["skill://workspace-guide", "skill://workspace-guide/SKILL.md"],
+    render: async (): Promise<string | null> => {
+      const primer = await safeBuildWorkspacePrimer(store, authContext);
+      return primer ? renderWorkspaceGuideSkill(primer) : null;
+    },
+  };
+  if (options.skills instanceof SkillCatalog || options.skills === null || options.skills === undefined) {
+    createWorkspaceSkillsExtension({
+      staticCatalog: options.skills instanceof SkillCatalog ? options.skills : null,
+      dynamicSkills: [workspaceGuideProvider],
+    }).attach(server);
+  } else {
+    options.skills.attach(server);
+  }
 
   // ---- core: the everyday agent vocabulary --------------------------------
   // Descriptions come from toolDefinitions (shared with GET /v1/tools).
@@ -110,6 +191,35 @@ export function createTroveMcpServer(
     return operationContext?.ownerId ?? null;
   };
   const liveActorId = authContext?.actorId ?? null;
+
+  server.registerTool(
+    "orient",
+    {
+      title: "Orient Workspace",
+      description: toolDescription("orient"),
+      inputSchema: orientInputSchema,
+    },
+    async (input) => withScopes(authContext, ["graph:read"], async () => {
+      const result = await buildWorkspacePrimer(store, operationContext, {
+        ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(input.includeStarterPlan !== undefined ? { includeStarterPlan: input.includeStarterPlan } : {}),
+      });
+      return jsonToolResult({
+        primer: result.primer,
+        hubs: result.hubs,
+        topPatterns: result.topPatterns,
+        commonPredicates: result.commonPredicates,
+        orphanCount: result.orphanCount,
+        reviewCount: result.reviewCount,
+        attentionCount: result.attentionCount,
+        attention: result.attention,
+        nodeCount: result.nodeCount,
+        edgeCount: result.edgeCount,
+        isEmpty: result.isEmpty,
+        ...(result.starterTemplates ? { starterTemplates: result.starterTemplates } : {}),
+      });
+    }),
+  );
 
   if (canWrite) server.registerTool(
     "remember",
@@ -211,7 +321,7 @@ export function createTroveMcpServer(
       authContext,
       ["graph:write:link"],
       async () => {
-        const edge = await store.link(input, operationContext);
+        const edge = await connect(store, input, operationContext);
         if (edge) {
           publishLiveEvent(liveOwnerFor(), {
             type: "link",
@@ -496,6 +606,28 @@ function registerTroveResources(
         },
       ],
     }),
+  );
+
+  // Auto-evolving live workspace primer: top hubs (with slugs), active rules,
+  // common predicates, graph health whispers, and starter seed guide.
+  server.registerResource(
+    "trove-workspace-guide",
+    WORKSPACE_GUIDE_RESOURCE_URI,
+    {
+      title: "Trove Live Workspace Guide",
+      description:
+        "Auto-evolving live primer of this workspace's top hubs (with slugs), active patterns/rules, common predicates, graph health whispers, and starter seed guide.",
+      mimeType: "text/markdown",
+    },
+    async (uri) => withScopes(authContext, ["graph:read"], async () => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "text/markdown",
+          text: (await buildWorkspacePrimer(store, operationContext)).primer,
+        },
+      ],
+    })),
   );
 
   // The session-start index (injected context): what this caller's memory

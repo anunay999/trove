@@ -11,8 +11,15 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
-import { loadSkills as loadSkillCatalog } from "@modelcontextprotocol/server/ext/skills/node";
+import {
+  SkillCatalog,
+  SkillsExtension,
+  skillEntry,
+  type Skill as McpSkill,
+  type SkillReadResult,
+  type SkillSource,
+} from "@modelcontextprotocol/server/ext/skills";
+import { loadSkills as loadSkillCatalog, nodeSkillFiles } from "@modelcontextprotocol/server/ext/skills/node";
 
 export type Skill = {
   name: string;
@@ -94,6 +101,214 @@ export async function loadMcpSkillCatalog(): Promise<SkillCatalog | null> {
     console.warn("[skills] MCP skills catalog not loaded:", error instanceof Error ? error.message : error);
     return null;
   }
+}
+
+export type DynamicSkillProvider = {
+  /** SEP-2640 skill directory/frontmatter name (e.g. "trove-workspace-guide"). */
+  name: string;
+  /** Optional shorthand URIs accepted on resources/read (e.g. "skill://workspace-guide"). */
+  aliases?: string[];
+  /** Generate the live SKILL.md markdown for this caller, or null to omit. */
+  render: () => Promise<string | null>;
+};
+
+export type WorkspaceSkillsExtensionOptions = {
+  /** Pre-loaded static public catalog from loadMcpSkillCatalog(), if available. */
+  staticCatalog?: SkillCatalog | null;
+  /** Per-workspace private dynamic skills merged alongside static public skills. */
+  dynamicSkills: DynamicSkillProvider[];
+  /** Optional directory for reading static catalog files (defaults to skillsDirectory()). */
+  staticDirectory?: string;
+};
+
+function canonicalSkillUri(uri: string): string | undefined {
+  try {
+    return new URL(uri).href;
+  } catch {
+    return undefined;
+  }
+}
+
+function mimeTypeForPath(relativePath: string): string {
+  const dot = relativePath.lastIndexOf(".");
+  if (dot <= 0) return "application/octet-stream";
+  const ext = relativePath.slice(dot + 1).toLowerCase();
+  if (ext === "md" || ext === "markdown") return "text/markdown";
+  if (ext === "txt") return "text/plain";
+  if (ext === "json") return "application/json";
+  if (ext === "yaml" || ext === "yml") return "application/yaml";
+  return "application/octet-stream";
+}
+
+function relativeSkillPathFromUri(uri: string): string | null {
+  const canonical = canonicalSkillUri(uri);
+  if (!canonical || !canonical.startsWith("skill://")) return null;
+  const tail = canonical.slice("skill://".length);
+  if (!tail) return null;
+  const segments = tail.split("/").filter((segment) => segment.length > 0);
+  if (segments.length === 0) return null;
+  try {
+    return segments.map((segment) => decodeURIComponent(segment)).join("/");
+  } catch {
+    return null;
+  }
+}
+
+function decodeUtf8(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Compose a per-workspace private SEP-2640 SkillsExtension merging the static
+ * public skill catalog with live, owner-scoped dynamic skills (such as
+ * `trove-workspace-guide`).
+ *
+ * Public HTTP routes (`/skills.md`, `/skills/:name`, `/llms.txt`) remain
+ * strictly static and public; only MCP sessions receive private dynamic skills
+ * with `cacheScope: "private"`.
+ */
+export function createWorkspaceSkillsExtension(options: WorkspaceSkillsExtensionOptions): SkillsExtension {
+  const staticCatalog = options.staticCatalog ?? null;
+  const staticDir = options.staticDirectory ?? skillsDirectory();
+  const staticFiles = staticCatalog ? nodeSkillFiles(staticDir) : null;
+
+  const staticEntryByUri = new Map<string, McpSkill>();
+  const staticFileByUri = new Map<string, { relativePath: string; mimeType: string }>();
+  if (staticCatalog) {
+    for (const entry of staticCatalog.entries) {
+      const canonical = canonicalSkillUri(entry.uri);
+      if (canonical) staticEntryByUri.set(canonical, entry);
+      if (entry.resources !== "dynamic") {
+        for (const res of entry.resources) {
+          const resCanonical = canonicalSkillUri(res.uri);
+          const relPath = resCanonical ? relativeSkillPathFromUri(resCanonical) : null;
+          if (resCanonical && relPath) {
+            staticFileByUri.set(resCanonical, {
+              relativePath: relPath,
+              mimeType: mimeTypeForPath(relPath),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const buildDynamic = async (
+    provider: DynamicSkillProvider,
+  ): Promise<{ entry: McpSkill; markdown: string } | null> => {
+    try {
+      const markdown = await provider.render();
+      if (!markdown) return null;
+      const entry = await skillEntry(provider.name, { "SKILL.md": markdown });
+      return { entry, markdown };
+    } catch (error) {
+      console.warn(
+        `[skills] dynamic skill "${provider.name}" skipped:`,
+        error instanceof Error ? error.message : error,
+      );
+      return null;
+    }
+  };
+
+  const matchesProviderUri = (provider: DynamicSkillProvider, canonical: string): boolean => {
+    const primary = canonicalSkillUri(`skill://${provider.name}/SKILL.md`);
+    if (primary && canonical === primary) return true;
+    for (const alias of provider.aliases ?? []) {
+      const aliasCanonical = canonicalSkillUri(alias);
+      if (aliasCanonical && canonical === aliasCanonical) return true;
+    }
+    return false;
+  };
+
+  const source: SkillSource = {
+    async list() {
+      const byUri = new Map<string, McpSkill>();
+      for (const entry of staticCatalog?.entries ?? []) {
+        byUri.set(entry.uri, entry);
+      }
+      for (const provider of options.dynamicSkills) {
+        const built = await buildDynamic(provider);
+        if (built) byUri.set(built.entry.uri, built.entry);
+      }
+      const combined = [...byUri.values()].sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0));
+      return { skills: combined };
+    },
+
+    async get(uri) {
+      const canonical = canonicalSkillUri(uri);
+      if (!canonical) return undefined;
+      for (const provider of options.dynamicSkills) {
+        const primary = canonicalSkillUri(`skill://${provider.name}/SKILL.md`);
+        if (primary && canonical === primary) {
+          const built = await buildDynamic(provider);
+          return built?.entry;
+        }
+      }
+      return staticEntryByUri.get(canonical);
+    },
+
+    async read(uri): Promise<SkillReadResult | undefined> {
+      const canonical = canonicalSkillUri(uri);
+      if (!canonical) return undefined;
+      for (const provider of options.dynamicSkills) {
+        if (matchesProviderUri(provider, canonical)) {
+          const built = await buildDynamic(provider);
+          if (!built) return undefined;
+          return { text: built.markdown, mimeType: "text/markdown" };
+        }
+      }
+      const staticFile = staticFileByUri.get(canonical);
+      if (!staticFile || !staticFiles) return undefined;
+      const bytes = await staticFiles.read(staticFile.relativePath);
+      const text = decodeUtf8(bytes);
+      return text === undefined
+        ? { bytes, mimeType: staticFile.mimeType }
+        : { text, mimeType: staticFile.mimeType };
+    },
+
+    async listResources() {
+      const resources: Array<{ uri: string; name: string; description: string; mimeType: string; size?: number }> = [];
+      const seenUris = new Set<string>();
+      for (const provider of options.dynamicSkills) {
+        const built = await buildDynamic(provider);
+        if (!built) continue;
+        seenUris.add(built.entry.uri);
+        resources.push({
+          uri: built.entry.uri,
+          name: built.entry.frontmatter.name,
+          description: built.entry.frontmatter.description,
+          mimeType: "text/markdown",
+          size: Buffer.byteLength(built.markdown, "utf8"),
+        });
+      }
+      for (const entry of staticCatalog?.entries ?? []) {
+        if (seenUris.has(entry.uri)) continue;
+        const manifest = entry.resources !== "dynamic"
+          ? entry.resources.find((res) => res.uri === entry.uri)
+          : undefined;
+        resources.push({
+          uri: entry.uri,
+          name: entry.frontmatter.name,
+          description: entry.frontmatter.description,
+          mimeType: "text/markdown",
+          ...(manifest ? { size: manifest.size } : {}),
+        });
+      }
+      resources.sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0));
+      return resources;
+    },
+  };
+
+  return new SkillsExtension({
+    source,
+    // Private because this catalog includes owner-specific live workspace skills.
+    cacheHint: { ttlMs: 60_000, cacheScope: "private" },
+    onWarning: (warning) => console.warn(`[skills] ${warning.path}: ${warning.message}`),
+  });
 }
 
 /** Test seam: forget the cached directory listing. */

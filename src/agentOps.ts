@@ -5,6 +5,7 @@ import type {
   GraphNode,
   GraphSource,
   IngestInput,
+  LinkInput,
   QuoteEvidenceRef,
   ReadAnyInput,
   RememberInput,
@@ -24,6 +25,22 @@ import {
 } from "./graphCore.js";
 import { slugify } from "./slug.js";
 import { contextForSpace } from "./spaces.js";
+import {
+  type ConnectGuardrailsInput,
+  countIncidentActiveEdges,
+  type DuplicateWarning,
+  evaluateConnectGuardrails,
+  evaluateRememberGuardrails,
+  FACT_TYPES,
+  type OrphanWarning,
+  type OversizedAtomWarning,
+  rankHubSuggestions,
+  type RememberQuality,
+  type SuggestedHub,
+  suggestHubs,
+  type SupersededTargetWarning,
+  type UncitedClaimWarning,
+} from "./writeGuardrails.js";
 
 /**
  * The caller's team space as a context, or null outside a team. For calls that
@@ -81,12 +98,116 @@ export async function exportGraphSpaces(
   };
 }
 
+async function snapshotForHubSuggestions(
+  store: GraphStore,
+  context?: GraphOperationContext,
+): Promise<GraphSnapshot> {
+  const opts = { includeContent: false, includeViews: false };
+  const team = teamContext(context);
+  if (!team) return store.exportGraph(context, opts);
+  const [mine, shared] = await Promise.all([
+    store.exportGraph(context, opts),
+    store.exportGraph(team, opts),
+  ]);
+  return {
+    nodes: [...mine.nodes, ...shared.nodes],
+    edges: [...mine.edges, ...shared.edges],
+  };
+}
+
+export type IngestResult = {
+  source: GraphSource;
+  textUnits: TextUnit[];
+  /** Existing hubs matching source.title so extracted memories can link immediately. Omitted when 0 hubs exist. */
+  suggestedHubs?: SuggestedHub[];
+};
+
 export async function ingest(
   store: GraphStore,
   input: IngestInput,
   context?: GraphOperationContext,
-): Promise<{ source: GraphSource; textUnits: TextUnit[] }> {
-  return store.ingest(input, contextForSpace(input.space, context, `${input.title}\n${input.contentText}`));
+): Promise<IngestResult> {
+  const writeContext = contextForSpace(input.space, context, `${input.title}\n${input.contentText}`);
+  const result = await store.ingest(input, writeContext);
+  const snapshot = await snapshotForHubSuggestions(store, writeContext);
+  const suggestedHubs = suggestHubs(snapshot, result.source.title, { limit: 3 });
+  return {
+    ...result,
+    ...(suggestedHubs.length > 0 ? { suggestedHubs } : {}),
+  };
+}
+
+export type ConnectInput = Omit<LinkInput, "predicate" | "weight"> & {
+  predicate?: string;
+  weight?: number;
+};
+
+export type ConnectResult = GraphEdge & {
+  /** Active edge degree of the source node after this link landed. */
+  fromDegree: number;
+  /** Active edge degree of the target node after this link landed. */
+  toDegree: number;
+  /** Present when the target node is already superseded by a newer note. */
+  supersededTargetWarning?: SupersededTargetWarning;
+  /** Soft non-blocking nudge when predicate is outside the canonical set. */
+  predicateHint?: string;
+};
+
+/**
+ * Connect two memories with write-time link hygiene: creates the edge via
+ * store.link, warns if the target is already superseded, softly notes
+ * non-canonical predicates (never blocking), and reports updated endpoint
+ * degrees so agents see graph connectivity immediately.
+ */
+export async function connect(
+  store: GraphStore,
+  input: ConnectInput,
+  context?: GraphOperationContext,
+): Promise<ConnectResult | null> {
+  const linkInput: LinkInput = {
+    ...input,
+    predicate: input.predicate ?? "relates_to",
+    weight: input.weight ?? 1,
+  };
+  const edge = await store.link(linkInput, context);
+  if (!edge) return null;
+
+  const [fromHood, toHood, supersededMap] = await Promise.all([
+    store.neighborhood({ nodeId: edge.fromNodeId, depth: 1, includeExpired: false }, context),
+    store.neighborhood({ nodeId: edge.toNodeId, depth: 1, includeExpired: false }, context),
+    edge.predicate === "supersedes"
+      ? Promise.resolve(new Map<string, { byNodeId: string; byTitle: string }>())
+      : store.supersededBy([edge.toNodeId], context),
+  ]);
+
+  const fromDegree = countIncidentActiveEdges(edge.fromNodeId, fromHood.edges);
+  const toDegree = countIncidentActiveEdges(edge.toNodeId, toHood.edges);
+
+  let supersededTarget: ConnectGuardrailsInput["supersededTarget"] = null;
+  const supersededEntry = supersededMap.get(edge.toNodeId);
+  if (supersededEntry && supersededEntry.byNodeId !== edge.fromNodeId) {
+    const [targetNode, replacedByNode] = await Promise.all([
+      store.read({ nodeId: edge.toNodeId }, context, { trackAccess: false }),
+      store.read({ nodeId: supersededEntry.byNodeId }, context, { trackAccess: false }),
+    ]);
+    supersededTarget = {
+      targetSlug: targetNode?.slug ?? edge.toNodeId,
+      replacedBySlug: replacedByNode?.slug ?? supersededEntry.byNodeId,
+      replacedByTitle: supersededEntry.byTitle,
+    };
+  }
+
+  const hygiene = evaluateConnectGuardrails({
+    predicate: edge.predicate,
+    fromDegree,
+    toDegree,
+    supersededTarget,
+  });
+
+  return {
+    ...edge,
+    ...hygiene,
+  };
 }
 
 export type RememberResult = {
@@ -141,6 +262,16 @@ export type RememberResult = {
    * caller sees these, exactly as with connect. Present only when non-empty.
    */
   linkedPrivately?: Array<{ toSlug: string; predicate: string }>;
+  /** Present when a newly created fact node has 0 edges and workspace hubs exist. */
+  orphanWarning?: OrphanWarning;
+  /** Present when a newly created node has a high-similarity near-duplicate. */
+  duplicateWarning?: DuplicateWarning;
+  /** Present when note content exceeds GIANT_CONTENT_CHARS. */
+  oversizedAtom?: OversizedAtomWarning;
+  /** Present when a claim/decision/pattern has no evidence citations and inferred !== true. */
+  uncitedClaim?: UncitedClaimWarning;
+  /** Compact 0..1 write-time quality scorecard with the highest-impact next fix when < 1. */
+  quality: RememberQuality;
 };
 
 export type ForgetResult = {
@@ -460,22 +591,35 @@ export async function remember(
     }
   };
   const finish = (
-    result: Omit<RememberResult, "complete" | "evidenceRejected" | "evidenceUnserved" | "evidenceUnsupported" | "evidenceStale" | "linkRejected" | "linkedPrivately">,
+    result: {
+      action: "created" | "updated";
+      node: GraphNode;
+      similar: RememberResult["similar"];
+      guardrails: ReturnType<typeof evaluateRememberGuardrails>;
+    },
   ): RememberResult => ({
-    ...result,
+    action: result.action,
+    node: result.node,
+    similar: result.similar,
     ...(callerContext?.sharedOwnerIds?.length && input.space ? { space: input.space } : {}),
     complete:
       evidenceRejected.length === 0 &&
       evidenceUnserved.length === 0 &&
       evidenceUnsupported.length === 0 &&
       linkRejected.length === 0 &&
-      (evidenceStale.length === 0 || evidence.length > 0),
+      (evidenceStale.length === 0 || evidence.length > 0) &&
+      !result.guardrails.orphanIncomplete,
     ...(evidenceRejected.length > 0 ? { evidenceRejected } : {}),
     ...(evidenceUnserved.length > 0 ? { evidenceUnserved } : {}),
     ...(evidenceUnsupported.length > 0 ? { evidenceUnsupported } : {}),
     ...(evidenceStale.length > 0 ? { evidenceStale } : {}),
     ...(linkRejected.length > 0 ? { linkRejected } : {}),
     ...(linkedPrivately.length > 0 ? { linkedPrivately } : {}),
+    ...(result.guardrails.orphanWarning ? { orphanWarning: result.guardrails.orphanWarning } : {}),
+    ...(result.guardrails.duplicateWarning ? { duplicateWarning: result.guardrails.duplicateWarning } : {}),
+    ...(result.guardrails.oversizedAtom ? { oversizedAtom: result.guardrails.oversizedAtom } : {}),
+    ...(result.guardrails.uncitedClaim ? { uncitedClaim: result.guardrails.uncitedClaim } : {}),
+    quality: result.guardrails.quality,
   });
 
   if (!target) {
@@ -489,7 +633,33 @@ export async function remember(
     }, context);
     scoreSupport(node);
     await linkAcrossSpaces(node.id);
-    return finish({ action: "created", node, similar });
+    const attachedLinks = links.length + linkedPrivately.length;
+    let edgeCount = attachedLinks;
+    let suggestedHubs: SuggestedHub[] = [];
+    let hasLexicalHubMatch = false;
+    if (FACT_TYPES.has(node.type) && attachedLinks === 0) {
+      const snapshot = await snapshotForHubSuggestions(store, context);
+      edgeCount = countIncidentActiveEdges(node.id, snapshot.edges);
+      if (edgeCount === 0) {
+        const ranked = rankHubSuggestions(snapshot, `${node.title}\n${node.summary ?? ""}`, {
+          excludeNodeId: node.id,
+          limit: 3,
+        });
+        suggestedHubs = ranked.map((entry) => entry.hub);
+        hasLexicalHubMatch = ranked.some((entry) => entry.overlap > 0);
+      }
+    }
+    const guardrails = evaluateRememberGuardrails({
+      action: "created",
+      node,
+      edgeCount,
+      hasEvidence: evidence.length > 0,
+      inferred: input.inferred,
+      similar,
+      suggestedHubs,
+      hasLexicalHubMatch,
+    });
+    return finish({ action: "created", node, similar, guardrails });
   }
 
   const updateFields = {
@@ -529,7 +699,21 @@ export async function remember(
       });
     }
   }
-  return finish({ action: "updated", node: updated, similar });
+  const attachedLinks = links.length + linkedPrivately.length;
+  let edgeCount = attachedLinks;
+  if (FACT_TYPES.has(updated.type) && attachedLinks === 0) {
+    const hood = await store.neighborhood({ nodeId: updated.id, depth: 1, includeExpired: false }, context);
+    edgeCount = countIncidentActiveEdges(updated.id, hood.edges);
+  }
+  const guardrails = evaluateRememberGuardrails({
+    action: "updated",
+    node: updated,
+    edgeCount,
+    hasEvidence: evidence.length > 0 || target.evidence.length > 0,
+    inferred: input.inferred,
+    similar,
+  });
+  return finish({ action: "updated", node: updated, similar, guardrails });
 }
 
 /**
