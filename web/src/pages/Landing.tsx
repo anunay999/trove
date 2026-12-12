@@ -47,10 +47,10 @@ function McpCommandStrip() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl items-center gap-2 rounded-[10px] border border-[var(--border)] bg-[#0b0e14]/95 px-3.5 py-2 shadow-[0_14px_40px_-24px_rgba(0,0,0,0.9)]">
+    <div className="flex w-fit max-w-full items-center gap-2 rounded-[10px] border border-[var(--border)] bg-[#0b0e14]/92 px-3 py-2 shadow-[0_14px_40px_-24px_rgba(0,0,0,0.9)]">
       <Terminal className="size-3.5 shrink-0 text-[var(--signal)]" aria-hidden />
       <div className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <code className="block whitespace-nowrap font-mono text-[12px] sm:text-[12.5px]">
+        <code className="block whitespace-nowrap font-mono text-[11.5px] tracking-[-0.01em]">
           <span className="text-[var(--signal)]">claude</span>{" "}
           <span className="text-foreground/90">mcp add</span>{" "}
           <span className="text-muted-foreground">--transport</span>{" "}
@@ -93,18 +93,22 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
 
   return (
     <main className="landing-shell relative flex-1 overflow-x-clip">
-      {/* ── Cinematic Interactive Hero ── */}
-      <section ref={heroRef} aria-labelledby="hero-title" className="relative overflow-hidden">
+      {/* ── Cinematic Asymmetric Split Hero ── */}
+      <section
+        ref={heroRef}
+        aria-labelledby="hero-title"
+        className="relative overflow-hidden lg:flex lg:min-h-[min(calc(100svh-56px),740px)] lg:items-center"
+      >
         <div aria-hidden className="hero-atmosphere pointer-events-none absolute inset-0" />
         <div aria-hidden className="hero-grid pointer-events-none absolute inset-0" />
         <MemorySphere shape={sphereShape} listenRef={heroRef} />
 
-        <div className="relative mx-auto w-full max-w-7xl px-6 pb-16 pt-8 md:pb-20 md:pt-10 2xl:max-w-[88rem]">
+        <div className="relative mx-auto w-full max-w-7xl px-6 py-12 lg:py-16 2xl:max-w-[88rem]">
           {/* Subtle optional desktop backdrop geometry control (0px vertical height in hero stack) */}
           <div
             role="group"
             aria-label="Hero constellation geometry"
-            className="hidden lg:inline-flex absolute right-6 top-6 z-10 items-center rounded-full border border-[var(--border)] bg-[#080a0f]/80 p-0.5 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100 focus-within:opacity-100"
+            className="hidden lg:inline-flex absolute right-6 top-5 z-10 items-center rounded-full border border-[var(--border)] bg-[#080a0f]/80 p-0.5 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100 focus-within:opacity-100"
           >
             {SPHERE_SHAPES.map((opt) => {
               const active = sphereShape === opt.id;
@@ -130,64 +134,68 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
             })}
           </div>
 
-          <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
-            <motion.h1
-              {...enter(0)}
-              id="hero-title"
-              className="text-balance text-[clamp(2.25rem,4.1vw,3.5rem)] font-medium leading-[1.03] tracking-[-0.04em] text-foreground"
-            >
-              Living memory for{" "}
-              <span className="text-[var(--signal)]">every agent you run.</span>
-            </motion.h1>
+          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1.08fr)] lg:items-center lg:gap-8">
+            {/* Left column: left-aligned razor-clean copy, waitlist, compatibility & MCP strip */}
+            <div className="flex flex-col items-start text-left">
+              <motion.h1
+                {...enter(0)}
+                id="hero-title"
+                className="text-[clamp(2.4rem,4.3vw,3.75rem)] font-medium leading-[1.02] tracking-[-0.04em] text-foreground"
+              >
+                Living memory for{" "}
+                <br className="hidden sm:inline" />
+                <span className="text-[var(--signal)]">every agent you run.</span>
+              </motion.h1>
 
-            <motion.p
-              {...enter(1)}
-              className="mt-3.5 max-w-xl text-pretty text-[15.5px] leading-relaxed text-muted-foreground sm:text-[16.5px]"
-            >
-              One shared memory across Claude, Cursor, and Codex. Every decision carries its source, and old rules update cleanly.
-            </motion.p>
+              <motion.p
+                {...enter(1)}
+                className="mt-5 max-w-[500px] text-pretty text-[15.5px] leading-[1.58] text-muted-foreground sm:text-[16.5px]"
+              >
+                One shared memory graph across Claude, Cursor, and Codex. Every decision carries its source, and old rules update cleanly.
+              </motion.p>
 
-            {/* Waitlist signup + Log in */}
-            <motion.div
-              {...enter(2)}
-              className="mt-5 flex w-full max-w-lg flex-col items-center gap-2.5"
-            >
-              <LoopsWaitlistForm idPrefix="hero" />
-              <p className="text-[13px] text-muted-foreground">
-                Already have access?{" "}
-                <button
-                  type="button"
-                  onClick={onLogin}
-                  className="font-medium text-foreground underline decoration-[var(--border)] underline-offset-4 transition-colors hover:decoration-current"
-                >
-                  Log in
-                </button>
-              </p>
+              {/* Waitlist signup + Log in */}
+              <motion.div
+                {...enter(2)}
+                className="mt-7 flex w-full max-w-[468px] flex-col items-start gap-3"
+              >
+                <LoopsWaitlistForm idPrefix="hero" />
+                <p className="text-[13px] text-muted-foreground">
+                  Already have access?{" "}
+                  <button
+                    type="button"
+                    onClick={onLogin}
+                    className="font-medium text-foreground underline decoration-[var(--border)] underline-offset-4 transition-colors hover:decoration-current"
+                  >
+                    Log in
+                  </button>
+                </p>
+              </motion.div>
+
+              {/* Compact compatibility line */}
+              <motion.div
+                {...enter(3)}
+                className="mt-7 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12.5px] text-muted-foreground"
+              >
+                <span>Works with</span>
+                <AgentLogos />
+                <span aria-hidden="true" className="text-[var(--border)]">
+                  ·
+                </span>
+                <span>any MCP client</span>
+              </motion.div>
+
+              {/* Compact 1-line copyable MCP command */}
+              <motion.div {...enter(4)} className="mt-3.5 w-full">
+                <McpCommandStrip />
+              </motion.div>
+            </div>
+
+            {/* Right column: containerless, floating Variation B orbital graph */}
+            <motion.div {...enter(2)} className="w-full">
+              <HeroStage />
             </motion.div>
           </div>
-
-          {/* Interactive Living Thread Stage */}
-          <motion.div {...enter(3)} className="mt-7">
-            <HeroStage />
-          </motion.div>
-
-          {/* Compact compatibility line */}
-          <motion.div
-            {...enter(4)}
-            className="mt-4 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-[12.5px] text-muted-foreground"
-          >
-            <span>Works with</span>
-            <AgentLogos />
-            <span aria-hidden="true" className="text-[var(--border)]">
-              ·
-            </span>
-            <span>any MCP client</span>
-          </motion.div>
-
-          {/* Compact 1-line copyable MCP command */}
-          <motion.div {...enter(5)} className="mt-6 w-full">
-            <McpCommandStrip />
-          </motion.div>
         </div>
       </section>
 

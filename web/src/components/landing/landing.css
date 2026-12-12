@@ -99,7 +99,7 @@
 
 /* ── MemorySphere hero backdrop (Bencho LineSphere) ── */
 .memory-sphere {
-  opacity: 0.34;
+  opacity: 0.22;
   mask-image: radial-gradient(ellipse 72% 68% at 50% 42%, black 22%, transparent 82%);
   -webkit-mask-image: radial-gradient(ellipse 72% 68% at 50% 42%, black 22%, transparent 82%);
 }
@@ -801,99 +801,93 @@
   }
 }
 
-@keyframes hero-topic-progress {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
+/* ── HeroStage Floating Variation B Orbital Canvas (containerless) ── */
+.hero-orbit-ambient-mask {
+  mask-image: radial-gradient(
+    ellipse 52% 52% at 50% 50%,
+    black 38%,
+    rgb(0 0 0 / 0.45) 72%,
+    transparent 99%
+  );
+  -webkit-mask-image: radial-gradient(
+    ellipse 52% 52% at 50% 50%,
+    black 38%,
+    rgb(0 0 0 / 0.45) 72%,
+    transparent 99%
+  );
 }
 
-.hero-topic-progress {
-  transform-origin: left center;
-  animation: hero-topic-progress 5.5s linear forwards;
-}
-
-/* ── HeroStage Living Rings animation ── */
-@keyframes hero-ring-progress {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-
-@keyframes hero-ring-ripple {
-  0% {
-    transform: scale(0.75);
-    opacity: 0.78;
-  }
+@keyframes hero-orbit-ambient-drift {
+  0%,
   100% {
-    transform: scale(2.65);
-    opacity: 0;
-  }
-}
-
-@keyframes hero-ring-hub-breathe {
-  0%, 100% {
-    transform: scale(1);
-    opacity: 0.42;
+    transform: translate3d(0, 0, 0);
   }
   50% {
-    transform: scale(1.1);
-    opacity: 0.72;
+    transform: translate3d(2.5px, -3px, 0);
   }
 }
 
-@keyframes hero-ring-orbit-spin {
+@keyframes hero-orbit-hub-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.86;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+}
+
+@keyframes hero-orbit-ring-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-.hero-ring-progress {
-  transform-origin: left center;
-  animation-name: hero-ring-progress;
-  animation-timing-function: linear;
-  animation-fill-mode: forwards;
+.hero-orbit-ambient-drift {
+  animation: hero-orbit-ambient-drift 28s ease-in-out infinite;
 }
 
-.hero-ring-ripple {
+.hero-orbit-hub-breathe {
   transform-box: fill-box;
   transform-origin: center;
-  animation: hero-ring-ripple 1.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: hero-orbit-hub-breathe 4.2s ease-in-out infinite;
 }
 
-.hero-ring-ripple-loop {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: hero-ring-ripple 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-.hero-ring-hub-breathe {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: hero-ring-hub-breathe 3.6s ease-in-out infinite;
-}
-
-.hero-ring-orbit-slow {
+.hero-orbit-ring-spin {
   transform-box: view-box;
-  transform-origin: 322px 113px;
-  animation: hero-ring-orbit-spin 110s linear infinite;
+  transform-origin: 320px 274px;
+  animation: hero-orbit-ring-spin 150s linear infinite;
+}
+
+.hero-orbit-label {
+  font-family: var(--font-sans);
+  pointer-events: none;
+  user-select: none;
+  paint-order: stroke;
+  stroke: #06070a;
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.hero-orbit-label-mono {
+  font-family: var(--font-mono);
+  pointer-events: none;
+  user-select: none;
+  paint-order: stroke;
+  stroke: #06070a;
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .svg-flow-edge,
   .svg-pulse-ring,
   .live-beacon,
-  .hero-topic-progress,
-  .hero-ring-progress,
-  .hero-ring-ripple,
-  .hero-ring-ripple-loop,
-  .hero-ring-hub-breathe,
-  .hero-ring-orbit-slow,
+  .hero-orbit-ambient-drift,
+  .hero-orbit-hub-breathe,
+  .hero-orbit-ring-spin,
   .fcv-run-mark,
   .fcv-run-word,
   .fcv-tick,

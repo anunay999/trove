@@ -1,557 +1,610 @@
 import {
   type FocusEvent,
-  type KeyboardEvent,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Check } from "lucide-react";
 import { playTick } from "@/components/bencho/sounds";
-import { EdgeGlowFrame } from "@/components/landing/EdgeGlowFrame";
-import { CLAUDE_PATH } from "@/lib/brandIcons";
 import "./landing.css";
 
-type AgentId = "claude" | "cursor" | "codex";
+type MomentId = "deploys" | "retries" | "latency";
 
-type BeatSpec = {
-  id: "save" | "connect" | "update" | "recall";
-  label: string;
-  agentId: AgentId;
-  agentName: string;
-  caption: string;
-  durationMs: number;
-};
+type RingNodeRole = "center" | "live" | "superseded" | "context";
 
-type RingNode = {
+type RingNodeDef = {
   id: string;
   label: string;
+  ring: 0 | 1 | 2;
+  angle: number;
+  role: RingNodeRole;
+  parentId?: string;
+};
+
+type MomentSpec = {
+  id: MomentId;
+  tabLabel: string;
+  centerLabel: string;
+  liveRule: string;
+  liveSource: string;
+  supersededLabel: string;
+  supersededSource: string;
+  contextRing1: readonly [string, string, string, string];
+  contextRing2: readonly [
+    string, // child of live1
+    string, // child 1 of r1-2
+    string, // child 2 of r1-2
+    string, // child 1 of r1-3
+    string, // child 2 of r1-3
+    string, // child 1 of r1-4
+    string, // child 2 of r1-4
+    string, // child of r1-5
+  ];
+};
+
+type QuadCurve = {
+  x1: number;
+  y1: number;
+  cx: number;
+  cy: number;
+  x2: number;
+  y2: number;
+};
+
+type AmbientNode = {
+  id: string;
   x: number;
   y: number;
-  ring: 0 | 1 | 2;
-  appearAt: 0 | 1 | 2;
-  popDelay: number;
-  labelDx: number;
-  labelDy: number;
-  labelAnchor: "start" | "middle" | "end";
-  isKey?: boolean;
+  r: number;
+  kind: "hub" | "superseded" | "bone" | "orphan";
 };
 
-type RingEdge = {
+type AmbientEdge = {
   id: string;
-  from: string;
-  to: string;
-  appearAt: 0 | 1 | 2;
-  drawDelay: number;
-  curveOut?: number;
-  kind?: "normal" | "old-rule" | "new-rule" | "supersede";
-  recallHop?: 1 | 2 | 3;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  superseded?: boolean;
 };
 
 const EASE = [0.22, 1, 0.36, 1] as const;
-const SPRING_POP = { type: "spring" as const, stiffness: 360, damping: 24, mass: 0.75 };
+const MOMENT_DURATION_MS = 6800;
 
-const CX = 322;
-const CY = 113;
-const R1 = 56;
-const R2 = 98;
+const VIEW_W = 680;
+const VIEW_H = 540;
+const CX = 320;
+const CY = 274;
+const R1 = 104;
+const R2 = 192;
 
-// OpenAI 2025 symbol (viewBox 0 0 20 20), matching AgentLogos.tsx.
-const OPENAI_PATH =
-  "M11.248 18.25q-.825 0-1.568-.314a4.3 4.3 0 0 1-1.32-.874 4 4 0 0 1-1.304.214 4 4 0 0 1-2.046-.544 4.27 4.27 0 0 1-1.518-1.485 4 4 0 0 1-.56-2.095q0-.48.131-1.04A4.4 4.4 0 0 1 2.04 10.71a4.07 4.07 0 0 1 .017-3.4 4.2 4.2 0 0 1 1.056-1.418 3.8 3.8 0 0 1 1.6-.842 3.9 3.9 0 0 1 .76-1.683q.593-.759 1.451-1.188a4.04 4.04 0 0 1 1.832-.429q.825 0 1.567.313.742.314 1.32.875a4 4 0 0 1 1.304-.215q1.106 0 2.046.545a4.14 4.14 0 0 1 1.501 1.485q.578.941.578 2.095 0 .48-.132 1.04.66.61 1.023 1.419.363.792.363 1.666 0 .892-.38 1.717a4.3 4.3 0 0 1-1.072 1.435 3.8 3.8 0 0 1-1.584.825 3.8 3.8 0 0 1-.775 1.683 4.06 4.06 0 0 1-1.436 1.188 4.04 4.04 0 0 1-1.832.429m-4.076-2.062q.825 0 1.435-.347l3.103-1.782a.36.36 0 0 0 .164-.313v-1.42L7.881 14.62a.67.67 0 0 1-.726 0l-3.118-1.798a.5.5 0 0 1-.017.115v.198q0 .841.396 1.551.413.693 1.139 1.089a3.2 3.2 0 0 0 1.617.412m.165-2.69a.4.4 0 0 0 .181.05q.083 0 .165-.05l1.238-.71-3.977-2.31a.7.7 0 0 1-.363-.643v-3.58q-.825.362-1.32 1.122a2.9 2.9 0 0 0-.495 1.65q0 .809.413 1.55.412.743 1.072 1.123zm3.91 3.663q.875 0 1.585-.396a2.96 2.96 0 0 0 1.534-2.64v-3.564a.32.32 0 0 0-.165-.297l-1.254-.726v4.604a.7.7 0 0 1-.363.643l-3.119 1.799a3 3 0 0 0 1.783.577m.627-6.039V8.878L10.01 7.822 8.129 8.878v2.244l1.881 1.056zM7.057 5.859a.7.7 0 0 1 .363-.644l3.119-1.798a3 3 0 0 0-1.782-.578q-.874 0-1.584.396A2.96 2.96 0 0 0 6.05 4.324a3.07 3.07 0 0 0-.396 1.551v3.547q0 .199.165.314l1.237.726zm8.383 7.887q.825-.364 1.303-1.123.495-.758.495-1.65a3.15 3.15 0 0 0-.412-1.55q-.413-.743-1.073-1.123l-3.086-1.782q-.099-.065-.181-.049a.3.3 0 0 0-.165.05l-1.238.692 3.993 2.327a.6.6 0 0 1 .264.264.64.64 0 0 1 .1.363zm-3.317-8.382a.63.63 0 0 1 .726 0l3.135 1.831v-.297q0-.792-.396-1.501a2.86 2.86 0 0 0-1.105-1.155q-.71-.43-1.65-.43-.825 0-1.436.347L8.294 5.941a.36.36 0 0 0-.165.314v1.418z";
+// Curated sector angles from Variation B so the live emerald arc sits cleanly
+// in the upper-right (~2 o'clock) with the superseded amber branch directly
+// below (~4:30) for immediate visual contrast.
+const R1_ANGLES = {
+  live1: -0.34,
+  sup1: 0.44,
+  c1: 1.48,
+  c2: 2.48,
+  c3: 3.46,
+  c4: -1.36,
+} as const;
 
-const BEATS: readonly BeatSpec[] = [
-  {
-    id: "save",
-    label: "Save",
-    agentId: "claude",
-    agentName: "Claude",
-    caption: "saves a new decision",
-    durationMs: 3300,
-  },
-  {
-    id: "connect",
-    label: "Connect",
-    agentId: "codex",
-    agentName: "Codex",
-    caption: "links related context",
-    durationMs: 3300,
-  },
-  {
-    id: "update",
-    label: "Update",
-    agentId: "claude",
-    agentName: "Claude",
-    caption: "replaces an outdated rule",
-    durationMs: 3500,
-  },
-  {
-    id: "recall",
-    label: "Recall",
-    agentId: "cursor",
-    agentName: "Cursor",
-    caption: "hops the graph for the answer",
-    durationMs: 3800,
-  },
-];
+const R2_ANGLES = {
+  live2: -0.52,
+  liveSibling: -0.1,
+  sup2: 0.56,
+  c1a: 1.24,
+  c1b: 1.72,
+  c2a: 2.26,
+  c2b: 2.74,
+  c3a: 3.26,
+  c3b: 3.74,
+  c4a: -1.36,
+} as const;
 
-function polar(radius: number, deg: number): { x: number; y: number } {
-  const rad = (deg * Math.PI) / 180;
-  return {
-    x: Math.round((CX + radius * Math.cos(rad)) * 10) / 10,
-    y: Math.round((CY + radius * Math.sin(rad)) * 10) / 10,
-  };
-}
-
-const NODES: readonly RingNode[] = [
-  // Center Trove core hub
-  {
-    id: "hub",
-    label: "Trove",
-    x: CX,
-    y: CY,
-    ring: 0,
-    appearAt: 0,
-    popDelay: 0,
-    labelDx: 0,
-    labelDy: -16,
-    labelAnchor: "middle",
-    isKey: true,
-  },
-
-  // Inner ring (6 domain nodes)
+const MOMENTS: readonly MomentSpec[] = [
   {
     id: "deploys",
-    label: "Deploys",
-    ...polar(R1, -24),
-    ring: 1,
-    appearAt: 0,
-    popDelay: 0.14,
-    labelDx: 0,
-    labelDy: 17,
-    labelAnchor: "middle",
-    isKey: true,
+    tabLabel: "Deploys",
+    centerLabel: "Deploy policy",
+    liveRule: "Freeze Thu 6pm",
+    liveSource: "eng sync",
+    supersededLabel: "Fri 5pm",
+    supersededSource: "Q3 retro",
+    contextRing1: [
+      "Rollback playbook",
+      "Staging canary",
+      "CI deploy gate",
+      "Release checklist",
+    ],
+    contextRing2: [
+      "PagerDuty",
+      "Migration locks",
+      "DB snapshots",
+      "Error budget",
+      "Canary metrics",
+      "Build cache",
+      "Flaky tests",
+      "Changelog bot",
+    ],
   },
   {
-    id: "policies",
-    label: "Policies",
-    ...polar(R1, 36),
-    ring: 1,
-    appearAt: 0,
-    popDelay: 0.24,
-    labelDx: 10,
-    labelDy: 12,
-    labelAnchor: "start",
+    id: "retries",
+    tabLabel: "Retries",
+    centerLabel: "Webhook retries",
+    liveRule: "Backoff 3x",
+    liveSource: "incident #412",
+    supersededLabel: "Retry 10x",
+    supersededSource: "old config",
+    contextRing1: [
+      "Idempotency key",
+      "Dead letter queue",
+      "Stripe webhook",
+      "Timeout 8s",
+    ],
+    contextRing2: [
+      "Signature check",
+      "Queue cap",
+      "Replay tool",
+      "Alert rule",
+      "Ledger sync",
+      "Worker pool",
+      "Rate limit",
+      "Billing hook",
+    ],
   },
   {
     id: "latency",
-    label: "Latency",
-    ...polar(R1, 98),
-    ring: 1,
-    appearAt: 1,
-    popDelay: 0.08,
-    labelDx: 0,
-    labelDy: 15,
-    labelAnchor: "middle",
-  },
-  {
-    id: "runbooks",
-    label: "Runbooks",
-    ...polar(R1, 156),
-    ring: 1,
-    appearAt: 1,
-    popDelay: 0.14,
-    labelDx: -10,
-    labelDy: 4,
-    labelAnchor: "end",
-  },
-  {
-    id: "auth",
-    label: "Auth",
-    ...polar(R1, 214),
-    ring: 1,
-    appearAt: 0,
-    popDelay: 0.2,
-    labelDx: -10,
-    labelDy: -4,
-    labelAnchor: "end",
-  },
-  {
-    id: "payments",
-    label: "Payments",
-    ...polar(R1, 274),
-    ring: 1,
-    appearAt: 0,
-    popDelay: 0.16,
-    labelDx: 0,
-    labelDy: -11,
-    labelAnchor: "middle",
-  },
-
-  // Outer ring (9 linked context & rule nodes)
-  {
-    id: "fri-5pm",
-    label: "Fri 5pm",
-    ...polar(R2, -56),
-    ring: 2,
-    appearAt: 0,
-    popDelay: 0.34,
-    labelDx: 12,
-    labelDy: 4,
-    labelAnchor: "start",
-    isKey: true,
-  },
-  {
-    id: "thu-6pm",
-    label: "Thu 6pm",
-    ...polar(R2, -14),
-    ring: 2,
-    appearAt: 2,
-    popDelay: 0.18,
-    labelDx: 12,
-    labelDy: 4,
-    labelAnchor: "start",
-    isKey: true,
-  },
-  {
-    id: "eng-sync",
-    label: "eng sync",
-    ...polar(R2, 28),
-    ring: 2,
-    appearAt: 1,
-    popDelay: 0.22,
-    labelDx: 12,
-    labelDy: 4,
-    labelAnchor: "start",
-    isKey: true,
-  },
-  {
-    id: "sla-cap",
-    label: "SLA cap",
-    ...polar(R2, 64),
-    ring: 2,
-    appearAt: 1,
-    popDelay: 0.28,
-    labelDx: 10,
-    labelDy: 4,
-    labelAnchor: "start",
-  },
-  {
-    id: "p99-fix",
-    label: "p99 fix",
-    ...polar(R2, 120),
-    ring: 2,
-    appearAt: 1,
-    popDelay: 0.34,
-    labelDx: -10,
-    labelDy: 4,
-    labelAnchor: "end",
-  },
-  {
-    id: "rollback",
-    label: "Rollback",
-    ...polar(R2, 156),
-    ring: 2,
-    appearAt: 1,
-    popDelay: 0.18,
-    labelDx: -10,
-    labelDy: 4,
-    labelAnchor: "end",
-  },
-  {
-    id: "jwt-ttl",
-    label: "JWT TTL",
-    ...polar(R2, 192),
-    ring: 2,
-    appearAt: 1,
-    popDelay: 0.26,
-    labelDx: -10,
-    labelDy: 4,
-    labelAnchor: "end",
-  },
-  {
-    id: "stripe-wh",
-    label: "Stripe WH",
-    ...polar(R2, 226),
-    ring: 2,
-    appearAt: 1,
-    popDelay: 0.32,
-    labelDx: -10,
-    labelDy: 2,
-    labelAnchor: "end",
-  },
-  {
-    id: "oncall",
-    label: "On-call",
-    ...polar(R2, 248),
-    ring: 2,
-    appearAt: 1,
-    popDelay: 0.38,
-    labelDx: -10,
-    labelDy: 3,
-    labelAnchor: "end",
+    tabLabel: "Latency",
+    centerLabel: "API latency",
+    liveRule: "Cache reads",
+    liveSource: "perf review",
+    supersededLabel: "Uncached DB",
+    supersededSource: "v1 query",
+    contextRing1: [
+      "Pool limit 40",
+      "Read replica",
+      "Edge TTL 30s",
+      "p99 target",
+    ],
+    contextRing2: [
+      "Warm keys",
+      "Conn timeout",
+      "Index scan",
+      "Replica lag",
+      "SLO budget",
+      "CDN purge",
+      "Trace span",
+      "Load test",
+    ],
   },
 ];
 
-const NODE_BY_ID: Readonly<Record<string, RingNode>> = Object.fromEntries(
-  NODES.map((n) => [n.id, n]),
-);
-
-const EDGES: readonly RingEdge[] = [
-  // Hub -> Inner Ring spokes
-  { id: "hub-deploys", from: "hub", to: "deploys", appearAt: 0, drawDelay: 0.08, recallHop: 1 },
-  { id: "hub-policies", from: "hub", to: "policies", appearAt: 0, drawDelay: 0.18 },
-  { id: "hub-auth", from: "hub", to: "auth", appearAt: 0, drawDelay: 0.14 },
-  { id: "hub-payments", from: "hub", to: "payments", appearAt: 0, drawDelay: 0.12 },
-  { id: "hub-latency", from: "hub", to: "latency", appearAt: 1, drawDelay: 0.04 },
-  { id: "hub-runbooks", from: "hub", to: "runbooks", appearAt: 1, drawDelay: 0.08 },
-
-  // Inner -> Outer spokes
-  {
-    id: "deploys-fri",
-    from: "deploys",
-    to: "fri-5pm",
-    appearAt: 0,
-    drawDelay: 0.26,
-    kind: "old-rule",
-  },
-  {
-    id: "deploys-thu",
-    from: "deploys",
-    to: "thu-6pm",
-    appearAt: 2,
-    drawDelay: 0.12,
-    kind: "new-rule",
-    recallHop: 2,
-  },
-  { id: "policies-eng", from: "policies", to: "eng-sync", appearAt: 1, drawDelay: 0.18 },
-  { id: "policies-sla", from: "policies", to: "sla-cap", appearAt: 1, drawDelay: 0.24 },
-  { id: "latency-p99", from: "latency", to: "p99-fix", appearAt: 1, drawDelay: 0.28 },
-  { id: "runbooks-rollback", from: "runbooks", to: "rollback", appearAt: 1, drawDelay: 0.14 },
-  { id: "auth-jwt", from: "auth", to: "jwt-ttl", appearAt: 1, drawDelay: 0.22 },
-  { id: "payments-stripe", from: "payments", to: "stripe-wh", appearAt: 1, drawDelay: 0.28 },
-  { id: "payments-oncall", from: "payments", to: "oncall", appearAt: 1, drawDelay: 0.32 },
-
-  // Cross-links & ring arcs
-  {
-    id: "thu-eng",
-    from: "thu-6pm",
-    to: "eng-sync",
-    appearAt: 2,
-    drawDelay: 0.28,
-    curveOut: 15,
-    kind: "new-rule",
-    recallHop: 3,
-  },
-  {
-    id: "fri-thu",
-    from: "fri-5pm",
-    to: "thu-6pm",
-    appearAt: 2,
-    drawDelay: 0.1,
-    curveOut: 14,
-    kind: "supersede",
-  },
-  { id: "deploys-policies", from: "deploys", to: "policies", appearAt: 1, drawDelay: 0.14, curveOut: 8 },
-  { id: "auth-payments", from: "auth", to: "payments", appearAt: 1, drawDelay: 0.2, curveOut: 8 },
-  { id: "latency-runbooks", from: "latency", to: "runbooks", appearAt: 1, drawDelay: 0.22, curveOut: 8 },
-  { id: "eng-sla", from: "eng-sync", to: "sla-cap", appearAt: 1, drawDelay: 0.3, curveOut: 10 },
-  { id: "rollback-jwt", from: "rollback", to: "jwt-ttl", appearAt: 1, drawDelay: 0.26, curveOut: 11 },
-  { id: "stripe-oncall", from: "stripe-wh", to: "oncall", appearAt: 1, drawDelay: 0.34, curveOut: 8 },
-];
-
-const RECALL_NODE_HOP: Readonly<Record<string, number>> = {
-  hub: 0,
-  deploys: 1,
-  "thu-6pm": 2,
-  "eng-sync": 3,
-};
-
-function computeEdgeGeometry(edge: RingEdge): {
-  d: string;
-  xs: number[];
-  ys: number[];
-} {
-  const a = NODE_BY_ID[edge.from];
-  const b = NODE_BY_ID[edge.to];
-  if (!edge.curveOut) {
-    return {
-      d: `M ${a.x} ${a.y} L ${b.x} ${b.y}`,
-      xs: [a.x, b.x],
-      ys: [a.y, b.y],
-    };
-  }
-  const mx = (a.x + b.x) / 2;
-  const my = (a.y + b.y) / 2;
-  const vx = mx - CX;
-  const vy = my - CY;
-  const len = Math.hypot(vx, vy) || 1;
-  const cx = Math.round((mx + (vx / len) * edge.curveOut) * 10) / 10;
-  const cy = Math.round((my + (vy / len) * edge.curveOut) * 10) / 10;
-
-  const steps = 8;
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const mt = 1 - t;
-    xs.push(Math.round((mt * mt * a.x + 2 * mt * t * cx + t * t * b.x) * 10) / 10);
-    ys.push(Math.round((mt * mt * a.y + 2 * mt * t * cy + t * t * b.y) * 10) / 10);
-  }
-  return {
-    d: `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`,
-    xs,
-    ys,
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-const EDGE_GEOM: Readonly<Record<string, { d: string; xs: number[]; ys: number[] }>> =
-  Object.fromEntries(EDGES.map((e) => [e.id, computeEdgeGeometry(e)]));
-
-const RECALL_HOP_EDGES: readonly RingEdge[] = EDGES.filter(
-  (e): e is RingEdge & { recallHop: 1 | 2 | 3 } => e.recallHop !== undefined,
-).sort((a, b) => a.recallHop - b.recallHop);
-
-function AgentIcon({ id }: { id: AgentId }) {
-  if (id === "claude") {
-    return (
-      <svg viewBox="0 0 24 24" className="size-3.5 shrink-0 fill-current" aria-hidden="true">
-        <path d={CLAUDE_PATH} />
-      </svg>
-    );
-  }
-  if (id === "codex") {
-    return (
-      <svg viewBox="0 0 20 20" className="size-3.5 shrink-0 fill-current" aria-hidden="true">
-        <path d={OPENAI_PATH} />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" className="size-3.5 shrink-0" aria-hidden="true">
-      <path
-        d="M12 2L20.66 7V17L12 22L3.34 17V7L12 2Z"
-        fill="currentColor"
-        fillOpacity="0.16"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-      <path d="M12 2L20.66 7L12 12L3.34 7L12 2Z" fill="currentColor" fillOpacity="0.4" />
-      <path d="M12 12L20.66 7V17L12 22V12Z" fill="currentColor" fillOpacity="0.88" />
-    </svg>
-  );
+function quadCurvePoints(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  bend = 0.13,
+): QuadCurve {
+  const mx = (x1 + x2) * 0.5;
+  const my = (y1 + y2) * 0.5;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  return {
+    x1,
+    y1,
+    cx: mx - dy * bend,
+    cy: my + dx * bend,
+    x2,
+    y2,
+  };
 }
 
-function shouldShowBeatLabel(nodeId: string, beatIndex: number): boolean {
-  if (beatIndex === 0) return nodeId === "deploys" || nodeId === "fri-5pm";
-  if (beatIndex === 1) return nodeId === "deploys" || nodeId === "fri-5pm" || nodeId === "eng-sync";
+function pointOnQuad(q: QuadCurve, t: number): { x: number; y: number } {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * q.x1 + 2 * mt * t * q.cx + t * t * q.x2,
+    y: mt * mt * q.y1 + 2 * mt * t * q.cy + t * t * q.y2,
+  };
+}
+
+function quadPathD(q: QuadCurve): string {
+  return `M ${q.x1.toFixed(1)} ${q.y1.toFixed(1)} Q ${q.cx.toFixed(1)} ${q.cy.toFixed(1)} ${q.x2.toFixed(1)} ${q.y2.toFixed(1)}`;
+}
+
+function buildAmbientGalaxy(): { nodes: AmbientNode[]; edges: AmbientEdge[] } {
+  const rand = mulberry32(42071);
+  const nodes: AmbientNode[] = [];
+  const edges: AmbientEdge[] = [];
+
+  const clusters: ReadonlyArray<{
+    id: string;
+    cx: number;
+    cy: number;
+    count: number;
+    hasHub: boolean;
+    hasSuperseded: boolean;
+  }> = [
+    { id: "ul", cx: 112, cy: 96, count: 9, hasHub: false, hasSuperseded: false },
+    { id: "ur", cx: 562, cy: 94, count: 10, hasHub: true, hasSuperseded: true },
+    { id: "ll", cx: 114, cy: 454, count: 10, hasHub: true, hasSuperseded: false },
+    { id: "lr", cx: 572, cy: 448, count: 10, hasHub: true, hasSuperseded: false },
+  ];
+
+  const minClearRadius = R2 + 34;
+
+  for (const cluster of clusters) {
+    const local: AmbientNode[] = [];
+    for (let i = 0; i < cluster.count; i += 1) {
+      const isHub = i === 0 && cluster.hasHub;
+      const isSup = i === 1 && cluster.hasSuperseded;
+      const ang = (i / Math.max(1, cluster.count - 1)) * Math.PI * 2 + rand() * 0.55;
+      const dist = isHub ? 4 : 26 + rand() * 68;
+      let x = cluster.cx + Math.cos(ang) * dist;
+      let y = cluster.cy + Math.sin(ang) * dist;
+
+      // Push any node that drifts inside the central orbital clearing cleanly outward
+      const dx = x - CX;
+      const dy = y - CY;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < minClearRadius) {
+        const push = minClearRadius + 10 + rand() * 24;
+        x = CX + (dx / d) * push;
+        y = CY + (dy / d) * push;
+      }
+
+      const node: AmbientNode = {
+        id: `${cluster.id}-${i}`,
+        x,
+        y,
+        r: isHub ? 3.8 : isSup ? 2.6 : 1.7 + rand() * 1.1,
+        kind: isHub ? "hub" : isSup ? "superseded" : "bone",
+      };
+      local.push(node);
+      nodes.push(node);
+    }
+
+    // Organic Obsidian star-and-mesh connections inside each peripheral cluster
+    const center = local[0];
+    for (let i = 1; i < local.length; i += 1) {
+      const target = local[i];
+      if (i <= 5 || rand() < 0.55) {
+        edges.push({
+          id: `${center.id}-${target.id}`,
+          x1: center.x,
+          y1: center.y,
+          x2: target.x,
+          y2: target.y,
+          superseded: target.kind === "superseded",
+        });
+      }
+      const next = local[(i % (local.length - 1)) + 1];
+      if (next && next.id !== target.id && rand() < 0.58) {
+        edges.push({
+          id: `${target.id}-${next.id}`,
+          x1: target.x,
+          y1: target.y,
+          x2: next.x,
+          y2: next.y,
+        });
+      }
+    }
+  }
+
+  // Outer perimeter orphan motes
+  const orphanCoords: ReadonlyArray<readonly [number, number]> = [
+    [54, 212],
+    [62, 336],
+    [226, 46],
+    [438, 44],
+    [632, 232],
+    [626, 338],
+    [244, 502],
+    [432, 504],
+  ];
+  orphanCoords.forEach(([x, y], idx) => {
+    nodes.push({
+      id: `orphan-${idx}`,
+      x,
+      y,
+      r: 1.65,
+      kind: "orphan",
+    });
+  });
+
+  return { nodes, edges };
+}
+
+function buildMomentGraph(moment: MomentSpec) {
+  const defs: RingNodeDef[] = [
+    { id: "center", label: moment.centerLabel, ring: 0, angle: 0, role: "center" },
+    { id: "live1", label: moment.liveRule, ring: 1, angle: R1_ANGLES.live1, role: "live", parentId: "center" },
+    { id: "sup1", label: moment.supersededLabel, ring: 1, angle: R1_ANGLES.sup1, role: "superseded", parentId: "center" },
+    { id: "c1", label: moment.contextRing1[0], ring: 1, angle: R1_ANGLES.c1, role: "context", parentId: "center" },
+    { id: "c2", label: moment.contextRing1[1], ring: 1, angle: R1_ANGLES.c2, role: "context", parentId: "center" },
+    { id: "c3", label: moment.contextRing1[2], ring: 1, angle: R1_ANGLES.c3, role: "context", parentId: "center" },
+    { id: "c4", label: moment.contextRing1[3], ring: 1, angle: R1_ANGLES.c4, role: "context", parentId: "center" },
+    { id: "live2", label: moment.liveSource, ring: 2, angle: R2_ANGLES.live2, role: "live", parentId: "live1" },
+    { id: "liveSibling", label: moment.contextRing2[0], ring: 2, angle: R2_ANGLES.liveSibling, role: "context", parentId: "live1" },
+    { id: "sup2", label: moment.supersededSource, ring: 2, angle: R2_ANGLES.sup2, role: "superseded", parentId: "sup1" },
+    { id: "c1a", label: moment.contextRing2[1], ring: 2, angle: R2_ANGLES.c1a, role: "context", parentId: "c1" },
+    { id: "c1b", label: moment.contextRing2[2], ring: 2, angle: R2_ANGLES.c1b, role: "context", parentId: "c1" },
+    { id: "c2a", label: moment.contextRing2[3], ring: 2, angle: R2_ANGLES.c2a, role: "context", parentId: "c2" },
+    { id: "c2b", label: moment.contextRing2[4], ring: 2, angle: R2_ANGLES.c2b, role: "context", parentId: "c2" },
+    { id: "c3a", label: moment.contextRing2[5], ring: 2, angle: R2_ANGLES.c3a, role: "context", parentId: "c3" },
+    { id: "c3b", label: moment.contextRing2[6], ring: 2, angle: R2_ANGLES.c3b, role: "context", parentId: "c3" },
+    { id: "c4a", label: moment.contextRing2[7], ring: 2, angle: R2_ANGLES.c4a, role: "context", parentId: "c4" },
+  ];
+
+  const nodes = defs.map((d) => {
+    const r = d.ring === 0 ? 0 : d.ring === 1 ? R1 : R2;
+    return {
+      ...d,
+      x: CX + Math.cos(d.angle) * r,
+      y: CY + Math.sin(d.angle) * r,
+    };
+  });
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+
+  const edges = nodes
+    .filter((n) => n.parentId)
+    .map((n, idx) => {
+      const parent = nodeMap.get(n.parentId!)!;
+      const hop: 1 | 2 = n.ring === 1 ? 1 : 2;
+      const bend = hop === 1 ? (idx % 2 === 0 ? 0.13 : -0.11) : 0.11;
+      const curve = quadCurvePoints(parent.x, parent.y, n.x, n.y, bend);
+      return {
+        id: `${parent.id}-${n.id}`,
+        from: parent.id,
+        to: n.id,
+        hop,
+        role: n.role,
+        curve,
+        d: quadPathD(curve),
+      };
+    });
+
+  return { nodes, nodeMap, edges };
+}
+
+function getHoverLabelPos(node: {
+  x: number;
+  y: number;
+  ring: 0 | 1 | 2;
+  angle: number;
+}): { x: number; y: number; anchor: "start" | "middle" | "end" } {
+  const cosA = Math.cos(node.angle);
+  const sinA = Math.sin(node.angle);
+  const pad = node.ring === 1 ? 14 : 13;
+  if (sinA < -0.82) {
+    return { x: node.x, y: node.y - 15, anchor: "middle" };
+  }
+  if (sinA > 0.82) {
+    return { x: node.x, y: node.y + 21, anchor: "middle" };
+  }
+  if (cosA >= 0) {
+    return { x: node.x + pad, y: node.y + 4, anchor: "start" };
+  }
+  return { x: node.x - pad, y: node.y + 4, anchor: "end" };
+}
+
+type BeadHandles = {
+  trail: SVGLineElement | null;
+  halo: SVGCircleElement | null;
+  core: SVGCircleElement | null;
+};
+
+function updateBeadDom(handles: BeadHandles, curve: QuadCurve, phase: number) {
+  const p = pointOnQuad(curve, phase);
+  const pTrail = pointOnQuad(curve, Math.max(0, phase - 0.085));
+  if (handles.trail) {
+    handles.trail.setAttribute("x1", pTrail.x.toFixed(1));
+    handles.trail.setAttribute("y1", pTrail.y.toFixed(1));
+    handles.trail.setAttribute("x2", p.x.toFixed(1));
+    handles.trail.setAttribute("y2", p.y.toFixed(1));
+  }
+  if (handles.halo) {
+    handles.halo.setAttribute("cx", p.x.toFixed(1));
+    handles.halo.setAttribute("cy", p.y.toFixed(1));
+  }
+  if (handles.core) {
+    handles.core.setAttribute("cx", p.x.toFixed(1));
+    handles.core.setAttribute("cy", p.y.toFixed(1));
+  }
+}
+
+function StruckAmberLabel({ x, y, text }: { x: number; y: number; text: string }) {
+  const textRef = useRef<SVGTextElement | null>(null);
+  const lineRef = useRef<SVGLineElement | null>(null);
+  const fallbackW = text.length * 6.4;
+
+  useLayoutEffect(() => {
+    const txt = textRef.current;
+    const line = lineRef.current;
+    if (!txt || !line) return;
+    const w =
+      typeof txt.getComputedTextLength === "function"
+        ? txt.getComputedTextLength()
+        : fallbackW;
+    if (w > 4) {
+      line.setAttribute("x2", (x + w).toFixed(1));
+    }
+  }, [x, text, fallbackW]);
+
   return (
-    nodeId === "deploys" ||
-    nodeId === "fri-5pm" ||
-    nodeId === "thu-6pm" ||
-    nodeId === "eng-sync"
+    <>
+      <text
+        ref={textRef}
+        x={x}
+        y={y}
+        textAnchor="start"
+        fill="rgba(227, 161, 95, 0.86)"
+        fontSize={11.5}
+        fontWeight={440}
+        className="hero-orbit-label"
+      >
+        {text}
+      </text>
+      <line
+        ref={lineRef}
+        x1={x}
+        y1={y - 3.6}
+        x2={x + fallbackW}
+        y2={y - 3.6}
+        stroke="rgba(227, 161, 95, 0.74)"
+        strokeWidth={1.05}
+      />
+    </>
   );
 }
 
 export function HeroStage() {
   const reduceMotion = Boolean(useReducedMotion());
-  const [selectedBeat, setSelectedBeat] = useState<number | null>(null);
-  const [cycleKey, setCycleKey] = useState(0);
-  const [replayNonce, setReplayNonce] = useState(0);
-  const [recallProgress, setRecallProgress] = useState<{ runKey: string; hop: number }>({
-    runKey: "",
-    hop: 0,
-  });
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [momentIndex, setMomentIndex] = useState(0);
+  const [hasTransitioned, setHasTransitioned] = useState(false);
   const [hoveredStage, setHoveredStage] = useState(false);
   const [focusedStage, setFocusedStage] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const beatIndex = selectedBeat ?? (reduceMotion ? 3 : 0);
-  const beat = BEATS[beatIndex];
+  const bead1Ref = useRef<BeadHandles>({ trail: null, halo: null, core: null });
+  const bead2Ref = useRef<BeadHandles>({ trail: null, halo: null, core: null });
+
+  const ambient = useMemo(() => buildAmbientGalaxy(), []);
+  const moment = MOMENTS[momentIndex];
+  const graph = useMemo(() => buildMomentGraph(moment), [moment]);
+
+  const liveEdge1 = useMemo(
+    () => graph.edges.find((e) => e.from === "center" && e.to === "live1")!,
+    [graph],
+  );
+  const liveEdge2 = useMemo(
+    () => graph.edges.find((e) => e.from === "live1" && e.to === "live2")!,
+    [graph],
+  );
+
   const isPaused = hoveredStage || focusedStage;
-  const recallRunKey = `${cycleKey}-${replayNonce}`;
 
-  // Step through the 4 Recall hops sequentially (~380ms per hop) whenever Beat 4 is active.
+  // Quietly cycle between the 3 crisp plain-English moments when not paused or reduced-motion.
   useEffect(() => {
-    if (beatIndex !== 3 || reduceMotion) return;
-    const timers: number[] = [
-      window.setTimeout(() => setRecallProgress({ runKey: recallRunKey, hop: 1 }), 360),
-      window.setTimeout(() => setRecallProgress({ runKey: recallRunKey, hop: 2 }), 740),
-      window.setTimeout(() => setRecallProgress({ runKey: recallRunKey, hop: 3 }), 1120),
-    ];
-    return () => {
-      for (const id of timers) window.clearTimeout(id);
+    if (reduceMotion || isPaused) return;
+    const id = window.setInterval(() => {
+      setHasTransitioned(true);
+      setMomentIndex((prev) => (prev + 1) % MOMENTS.length);
+    }, MOMENT_DURATION_MS);
+    return () => window.clearInterval(id);
+  }, [reduceMotion, isPaused]);
+
+  // Smooth 60fps gliding emerald comet beads along the live Bezier path (0 React re-renders per frame).
+  useEffect(() => {
+    const el = stageRef.current;
+    // Always position beads cleanly mid-flight on mount & under reduced motion.
+    const initialPhase1 = (0.42 * 0.42 + 0.16) % 1;
+    const initialPhase2 = (0.42 * 0.42 + 0.58) % 1;
+    updateBeadDom(bead1Ref.current, liveEdge1.curve, initialPhase1);
+    updateBeadDom(bead2Ref.current, liveEdge2.curve, initialPhase2);
+
+    if (reduceMotion || !el) return;
+
+    let raf = 0;
+    let visible = true;
+    let simTime = 0.42;
+    let lastTs = performance.now();
+
+    const step = (now: number) => {
+      raf = 0;
+      const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+      simTime += dt;
+
+      const phase1 = (simTime * 0.42 + 0.16) % 1;
+      const phase2 = (simTime * 0.42 + 0.58) % 1;
+      updateBeadDom(bead1Ref.current, liveEdge1.curve, phase1);
+      updateBeadDom(bead2Ref.current, liveEdge2.curve, phase2);
+
+      if (visible && !document.hidden) {
+        raf = requestAnimationFrame(step);
+      }
     };
-  }, [beatIndex, recallRunKey, reduceMotion]);
 
-  const effectiveHop =
-    beatIndex !== 3
-      ? -1
-      : reduceMotion
-        ? 3
-        : recallProgress.runKey === recallRunKey
-          ? recallProgress.hop
-          : 0;
+    const wake = () => {
+      if (raf || !visible || document.hidden) return;
+      lastTs = performance.now();
+      raf = requestAnimationFrame(step);
+    };
 
-  // Edges connected to currently hovered node for subtle hover inspection highlight.
+    const io =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(([entry]) => {
+            visible = entry.isIntersecting;
+            if (visible) wake();
+          })
+        : null;
+    io?.observe(el);
+
+    const onVis = () => {
+      if (!document.hidden && visible) wake();
+    };
+    document.addEventListener("visibilitychange", onVis);
+
+    wake();
+
+    return () => {
+      cancelAnimationFrame(raf);
+      io?.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [liveEdge1, liveEdge2, reduceMotion]);
+
+  // Compute highlighted path edges when hovering any ring node.
   const hoveredEdgeIds = useMemo(() => {
     if (!hoveredNodeId) return new Set<string>();
     const set = new Set<string>();
-    for (const edge of EDGES) {
+    const target = graph.nodeMap.get(hoveredNodeId);
+    if (!target) return set;
+
+    for (const edge of graph.edges) {
       if (edge.from === hoveredNodeId || edge.to === hoveredNodeId) {
         set.add(edge.id);
       }
     }
+    // If hovering a 2-hop node, also illuminate its parent's 1-hop spoke back to center.
+    if (target.ring === 2 && target.parentId) {
+      set.add(`center-${target.parentId}`);
+    }
     return set;
-  }, [hoveredNodeId]);
+  }, [hoveredNodeId, graph]);
 
-  const selectBeat = (index: number, focusTab = false) => {
-    playTick(0.4);
-    if (index === 0) {
-      setCycleKey((k) => k + 1);
-    }
-    if (index === 3 || index === beatIndex) {
-      setReplayNonce((n) => n + 1);
-    }
-    setSelectedBeat(index);
-    if (focusTab) {
-      tabRefs.current[index]?.focus();
-    }
-  };
+  const hoveredNode = hoveredNodeId ? graph.nodeMap.get(hoveredNodeId) ?? null : null;
+  const centerNode = graph.nodeMap.get("center")!;
+  const live2Node = graph.nodeMap.get("live2")!;
+  const sup1Node = graph.nodeMap.get("sup1")!;
 
-  const advanceBeat = () => {
-    if (reduceMotion) return;
-    const next = (beatIndex + 1) % BEATS.length;
-    if (next === 0) {
-      setCycleKey((k) => k + 1);
-    } else if (next === 3) {
-      setReplayNonce((n) => n + 1);
-    }
-    setSelectedBeat(next);
-  };
-
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (event.key === "ArrowRight") {
-      event.preventDefault();
-      selectBeat((index + 1) % BEATS.length, true);
-    } else if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      selectBeat((index - 1 + BEATS.length) % BEATS.length, true);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      selectBeat(0, true);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      selectBeat(BEATS.length - 1, true);
-    }
+  const selectMoment = (idx: number) => {
+    if (idx === momentIndex) return;
+    playTick(0.35);
+    setHasTransitioned(true);
+    setHoveredNodeId(null);
+    setMomentIndex(idx);
   };
 
   const onFocusCapture = (event: FocusEvent<HTMLDivElement>) => {
-    const target = event.target;
-    if (target instanceof HTMLElement && target.matches(":focus-visible")) {
+    if (event.target instanceof HTMLElement && event.target.matches(":focus-visible")) {
       setFocusedStage(true);
     }
   };
@@ -562,732 +615,591 @@ export function HeroStage() {
     }
   };
 
-  const isUpdateOrLater = beatIndex >= 2;
-  const isRecall = beatIndex === 3;
-  const showAnswerCallout = isRecall && effectiveHop >= 3;
+  const shouldAnimateEntrance = hasTransitioned && !reduceMotion;
+
+  // Floating micro-label coordinates above-right of live2 (zero box, zero border).
+  const liveTagX = live2Node.x - 18;
+  const liveTagY = live2Node.y - 29;
+  const supLabelX = sup1Node.x + 16;
+  const supLabelY = sup1Node.y + 4;
+
+  // Initial static mid-flight bead positions for SSR/first paint.
+  const initP1 = pointOnQuad(liveEdge1.curve, (0.42 * 0.42 + 0.16) % 1);
+  const initP1Trail = pointOnQuad(liveEdge1.curve, Math.max(0, ((0.42 * 0.42 + 0.16) % 1) - 0.085));
+  const initP2 = pointOnQuad(liveEdge2.curve, (0.42 * 0.42 + 0.58) % 1);
+  const initP2Trail = pointOnQuad(liveEdge2.curve, Math.max(0, ((0.42 * 0.42 + 0.58) % 1) - 0.085));
 
   return (
-    <div className="mx-auto w-full max-w-[780px]">
-      <EdgeGlowFrame radius={14} edge={32} glow={60}>
-        <div
-          onMouseEnter={() => setHoveredStage(true)}
-          onMouseLeave={() => {
-            setHoveredStage(false);
-            setHoveredNodeId(null);
-          }}
-          onFocusCapture={onFocusCapture}
-          onBlurCapture={onBlurCapture}
-          className="specular-edge overflow-hidden rounded-[14px] border border-[var(--border)] bg-[#0b0e14]/92 backdrop-blur-md shadow-[0_32px_90px_-42px_rgba(0,0,0,0.95)]"
+    <div
+      ref={stageRef}
+      onMouseEnter={() => setHoveredStage(true)}
+      onMouseLeave={() => {
+        setHoveredStage(false);
+        setHoveredNodeId(null);
+      }}
+      onFocusCapture={onFocusCapture}
+      onBlurCapture={onBlurCapture}
+      className="hero-orbit-stage relative mx-auto w-full max-w-[640px] select-none"
+    >
+      {/* Containerless floating orbital canvas — zero box, zero border, zero card fill */}
+      <div className="relative aspect-[680/540] w-full">
+        {/* Layer 0: Dimmed peripheral Obsidian clusters, softly faded via CSS radial mask */}
+        <svg
+          viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+          aria-hidden="true"
+          className="hero-orbit-ambient-mask pointer-events-none absolute inset-0 size-full"
         >
-          {/* Whisper-quiet Top Story Bar (h-10) */}
-          <div className="flex h-10 items-center justify-between gap-3 border-b border-[var(--border)]/70 px-4 sm:px-5">
-            <div className="min-w-0 flex-1 overflow-hidden">
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={beat.id}
-                  initial={reduceMotion ? false : { opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.2, ease: EASE }}
-                  className="flex min-w-0 items-center gap-2 text-[12px] sm:text-[12.5px]"
-                >
-                  <span className="text-foreground/90">
-                    <AgentIcon id={beat.agentId} />
-                  </span>
-                  <span className="truncate">
-                    <span className="font-medium text-foreground">{beat.agentName}</span>
-                    <span aria-hidden="true" className="mx-1.5 text-muted-foreground/50">
-                      ·
-                    </span>
-                    <span className="text-muted-foreground">{beat.caption}</span>
-                  </span>
-                </motion.div>
-              </AnimatePresence>
-            </div>
+          <g className="hero-orbit-ambient-drift" opacity={0.18}>
+            {ambient.edges.map((edge) => (
+              <line
+                key={edge.id}
+                x1={edge.x1.toFixed(1)}
+                y1={edge.y1.toFixed(1)}
+                x2={edge.x2.toFixed(1)}
+                y2={edge.y2.toFixed(1)}
+                stroke={
+                  edge.superseded
+                    ? "rgba(227, 161, 95, 0.42)"
+                    : "rgba(236, 235, 229, 0.24)"
+                }
+                strokeWidth={0.85}
+                strokeDasharray={edge.superseded ? "3 3.5" : undefined}
+              />
+            ))}
+            {ambient.nodes.map((node) => (
+              <g key={node.id}>
+                {node.kind === "hub" ? (
+                  <>
+                    <circle
+                      cx={node.x.toFixed(1)}
+                      cy={node.y.toFixed(1)}
+                      r={node.r + 3.8}
+                      fill="none"
+                      stroke="rgba(16, 185, 129, 0.46)"
+                      strokeWidth={0.9}
+                    />
+                    <circle
+                      cx={node.x.toFixed(1)}
+                      cy={node.y.toFixed(1)}
+                      r={node.r}
+                      fill="#34d399"
+                    />
+                  </>
+                ) : node.kind === "superseded" ? (
+                  <>
+                    <circle
+                      cx={node.x.toFixed(1)}
+                      cy={node.y.toFixed(1)}
+                      r={node.r + 3.4}
+                      fill="none"
+                      stroke="rgba(227, 161, 95, 0.62)"
+                      strokeWidth={0.9}
+                      strokeDasharray="2 2.4"
+                    />
+                    <circle
+                      cx={node.x.toFixed(1)}
+                      cy={node.y.toFixed(1)}
+                      r={node.r}
+                      fill="#e3a15f"
+                    />
+                  </>
+                ) : (
+                  <circle
+                    cx={node.x.toFixed(1)}
+                    cy={node.y.toFixed(1)}
+                    r={node.r}
+                    fill={
+                      node.kind === "orphan"
+                        ? "rgba(180, 186, 198, 0.68)"
+                        : "#d6d8df"
+                    }
+                  />
+                )}
+              </g>
+            ))}
+          </g>
+        </svg>
 
-            <div
-              role="tablist"
-              aria-label="Memory lifecycle beats"
-              className="flex shrink-0 items-center gap-3.5 sm:gap-5"
-            >
-              {BEATS.map((item, index) => {
-                const selected = index === beatIndex;
+        {/* Layer 1: Crisp floating focused orbital rings, Bezier paths, beads, and unboxed micro-labels */}
+        <svg
+          viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+          role="img"
+          aria-label={`Interactive memory orbital graph for ${moment.centerLabel}: live rule ${moment.liveRule} from ${moment.liveSource}, replacing superseded rule ${moment.supersededLabel}`}
+          className="relative size-full overflow-visible"
+        >
+          <defs>
+            <filter id="hero-glow-emerald" x="-120%" y="-120%" width="340%" height="340%">
+              <feGaussianBlur stdDeviation="4.2" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+            <radialGradient id="hero-hub-halo-emerald" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#10b981" stopOpacity="0.34" />
+              <stop offset="46%" stopColor="#10b981" stopOpacity="0.1" />
+              <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
+            </radialGradient>
+            <radialGradient id="hero-hub-halo-amber" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#e3a15f" stopOpacity="0.28" />
+              <stop offset="55%" stopColor="#e3a15f" stopOpacity="0.07" />
+              <stop offset="100%" stopColor="#e3a15f" stopOpacity="0" />
+            </radialGradient>
+            <radialGradient id="hero-bead-grad" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#ecfdf5" stopOpacity="1" />
+              <stop offset="40%" stopColor="#34d399" stopOpacity="0.92" />
+              <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+
+          {/* Ultra-thin concentric 1-hop & 2-hop orbital tracks */}
+          <g aria-hidden="true">
+            <circle
+              cx={CX}
+              cy={CY}
+              r={R1}
+              fill="none"
+              stroke="rgba(236, 235, 229, 0.135)"
+              strokeWidth={1}
+            />
+            <circle
+              cx={CX}
+              cy={CY}
+              r={R2}
+              fill="none"
+              stroke="rgba(236, 235, 229, 0.088)"
+              strokeWidth={0.9}
+              strokeDasharray="3 5"
+              className="hero-orbit-ring-spin"
+            />
+          </g>
+
+          {/* Curved Bezier spokes */}
+          <g key={`edges-${moment.id}`}>
+            {graph.edges.map((edge) => {
+              const isHoverEdge = hoveredEdgeIds.has(edge.id);
+
+              if (edge.role === "live") {
                 return (
-                  <button
-                    key={item.id}
-                    ref={(el) => {
-                      tabRefs.current[index] = el;
-                    }}
-                    id={`hero-ring-tab-${item.id}`}
-                    role="tab"
-                    type="button"
-                    aria-selected={selected}
-                    aria-controls="hero-ring-stage-panel"
-                    tabIndex={selected ? 0 : -1}
-                    onClick={() => selectBeat(index)}
-                    onKeyDown={(e) => onTabKeyDown(e, index)}
-                    className={`relative py-1 text-[12px] font-medium transition-colors focus-visible:outline-offset-4 ${
-                      selected
-                        ? "text-foreground"
-                        : "text-muted-foreground/70 hover:text-foreground/90"
-                    }`}
-                  >
-                    {item.label}
-                    {selected ? (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] overflow-hidden rounded-full bg-[var(--signal)]/30"
-                      >
-                        {reduceMotion ? (
-                          <span className="block h-full w-full bg-[var(--signal)]" />
-                        ) : (
-                          <span
-                            key={`progress-${item.id}-${cycleKey}-${replayNonce}`}
-                            onAnimationEnd={advanceBeat}
-                            style={{
-                              animationDuration: `${item.durationMs}ms`,
-                              animationPlayState: isPaused ? "paused" : "running",
-                            }}
-                            className="hero-ring-progress block h-full w-full bg-[var(--signal)]"
-                          />
-                        )}
-                      </span>
-                    ) : null}
-                  </button>
+                  <g key={edge.id}>
+                    <motion.path
+                      d={edge.d}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth={isHoverEdge ? 5.2 : 4.4}
+                      filter="url(#hero-glow-emerald)"
+                      initial={shouldAnimateEntrance ? { pathLength: 0, opacity: 0 } : false}
+                      animate={{ pathLength: 1, opacity: isHoverEdge ? 0.3 : 0.21 }}
+                      transition={{
+                        duration: 0.55,
+                        delay: edge.hop === 1 ? 0.16 : 0.34,
+                        ease: EASE,
+                      }}
+                    />
+                    <motion.path
+                      d={edge.d}
+                      fill="none"
+                      stroke="#34d399"
+                      strokeWidth={isHoverEdge ? 2.1 : 1.85}
+                      initial={shouldAnimateEntrance ? { pathLength: 0, opacity: 0 } : false}
+                      animate={{ pathLength: 1, opacity: 0.95 }}
+                      transition={{
+                        duration: 0.55,
+                        delay: edge.hop === 1 ? 0.16 : 0.34,
+                        ease: EASE,
+                      }}
+                    />
+                  </g>
                 );
-              })}
-            </div>
-          </div>
+              }
 
-          {/* Living Mini-Rings Visual Canvas (~225px tall) */}
-          <div
-            id="hero-ring-stage-panel"
-            role="tabpanel"
-            aria-labelledby={`hero-ring-tab-${beat.id}`}
-            className="relative h-[225px] w-full overflow-hidden bg-[#070a0f]/55 select-none"
-          >
-            {/* Whisper-quiet Cursor query pill on left edge during Recall */}
-            <AnimatePresence>
-              {isRecall ? (
-                <motion.div
-                  key="recall-query"
-                  initial={reduceMotion ? false : { opacity: 0, x: -6 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={reduceMotion ? undefined : { opacity: 0, x: -4 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.24, ease: EASE }}
-                  className="pointer-events-none absolute left-4 top-1/2 z-10 hidden -translate-y-1/2 items-center gap-2 rounded-full border border-[var(--border)]/85 bg-[#080b11]/90 px-3 py-1.5 backdrop-blur-sm md:flex"
-                >
-                  <span className="text-[var(--signal-strong)]">
-                    <AgentIcon id="cursor" />
-                  </span>
-                  <span className="whitespace-nowrap text-[11.5px] font-medium text-foreground/90">
-                    &ldquo;Can we deploy Friday?&rdquo;
-                  </span>
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
+              if (edge.role === "superseded") {
+                const baseOp = edge.hop === 1 ? 0.68 : 0.44;
+                return (
+                  <motion.path
+                    key={edge.id}
+                    d={edge.d}
+                    fill="none"
+                    stroke="#e3a15f"
+                    strokeWidth={edge.hop === 1 ? 1.35 : 1.05}
+                    strokeDasharray="4 4.5"
+                    initial={shouldAnimateEntrance ? { opacity: 0 } : false}
+                    animate={{ opacity: isHoverEdge ? Math.min(1, baseOp + 0.24) : baseOp }}
+                    transition={{
+                      duration: 0.45,
+                      delay: edge.hop === 1 ? 0.2 : 0.3,
+                      ease: EASE,
+                    }}
+                  />
+                );
+              }
 
-            {/* Floating Answer Callout in dedicated right-side breathing room */}
-            <AnimatePresence>
-              {showAnswerCallout ? (
-                <motion.div
-                  key="recall-answer"
-                  initial={reduceMotion ? false : { opacity: 0, x: 8, scale: 0.98 }}
-                  animate={{ opacity: 1, x: 0, scale: 1 }}
-                  exit={reduceMotion ? undefined : { opacity: 0, x: 4 }}
+              const baseOp = edge.hop === 1 ? 0.18 : 0.11;
+              return (
+                <motion.path
+                  key={edge.id}
+                  d={edge.d}
+                  fill="none"
+                  stroke={isHoverEdge ? "#34d399" : "#ecebe5"}
+                  strokeWidth={isHoverEdge ? 1.35 : edge.hop === 1 ? 1.05 : 0.85}
+                  initial={shouldAnimateEntrance ? { opacity: 0 } : false}
+                  animate={{ opacity: isHoverEdge ? 0.68 : baseOp }}
+                  transition={{ duration: 0.35, ease: EASE }}
+                />
+              );
+            })}
+          </g>
+
+          {/* Gliding luminous emerald light beads along both live Bezier hops */}
+          <g aria-hidden="true">
+            <line
+              ref={(node) => {
+                bead1Ref.current.trail = node;
+              }}
+              x1={initP1Trail.x.toFixed(1)}
+              y1={initP1Trail.y.toFixed(1)}
+              x2={initP1.x.toFixed(1)}
+              y2={initP1.y.toFixed(1)}
+              stroke="#6ee7b7"
+              strokeWidth={2.5}
+              strokeLinecap="round"
+              opacity={0.72}
+              filter="url(#hero-glow-emerald)"
+            />
+            <circle
+              ref={(node) => {
+                bead1Ref.current.halo = node;
+              }}
+              cx={initP1.x.toFixed(1)}
+              cy={initP1.y.toFixed(1)}
+              r={9}
+              fill="url(#hero-bead-grad)"
+            />
+            <circle
+              ref={(node) => {
+                bead1Ref.current.core = node;
+              }}
+              cx={initP1.x.toFixed(1)}
+              cy={initP1.y.toFixed(1)}
+              r={2.8}
+              fill="#ecfdf5"
+            />
+
+            <line
+              ref={(node) => {
+                bead2Ref.current.trail = node;
+              }}
+              x1={initP2Trail.x.toFixed(1)}
+              y1={initP2Trail.y.toFixed(1)}
+              x2={initP2.x.toFixed(1)}
+              y2={initP2.y.toFixed(1)}
+              stroke="#6ee7b7"
+              strokeWidth={2.5}
+              strokeLinecap="round"
+              opacity={0.72}
+              filter="url(#hero-glow-emerald)"
+            />
+            <circle
+              ref={(node) => {
+                bead2Ref.current.halo = node;
+              }}
+              cx={initP2.x.toFixed(1)}
+              cy={initP2.y.toFixed(1)}
+              r={9}
+              fill="url(#hero-bead-grad)"
+            />
+            <circle
+              ref={(node) => {
+                bead2Ref.current.core = node;
+              }}
+              cx={initP2.x.toFixed(1)}
+              cy={initP2.y.toFixed(1)}
+              r={2.8}
+              fill="#ecfdf5"
+            />
+          </g>
+
+          {/* Focused Orbital Nodes */}
+          <g key={`nodes-${moment.id}`}>
+            {graph.nodes.map((node, idx) => {
+              const isHovered = hoveredNodeId === node.id;
+              const bloomDelay =
+                node.ring === 0 ? 0 : node.ring === 1 ? 0.05 + idx * 0.022 : 0.14 + (idx % 6) * 0.024;
+
+              return (
+                <motion.g
+                  key={node.id}
+                  onMouseEnter={() => setHoveredNodeId(node.id)}
+                  onMouseLeave={() => setHoveredNodeId((prev) => (prev === node.id ? null : prev))}
+                  className="cursor-pointer"
+                  initial={
+                    shouldAnimateEntrance
+                      ? { opacity: 0, scale: 0.72 }
+                      : false
+                  }
+                  animate={{ opacity: 1, scale: isHovered ? 1.12 : 1 }}
                   transition={{
-                    duration: reduceMotion ? 0 : 0.28,
-                    delay: reduceMotion ? 0 : 0.26,
+                    duration: shouldAnimateEntrance ? 0.42 : 0.18,
+                    delay: shouldAnimateEntrance ? bloomDelay : 0,
                     ease: EASE,
                   }}
-                  className="pointer-events-none absolute right-5 top-1/2 z-10 hidden w-[232px] -translate-y-1/2 md:block"
+                  style={{ transformOrigin: `${node.x}px ${node.y}px` }}
                 >
-                  <div className="rounded-[10px] border border-[var(--signal)]/30 bg-[#08120f]/92 px-3.5 py-2.5 text-left backdrop-blur-md shadow-[0_14px_34px_-16px_rgba(16,185,129,0.28)]">
-                    <div className="flex items-center gap-1.5">
-                      <Check
-                        className="size-3.5 shrink-0 text-[var(--signal-strong)]"
-                        strokeWidth={2.4}
-                        aria-hidden="true"
+                  {node.role === "center" ? (
+                    <>
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={26}
+                        fill="url(#hero-hub-halo-emerald)"
+                        className="hero-orbit-hub-breathe"
                       />
-                      <span className="text-[13px] font-medium tracking-[-0.01em] text-foreground">
-                        Freeze Thu 6pm
-                      </span>
-                    </div>
-                    <p className="mt-1 pl-5 text-[11px] leading-snug text-muted-foreground">
-                      From eng sync · skipped old Fri 5pm rule
-                    </p>
-                  </div>
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={14.5}
+                        fill="rgba(6, 7, 10, 0.72)"
+                        stroke="rgba(16, 185, 129, 0.48)"
+                        strokeWidth={1.1}
+                      />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={7.1}
+                        fill="#10b981"
+                        filter="url(#hero-glow-emerald)"
+                      />
+                      <circle cx={node.x} cy={node.y} r={3} fill="#ecfdf5" />
+                    </>
+                  ) : node.role === "superseded" ? (
+                    <>
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={(node.ring === 1 ? 5.1 : 3.7) + 11}
+                        fill="url(#hero-hub-halo-amber)"
+                      />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={(node.ring === 1 ? 5.1 : 3.7) + 5.1}
+                        fill="rgba(6, 7, 10, 0.68)"
+                        stroke="#e3a15f"
+                        strokeWidth={1.25}
+                        strokeDasharray="2.4 3.0"
+                        opacity={node.ring === 1 ? 0.92 : 0.66}
+                      />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={node.ring === 1 ? 5.1 : 3.7}
+                        fill="#e3a15f"
+                        opacity={node.ring === 1 ? 0.95 : 0.74}
+                      />
+                    </>
+                  ) : node.role === "live" ? (
+                    <>
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={(node.ring === 1 ? 5.5 : 4.8) + 13}
+                        fill="url(#hero-hub-halo-emerald)"
+                      />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={(node.ring === 1 ? 5.5 : 4.8) + 4.4}
+                        fill="rgba(6, 7, 10, 0.66)"
+                        stroke="rgba(52, 211, 153, 0.72)"
+                        strokeWidth={1.15}
+                      />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={node.ring === 1 ? 5.5 : 4.8}
+                        fill="#34d399"
+                        filter="url(#hero-glow-emerald)"
+                      />
+                      <circle cx={node.x} cy={node.y} r={2.1} fill="#ecfdf5" />
+                    </>
+                  ) : (
+                    <>
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={(node.ring === 1 ? 4.3 : 3.1) + 3.2}
+                        fill="rgba(6, 7, 10, 0.68)"
+                        stroke={
+                          isHovered
+                            ? "rgba(52, 211, 153, 0.72)"
+                            : node.ring === 1
+                              ? "rgba(236, 235, 229, 0.28)"
+                              : "rgba(236, 235, 229, 0.16)"
+                        }
+                        strokeWidth={isHovered ? 1.15 : 0.9}
+                      />
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={node.ring === 1 ? 4.3 : 3.1}
+                        fill={
+                          isHovered
+                            ? "#ecfdf5"
+                            : node.ring === 1
+                              ? "#e8e6df"
+                              : "rgba(216, 218, 224, 0.84)"
+                        }
+                      />
+                    </>
+                  )}
+                  {/* Generous invisible hit area for serene pointer hover */}
+                  <circle cx={node.x} cy={node.y} r={16} fill="transparent" />
+                </motion.g>
+              );
+            })}
+          </g>
 
-            {/* Compact mobile/small-tablet recall readout so narrow screens stay overlap-free */}
-            <AnimatePresence>
-              {showAnswerCallout ? (
-                <motion.div
-                  key="recall-answer-mobile"
-                  initial={reduceMotion ? false : { opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={reduceMotion ? undefined : { opacity: 0, y: 4 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.24, delay: reduceMotion ? 0 : 0.26, ease: EASE }}
-                  className="pointer-events-none absolute inset-x-3 bottom-2.5 z-10 flex items-center justify-center md:hidden"
-                >
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--signal)]/35 bg-[#08120f]/92 px-3 py-1 text-[11.5px] backdrop-blur-sm">
-                    <Check
-                      className="size-3 shrink-0 text-[var(--signal-strong)]"
-                      strokeWidth={2.4}
-                      aria-hidden="true"
-                    />
-                    <span className="font-medium text-foreground">Freeze Thu 6pm</span>
-                    <span className="text-muted-foreground">· skipped Fri 5pm</span>
-                  </div>
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
-
-            {/* Concentric Rings SVG */}
-            <svg
-              key={`rings-svg-${cycleKey}`}
-              viewBox="0 0 760 225"
-              preserveAspectRatio="xMidYMid meet"
-              role="img"
-              aria-label="Interactive concentric memory ring showing agents saving, connecting, superseding, and hopping across linked decisions"
-              className="block h-full w-full"
+          {/* Whisper-quiet Unboxed Floating Micro-Labels (ZERO boxes, ZERO borders!) */}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.g
+              key={`labels-${moment.id}`}
+              initial={reduceMotion ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={reduceMotion ? undefined : { opacity: 0 }}
+              transition={{ duration: reduceMotion ? 0 : 0.28, ease: EASE }}
             >
-              <defs>
-                <radialGradient id="hero-ring-ambient" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#10b981" stopOpacity="0.14" />
-                  <stop offset="52%" stopColor="#10b981" stopOpacity="0.035" />
-                  <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
-                </radialGradient>
-                <radialGradient id="hero-ring-hub-core" cx="45%" cy="40%" r="60%">
-                  <stop offset="0%" stopColor="#34d399" stopOpacity="0.34" />
-                  <stop offset="100%" stopColor="#091310" stopOpacity="0.96" />
-                </radialGradient>
-                <linearGradient
-                  id="hero-ring-supersede-grad"
-                  x1="377"
-                  y1="32"
-                  x2="417"
-                  y2="89"
-                  gradientUnits="userSpaceOnUse"
+              {/* 1. Center hub anchor label beneath focal star */}
+              <text
+                x={centerNode.x}
+                y={centerNode.y + 30}
+                textAnchor="middle"
+                fill="rgba(232, 230, 223, 0.86)"
+                fontSize={12.5}
+                fontWeight={480}
+                letterSpacing="-0.01em"
+                className="hero-orbit-label"
+              >
+                {moment.centerLabel}
+              </text>
+
+              {/* 2. Unboxed floating emerald live-rule label above-right of live2 */}
+              <line
+                x1={live2Node.x + 1}
+                y1={live2Node.y - 14}
+                x2={live2Node.x + 1}
+                y2={liveTagY + 7}
+                stroke="rgba(52, 211, 153, 0.42)"
+                strokeWidth={0.9}
+              />
+              <circle
+                cx={liveTagX - 10}
+                cy={liveTagY - 4}
+                r={2.5}
+                fill="#34d399"
+                filter="url(#hero-glow-emerald)"
+              />
+              <text
+                x={liveTagX}
+                y={liveTagY}
+                textAnchor="start"
+                fontSize={12.5}
+                letterSpacing="-0.01em"
+                className="hero-orbit-label"
+              >
+                <tspan fill="#ecfdf5" fontWeight={500}>
+                  {moment.liveRule}
+                </tspan>
+                <tspan fill="rgba(148, 158, 172, 0.8)" fontWeight={400}>
+                  {` · ${moment.liveSource}`}
+                </tspan>
+              </text>
+
+              {/* 3. Struck-through warm amber micro-label beside superseded star */}
+              <StruckAmberLabel
+                x={supLabelX}
+                y={supLabelY}
+                text={moment.supersededLabel}
+              />
+
+              {/* Subtle unboxed tag on hover over superseded node */}
+              {hoveredNode && hoveredNode.id === "sup1" ? (
+                <text
+                  x={supLabelX}
+                  y={supLabelY + 13}
+                  textAnchor="start"
+                  fill="rgba(227, 161, 95, 0.68)"
+                  fontSize={10}
+                  className="hero-orbit-label-mono"
                 >
-                  <stop offset="0%" stopColor="#e3a15f" stopOpacity="0.72" />
-                  <stop offset="100%" stopColor="#34d399" stopOpacity="0.88" />
-                </linearGradient>
-                <filter id="hero-ring-glow" x="-60%" y="-60%" width="220%" height="220%">
-                  <feGaussianBlur stdDeviation="2.4" result="blur" />
-                  <feMerge>
-                    <feMergeNode in="blur" />
-                    <feMergeNode in="SourceGraphic" />
-                  </feMerge>
-                </filter>
-              </defs>
-
-              {/* Soft ambient emerald nebula centered on the rings */}
-              <circle cx={CX} cy={CY} r={146} fill="url(#hero-ring-ambient)" />
-
-              {/* Subtle dashed concentric guide rings */}
-              <g className="hero-ring-orbit-slow" aria-hidden="true">
-                <circle
-                  cx={CX}
-                  cy={CY}
-                  r={R1}
-                  fill="none"
-                  stroke="rgba(242,241,236,0.085)"
-                  strokeWidth={1}
-                  strokeDasharray="2.5 5.5"
-                />
-                <circle
-                  cx={CX}
-                  cy={CY}
-                  r={R2}
-                  fill="none"
-                  stroke="rgba(242,241,236,0.065)"
-                  strokeWidth={1}
-                  strokeDasharray="3 6.5"
-                />
-              </g>
-
-              {/* Faint left entry tether from Cursor query pill into Hub during Recall */}
-              {isRecall ? (
-                <motion.line
-                  x1={198}
-                  y1={CY}
-                  x2={CX - 12}
-                  y2={CY}
-                  stroke="#34d399"
-                  strokeWidth={1.15}
-                  strokeDasharray="3 4.5"
-                  className="hidden md:block"
-                  initial={reduceMotion ? false : { opacity: 0, pathLength: 0 }}
-                  animate={{ opacity: 0.42, pathLength: 1 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.3, ease: EASE }}
-                />
+                  replaced
+                </text>
               ) : null}
 
-              {/* Base Constellation Edges */}
-              <g>
-                {EDGES.map((edge) => {
-                  if (edge.appearAt > beatIndex) return null;
-                  const geom = EDGE_GEOM[edge.id];
-                  const isOldRuleEdge = edge.kind === "old-rule";
-                  const isNewRuleEdge = edge.kind === "new-rule";
-                  const isSupersedeArc = edge.kind === "supersede";
-                  const isHoverLinked = hoveredEdgeIds.has(edge.id);
+              {/* Interactive unboxed floating label for any hovered non-primary ring node */}
+              {hoveredNode &&
+              hoveredNode.id !== "center" &&
+              hoveredNode.id !== "live2" &&
+              hoveredNode.id !== "sup1" ? (() => {
+                const pos = getHoverLabelPos(hoveredNode);
+                const color =
+                  hoveredNode.role === "superseded"
+                    ? "rgba(227, 161, 95, 0.9)"
+                    : hoveredNode.role === "live"
+                      ? "#ecfdf5"
+                      : "#ecebe5";
+                return (
+                  <text
+                    x={pos.x}
+                    y={pos.y}
+                    textAnchor={pos.anchor}
+                    fill={color}
+                    fontSize={12}
+                    fontWeight={480}
+                    letterSpacing="-0.01em"
+                    className="hero-orbit-label"
+                  >
+                    {hoveredNode.label}
+                  </text>
+                );
+              })() : null}
+            </motion.g>
+          </AnimatePresence>
+        </svg>
+      </div>
 
-                  let stroke = "rgba(242,241,236,0.16)";
-                  let strokeWidth = 1.1;
-                  let opacity = 0.72;
-                  let dashArray: string | undefined;
-
-                  if (beatIndex === 0 && (edge.id === "hub-deploys" || isOldRuleEdge)) {
-                    stroke = "#34d399";
-                    strokeWidth = 1.45;
-                    opacity = 0.72;
-                  } else if (beatIndex === 1 && edge.id === "policies-eng") {
-                    stroke = "#34d399";
-                    strokeWidth = 1.35;
-                    opacity = 0.6;
-                  } else if (isOldRuleEdge && isUpdateOrLater) {
-                    stroke = "#e3a15f";
-                    strokeWidth = 1.25;
-                    dashArray = "3 3.5";
-                    opacity = isRecall ? 0.38 : 0.62;
-                  } else if (isSupersedeArc) {
-                    stroke = "url(#hero-ring-supersede-grad)";
-                    strokeWidth = 1.25;
-                    dashArray = "2.5 3.5";
-                    opacity = isRecall ? 0.25 : 0.85;
-                  } else if (isNewRuleEdge && beatIndex === 2) {
-                    stroke = "#34d399";
-                    strokeWidth = 1.55;
-                    opacity = 0.85;
-                  }
-
-                  if (isRecall && !isOldRuleEdge && !isSupersedeArc) {
-                    opacity = edge.recallHop !== undefined ? 0.26 : 0.16;
-                  }
-
-                  if (isHoverLinked) {
-                    stroke = isOldRuleEdge && isUpdateOrLater ? "#e3a15f" : "#34d399";
-                    strokeWidth = 1.5;
-                    opacity = 0.88;
-                  }
-
-                  return (
-                    <motion.path
-                      key={edge.id}
-                      d={geom.d}
-                      fill="none"
-                      stroke={stroke}
-                      strokeWidth={strokeWidth}
-                      strokeLinecap="round"
-                      strokeDasharray={dashArray}
-                      initial={
-                        reduceMotion
-                          ? false
-                          : { pathLength: 0, opacity: 0 }
-                      }
-                      animate={{ pathLength: 1, opacity }}
-                      transition={{
-                        pathLength: {
-                          duration: reduceMotion ? 0 : 0.44,
-                          delay: reduceMotion ? 0 : edge.drawDelay,
-                          ease: EASE,
-                        },
-                        opacity: {
-                          duration: reduceMotion ? 0 : 0.28,
-                          delay: reduceMotion ? 0 : edge.drawDelay * 0.5,
-                        },
-                        stroke: { duration: reduceMotion ? 0 : 0.28 },
-                      }}
-                    />
-                  );
-                })}
-              </g>
-
-              {/* Luminous Recall Hop Beams + Travelling Pulse Beads */}
-              {isRecall ? (
-                <g aria-hidden="true">
-                  {RECALL_HOP_EDGES.map((edge) => {
-                    const hopNum = edge.recallHop!;
-                    if (effectiveHop < hopNum) return null;
-                    const geom = EDGE_GEOM[edge.id];
-                    const isCurrentHop = !reduceMotion && effectiveHop === hopNum;
-
-                    return (
-                      <g key={`recall-hop-${edge.id}-${replayNonce}`}>
-                        <motion.path
-                          d={geom.d}
-                          fill="none"
-                          stroke="#34d399"
-                          strokeWidth={2.2}
-                          strokeLinecap="round"
-                          filter="url(#hero-ring-glow)"
-                          initial={reduceMotion ? false : { pathLength: 0, opacity: 0.4 }}
-                          animate={{ pathLength: 1, opacity: 0.95 }}
-                          transition={{
-                            duration: reduceMotion ? 0 : 0.34,
-                            ease: EASE,
-                          }}
-                        />
-
-                        {isCurrentHop ? (
-                          <motion.g
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: [0, 1, 1, 0] }}
-                            transition={{ duration: 0.36, times: [0, 0.12, 0.85, 1] }}
-                          >
-                            <motion.circle
-                              r={6.5}
-                              fill="#10b981"
-                              fillOpacity={0.34}
-                              initial={{ cx: geom.xs[0], cy: geom.ys[0] }}
-                              animate={{ cx: geom.xs, cy: geom.ys }}
-                              transition={{ duration: 0.34, ease: EASE }}
-                            />
-                            <motion.circle
-                              r={3}
-                              fill="#a7f3d0"
-                              filter="url(#hero-ring-glow)"
-                              initial={{ cx: geom.xs[0], cy: geom.ys[0] }}
-                              animate={{ cx: geom.xs, cy: geom.ys }}
-                              transition={{ duration: 0.34, ease: EASE }}
-                            />
-                          </motion.g>
-                        ) : null}
-                      </g>
-                    );
-                  })}
-                </g>
-              ) : null}
-
-              {/* Constellation Nodes */}
-              <g>
-                {NODES.map((node) => {
-                  if (node.appearAt > beatIndex) return null;
-                  const isHub = node.id === "hub";
-                  const isFri = node.id === "fri-5pm";
-                  const isThu = node.id === "thu-6pm";
-                  const isDeploys = node.id === "deploys";
-                  const isEngSync = node.id === "eng-sync";
-                  const isHovered = hoveredNodeId === node.id;
-
-                  const hopStep = RECALL_NODE_HOP[node.id];
-                  const isOnRecallPath = hopStep !== undefined;
-                  const isHopLit = isRecall && isOnRecallPath && effectiveHop >= hopStep;
-                  const isSupersededFri = isFri && isUpdateOrLater;
-
-                  // Node opacity dimming during Recall so traversal path pops unmistakably
-                  let nodeOpacity = 1;
-                  if (isRecall) {
-                    if (isHopLit) {
-                      nodeOpacity = 1;
-                    } else if (isSupersededFri) {
-                      nodeOpacity = 0.5;
-                    } else if (isOnRecallPath) {
-                      nodeOpacity = 0.42;
-                    } else {
-                      nodeOpacity = 0.22;
-                    }
-                  }
-                  if (isHovered) nodeOpacity = 1;
-
-                  // Radius & colors
-                  const baseRadius = isHub
-                    ? 8.5
-                    : node.isKey
-                      ? 5.2
-                      : node.ring === 1
-                        ? 3.8
-                        : 3.1;
-                  const r = isHovered ? baseRadius + 1.1 : baseRadius;
-
-                  let fill = node.ring === 1 ? "#111b22" : "#0e141c";
-                  let stroke =
-                    node.ring === 1 ? "rgba(242,241,236,0.34)" : "rgba(242,241,236,0.22)";
-                  let coreDotFill: string | null = null;
-                  let showEmeraldAccent = false;
-
-                  if (isHub) {
-                    fill = "url(#hero-ring-hub-core)";
-                    stroke = isHopLit ? "#6ee7b7" : "#34d399";
-                    coreDotFill = "#34d399";
-                  } else if (isSupersededFri) {
-                    fill = "#19130d";
-                    stroke = "#e3a15f";
-                    coreDotFill = "#e3a15f";
-                  } else if (
-                    isHopLit ||
-                    (beatIndex === 0 && (isDeploys || isFri)) ||
-                    (beatIndex === 1 && isEngSync) ||
-                    (beatIndex === 2 && isThu)
-                  ) {
-                    fill = "#0a1f18";
-                    stroke = "#34d399";
-                    coreDotFill = "#6ee7b7";
-                    showEmeraldAccent = true;
-                  } else if (node.isKey) {
-                    fill = "#0c1714";
-                    stroke = "rgba(52,211,153,0.58)";
-                    coreDotFill = "#34d399";
-                  }
-
-                  if (isHovered && !isSupersededFri) {
-                    stroke = "#6ee7b7";
-                    if (!isHub) fill = "#0c221b";
-                  }
-
-                  // Arrival ripple ring triggers
-                  const showArrivalRipple =
-                    !reduceMotion &&
-                    ((beatIndex === 0 && (isHub || isDeploys || isFri)) ||
-                      (beatIndex === 1 && isEngSync) ||
-                      (beatIndex === 2 && isThu) ||
-                      (isRecall && isHopLit));
-
-                  const rippleDelay = isRecall
-                    ? hopStep === 0
-                      ? "0ms"
-                      : "220ms"
-                    : `${Math.round(node.popDelay * 1000)}ms`;
-
-                  const rippleKey = isRecall
-                    ? `ripple-${node.id}-recall-${hopStep}-${replayNonce}`
-                    : `ripple-${node.id}-beat-${beatIndex}-${cycleKey}`;
-
-                  return (
-                    <g
-                      key={node.id}
-                      transform={`translate(${node.x}, ${node.y})`}
-                      onMouseEnter={() => setHoveredNodeId(node.id)}
-                      onMouseLeave={() =>
-                        setHoveredNodeId((curr) => (curr === node.id ? null : curr))
-                      }
-                      className="cursor-pointer"
-                    >
-                      {/* Generous invisible hit area for effortless hover inspection */}
-                      <circle r={14} fill="transparent" />
-
-                      <motion.g
-                        style={{ originX: "0px", originY: "0px" }}
-                        initial={reduceMotion ? false : { scale: 0, opacity: 0 }}
-                        animate={{ scale: 1, opacity: nodeOpacity }}
-                        transition={{
-                          scale: reduceMotion
-                            ? { duration: 0 }
-                            : { ...SPRING_POP, delay: node.popDelay },
-                          opacity: { duration: reduceMotion ? 0 : 0.25 },
-                        }}
-                      >
-                        {/* Hub ambient breathing aura */}
-                        {isHub ? (
-                          <circle
-                            cx={0}
-                            cy={0}
-                            r={16.5}
-                            fill="none"
-                            stroke="rgba(16,185,129,0.28)"
-                            strokeWidth={1}
-                            className="hero-ring-hub-breathe"
-                          />
-                        ) : null}
-
-                        {/* Expanding emerald arrival ripple ring */}
-                        {showArrivalRipple ? (
-                          <circle
-                            key={rippleKey}
-                            cx={0}
-                            cy={0}
-                            r={isHub ? 10 : 7}
-                            fill="none"
-                            stroke="#34d399"
-                            strokeWidth={1.3}
-                            style={{ animationDelay: rippleDelay }}
-                            className={
-                              isThu && beatIndex === 2
-                                ? "hero-ring-ripple-loop"
-                                : "hero-ring-ripple"
-                            }
-                          />
-                        ) : null}
-
-                        {/* Dotted amber halo wrapping superseded Fri 5pm */}
-                        {isSupersededFri ? (
-                          <motion.circle
-                            cx={0}
-                            cy={0}
-                            r={9.5}
-                            fill="none"
-                            stroke="#e3a15f"
-                            strokeWidth={1.15}
-                            strokeDasharray="2.2 2.4"
-                            style={{ originX: "0px", originY: "0px" }}
-                            initial={reduceMotion ? false : { scale: 0.7, opacity: 0 }}
-                            animate={{ scale: 1, opacity: isRecall ? 0.55 : 0.85 }}
-                            transition={{ duration: reduceMotion ? 0 : 0.3, ease: EASE }}
-                          />
-                        ) : null}
-
-                        {/* Active node circle */}
-                        <circle
-                          r={r}
-                          fill={fill}
-                          stroke={stroke}
-                          strokeWidth={isHub || showEmeraldAccent || isHovered ? 1.55 : 1.2}
-                          filter={
-                            isHopLit || (isThu && beatIndex === 2) || isHub
-                              ? "url(#hero-ring-glow)"
-                              : undefined
-                          }
-                        />
-
-                        {/* Inner nucleus pinpoint */}
-                        {coreDotFill ? (
-                          <circle
-                            r={isHub ? 3 : 2}
-                            fill={coreDotFill}
-                            fillOpacity={isSupersededFri ? 0.75 : 0.95}
-                          />
-                        ) : null}
-                      </motion.g>
-                    </g>
-                  );
-                })}
-              </g>
-
-              {/* Strict Anti-Clutter Labels: only 2-4 beat-relevant labels + hovered node label */}
-              <g className="pointer-events-none">
-                {NODES.map((node) => {
-                  if (node.appearAt > beatIndex) return null;
-                  const isHovered = hoveredNodeId === node.id;
-                  const showForBeat = shouldShowBeatLabel(node.id, beatIndex);
-                  if (!showForBeat && !isHovered) return null;
-
-                  const isFri = node.id === "fri-5pm";
-                  const isThu = node.id === "thu-6pm";
-                  const isSupersededFri = isFri && isUpdateOrLater;
-                  const hopStep = RECALL_NODE_HOP[node.id];
-                  const isHopLit = isRecall && hopStep !== undefined && effectiveHop >= hopStep;
-
-                  let textFill = "rgba(242,241,236,0.88)";
-                  let labelOpacity = 1;
-
-                  if (isSupersededFri) {
-                    textFill = "#e3a15f";
-                    labelOpacity = isRecall && !isHovered ? 0.55 : 0.9;
-                  } else if (isHopLit || (isThu && beatIndex === 2) || (beatIndex === 0 && isFri)) {
-                    textFill = "#6ee7b7";
-                  } else if (isRecall && !isHovered) {
-                    labelOpacity = 0.45;
-                  }
-
-                  const lx = node.x + node.labelDx;
-                  const ly = node.y + node.labelDy;
-                  const pillW = Math.round(node.label.length * 6.5 + 14);
-                  const pillX =
-                    node.labelAnchor === "end"
-                      ? lx - pillW + 6
-                      : node.labelAnchor === "middle"
-                        ? lx - pillW / 2
-                        : lx - 6;
-
-                  return (
-                    <motion.g
-                      key={`label-${node.id}`}
-                      initial={reduceMotion ? false : { opacity: 0 }}
-                      animate={{ opacity: labelOpacity }}
-                      transition={{
-                        duration: reduceMotion ? 0 : 0.24,
-                        delay: reduceMotion || isHovered ? 0 : node.popDelay * 0.6,
-                      }}
-                    >
-                      {/* Clean obsidian backdrop pill when inspecting an ambient node on hover */}
-                      {isHovered && !showForBeat ? (
-                        <rect
-                          x={pillX}
-                          y={ly - 11.5}
-                          width={pillW}
-                          height={16}
-                          rx={4}
-                          fill="#080c12"
-                          fillOpacity={0.92}
-                          stroke="rgba(52,211,153,0.35)"
-                          strokeWidth={0.8}
-                        />
-                      ) : null}
-
-                      <text
-                        x={lx}
-                        y={ly}
-                        textAnchor={node.labelAnchor}
-                        fill={textFill}
-                        fontSize={11.5}
-                        fontWeight={isHopLit || isThu || isHovered ? 500 : 400}
-                        className="font-sans tracking-[-0.01em]"
-                      >
-                        {node.label}
-                      </text>
-
-                      {/* Crisp strikethrough over superseded Fri 5pm */}
-                      {isSupersededFri ? (
-                        <motion.line
-                          x1={lx - 1}
-                          y1={ly - 3.6}
-                          x2={lx + 42}
-                          y2={ly - 3.6}
-                          stroke="#e3a15f"
-                          strokeWidth={1.1}
-                          strokeOpacity={0.8}
-                          initial={reduceMotion ? false : { pathLength: 0 }}
-                          animate={{ pathLength: 1 }}
-                          transition={{ duration: reduceMotion ? 0 : 0.28, ease: EASE }}
-                        />
-                      ) : null}
-
-                      {/* Subtle "Replaced" micro-tag in Update beat */}
-                      {isFri && beatIndex === 2 ? (
-                        <motion.g
-                          initial={reduceMotion ? false : { opacity: 0, x: -3 }}
-                          animate={{ opacity: 1, x: 0 }}
-                          transition={{
-                            duration: reduceMotion ? 0 : 0.24,
-                            delay: reduceMotion ? 0 : 0.22,
-                            ease: EASE,
-                          }}
-                        >
-                          <rect
-                            x={lx + 47}
-                            y={ly - 11.5}
-                            width={52}
-                            height={15}
-                            rx={7.5}
-                            fill="rgba(227,161,95,0.12)"
-                            stroke="rgba(227,161,95,0.34)"
-                            strokeWidth={0.8}
-                          />
-                          <text
-                            x={lx + 73}
-                            y={ly - 1}
-                            textAnchor="middle"
-                            fill="#e3a15f"
-                            fontSize={9.5}
-                            fontWeight={500}
-                            className="font-sans"
-                          >
-                            Replaced
-                          </text>
-                        </motion.g>
-                      ) : null}
-                    </motion.g>
-                  );
-                })}
-              </g>
-            </svg>
-          </div>
-        </div>
-      </EdgeGlowFrame>
+      {/* Whisper-quiet unboxed moment switcher — pure hairline text, ZERO boxes or borders */}
+      <div
+        role="group"
+        aria-label="Example memory graphs"
+        className="mt-1 flex items-center justify-center gap-6 text-[11.5px] tracking-[-0.01em]"
+      >
+        {MOMENTS.map((item, idx) => {
+          const active = idx === momentIndex;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => selectMoment(idx)}
+              className={`inline-flex items-center gap-1.5 border-0 bg-transparent px-0.5 py-1 transition-colors focus-visible:outline-offset-4 ${
+                active
+                  ? "text-foreground/90"
+                  : "text-muted-foreground/55 hover:text-foreground/80"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`size-1.5 rounded-full transition-all duration-300 ${
+                  active
+                    ? "bg-[var(--signal-strong)] shadow-[0_0_8px_rgba(52,211,153,0.75)]"
+                    : "bg-foreground/20"
+                }`}
+              />
+              <span>{item.tabLabel}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
