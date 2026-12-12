@@ -9,6 +9,12 @@ export default defineConfig({
   // stylex first: it runs at enforce "pre" and strips types, leaving the JSX
   // for the react plugin exactly as it found it.
   plugins: [stylex(), react(), tailwindcss(), seo()],
+  build: {
+    // Emit .map files for PostHog error tracking; production Docker builds and CI
+    // run `posthog-cli sourcemap process --delete-after` to inject chunk IDs,
+    // upload maps, and strip .map files + sourceMappingURL comments before serving.
+    sourcemap: true,
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

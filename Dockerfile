@@ -12,13 +12,34 @@ RUN npm prune --omit=dev
 
 FROM node:22-slim AS web
 WORKDIR /app/web
-# Vite inlines this at build time; Railway passes service variables as build args.
+# Vite inlines these at build time; Railway passes service variables as build args.
 ARG VITE_CLERK_PUBLISHABLE_KEY
 ENV VITE_CLERK_PUBLISHABLE_KEY=$VITE_CLERK_PUBLISHABLE_KEY
+ARG VITE_POSTHOG_PROJECT_TOKEN
+ENV VITE_POSTHOG_PROJECT_TOKEN=$VITE_POSTHOG_PROJECT_TOKEN
+ARG VITE_POSTHOG_HOST
+ENV VITE_POSTHOG_HOST=$VITE_POSTHOG_HOST
+# Optional PostHog source-map upload during the production build so the shipped
+# JS chunks carry matching chunkId metadata and .map files are stripped before runtime.
+ARG POSTHOG_CLI_API_KEY
+ARG POSTHOG_CLI_PROJECT_ID
+ARG POSTHOG_CLI_HOST=https://us.posthog.com
+ARG RAILWAY_GIT_COMMIT_SHA
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web ./
 RUN npm run build
+RUN if [ -n "$POSTHOG_CLI_API_KEY" ] && [ -n "$POSTHOG_CLI_PROJECT_ID" ]; then \
+      set -- --directory ./dist --release-name trove-web --delete-after; \
+      if [ -n "$RAILWAY_GIT_COMMIT_SHA" ]; then \
+        set -- "$@" --release-version "$RAILWAY_GIT_COMMIT_SHA"; \
+      fi; \
+      POSTHOG_CLI_API_KEY="$POSTHOG_CLI_API_KEY" \
+      POSTHOG_CLI_PROJECT_ID="$POSTHOG_CLI_PROJECT_ID" \
+      npx --yes @posthog/cli@0.20.2 --host "$POSTHOG_CLI_HOST" sourcemap process "$@"; \
+    else \
+      find ./dist -name '*.map' -delete; \
+    fi
 
 FROM node:22-slim AS runtime
 LABEL org.opencontainers.image.source="https://github.com/anunay999/trove" \

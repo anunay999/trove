@@ -74,3 +74,20 @@ jobs:
 
       - name: Build web dashboard
         run: npm run web:build
+
+      - name: Upload PostHog source maps
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
+          POSTHOG_CLI_PROJECT_ID: ${{ secrets.POSTHOG_CLI_PROJECT_ID }}
+          POSTHOG_CLI_HOST: ${{ vars.POSTHOG_CLI_HOST }}
+        run: |
+          if [ -z "$POSTHOG_CLI_API_KEY" ] || [ -z "$POSTHOG_CLI_PROJECT_ID" ]; then
+            echo "Skipping PostHog source map upload (POSTHOG_CLI_API_KEY or POSTHOG_CLI_PROJECT_ID not set)."
+            exit 0
+          fi
+          npx --yes @posthog/cli@0.20.2 --host "${POSTHOG_CLI_HOST:-https://us.posthog.com}" sourcemap process \
+            --directory web/dist \
+            --release-name trove-web \
+            --release-version "${{ github.sha }}" \
+            --delete-after
