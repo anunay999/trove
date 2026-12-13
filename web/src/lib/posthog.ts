@@ -18,6 +18,7 @@ export function initPostHog(): void {
   if (posthog.__loaded) return
   posthog.init(token, {
     api_host: host,
+    ui_host: 'https://us.posthog.com',
     defaults: '2026-01-30',
     // Global handler: wraps window.onerror and unhandledrejection to send $exception events
     capture_exceptions: true,

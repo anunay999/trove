@@ -172,6 +172,7 @@ import { createMemoryRouter, liveOwnerForOperation, parseJsonOrThrow } from "./r
 import { createPolicyRouter } from "./routes/policy.js";
 import { createReceiptsRouter } from "./routes/receipts.js";
 import { createGraduatedSkillsRouter } from "./routes/skills.js";
+import { createPostHogProxyHandler } from "./routes/posthogProxy.js";
 import {
   InMemoryGraduatedSkillStore,
   PgGraduatedSkillStore,
@@ -712,10 +713,10 @@ export function createApp(deps: CreateAppDeps): Hono {
 // `tests/web-routes.test.ts`'s static route-table check (`^app\.`) keeps
 // verifying every route registered directly on `app` against DASHBOARD_PATHS.
 
-// Compress JSON API responses and static assets (skips SSE streams like /v1/graph-chat, /v1/events/stream and /mcp).
+// Compress JSON API responses and static assets (skips SSE streams and proxied PostHog payloads).
 app.use("*", async (context, next) => {
   const path = context.req.path;
-  if (path === "/v1/graph-chat" || path === "/v1/chat" || path === "/v1/events/stream" || path === "/mcp") {
+  if (path === "/v1/graph-chat" || path === "/v1/chat" || path === "/v1/events/stream" || path === "/mcp" || path.startsWith("/pulse/")) {
     return next();
   }
   return compressMiddleware(context, next);
@@ -1974,6 +1975,11 @@ app.put("/v1/admin/billing/users/:userId/overrides", async (context) => {
   const account = await billingStore.setLimitOverrides(context.req.param("userId"), input);
   return context.json({ account });
 });
+
+// First-party PostHog reverse proxy (events, logs, error tracking, and SDK assets).
+// Neutral path avoids tracker blockers dropping custom events, logs, and exceptions.
+app.use("/pulse/*", defaultApiBodyLimit);
+app.all("/pulse/*", createPostHogProxyHandler());
 
 // The companion skills, readable by URL so a user can hand an agent
 // "read https://mytrove.in/skills/trove-curate.md and follow it" instead of
