@@ -25,6 +25,7 @@ export default defineConfig({
       "/v1": "http://localhost:8787",
       "/health": "http://localhost:8787",
       "/skills": "http://localhost:8787",
+      "/pulse": "http://localhost:8787",
     },
   },
 });
