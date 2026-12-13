@@ -69,6 +69,21 @@ describe("PostHog reverse proxy (/pulse)", () => {
     assert.deepEqual(await res.json(), { status: 1 });
   });
 
+  it("rewrites /i/v0/e/ to /e/ in PostHog remote config and flags responses", async () => {
+    const fakeFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ analytics: { endpoint: "/i/v0/e/" }, flags: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+
+    const app = new Hono();
+    app.all("/pulse/*", createPostHogProxyHandler(fakeFetch));
+
+    const res = await app.request("https://app.mytrove.in/pulse/array/phc_test/config");
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { analytics: { endpoint: "/e/" }, flags: {} });
+  });
+
   it("rejects unsupported methods with 405", async () => {
     const app = new Hono();
     app.all("/pulse/*", createPostHogProxyHandler());
