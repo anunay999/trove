@@ -76,7 +76,19 @@ export function createPostHogProxyHandler(fetchImpl: typeof fetch = fetch) {
         }
       });
 
-      const responseBody = method === "HEAD" ? null : await upstream.arrayBuffer();
+      let responseBody: ArrayBuffer | string | null = method === "HEAD" ? null : await upstream.arrayBuffer();
+      const isConfigResponse =
+        responseBody !== null
+        && (reqUrl.pathname.startsWith(`${PROXY_PREFIX}/array/`) || reqUrl.pathname.startsWith(`${PROXY_PREFIX}/flags`));
+      if (isConfigResponse && responseBody instanceof ArrayBuffer) {
+        // PostHog remote config directs posthog-js to switch capture from /e/ to /i/v0/e/,
+        // which EasyPrivacy blocks by path rule even on first-party proxies. Keeping /e/
+        // preserves full event, exception, and custom event delivery.
+        const text = new TextDecoder().decode(responseBody);
+        if (text.includes('"/i/v0/e/"')) {
+          responseBody = text.replaceAll('"/i/v0/e/"', '"/e/"');
+        }
+      }
       return new Response(responseBody, {
         status: upstream.status,
         headers: responseHeaders,
