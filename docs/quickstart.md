@@ -1,130 +1,254 @@
-# Quick start
+# Quickstart
 
-Get Trove running locally, generate a key, connect your agents, and import your notes. For the hosted service (mytrove.in) you can skip to [Connect your agents](#connect-your-agents) and use your dashboard API key.
+Get Trove running in 60 seconds, store and query your first cited memories, and connect your AI agent or the built-in Web UI.
 
-## Run it locally
+> **Using the hosted service at [mytrove.in](https://mytrove.in)?** Sign in, create an API key on the **API keys** page, and jump straight to [Step 4: Connect via MCP or Web UI](#step-4-connect-via-mcp-or-web-ui).
 
-### Option 1: Docker (fastest way to self-host)
+---
 
-Requirements: Docker (multi-arch `linux/amd64` and `linux/arm64` images are published at `ghcr.io/anunay999/trove`).
+## Step 1: Run Trove with Docker (60 seconds)
 
-**Persistent self-host (Trove + Postgres/pgvector):**
+Trove ships as one multi-arch (`linux/amd64`, `linux/arm64`) image containing both the API and the Web UI.
+
+### Persistent self-host (recommended — Trove + Postgres/pgvector)
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compose.selfhost.yml && docker compose -f docker-compose.selfhost.yml up -d
+curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compose.selfhost.yml && \
+  docker compose -f docker-compose.selfhost.yml up -d
 ```
 
-Open **http://127.0.0.1:8787** — Trove automatically bootstraps the schema and applies migrations on first start, binds only to `127.0.0.1`, and opts into localhost-only unauthenticated mode (`TROVE_ALLOW_UNAUTHENTICATED=1`) for zero-friction local use. Before exposing it beyond localhost, remove `TROVE_ALLOW_UNAUTHENTICATED` (or set it to `0`), generate a token (`openssl rand -hex 16`), and uncomment `TROVE_SERVICE_TOKENS` in `docker-compose.selfhost.yml`.
+Verify it is ready:
 
-**Zero-DB tryout (ephemeral in-memory store, localhost-only):**
+```bash
+curl http://127.0.0.1:8787/ready
+```
+
+Open **http://127.0.0.1:8787** in your browser. On first boot, Trove automatically creates the schema, applies migrations, binds only to `127.0.0.1`, and starts in localhost-only unauthenticated mode (`TROVE_ALLOW_UNAUTHENTICATED=1`).
+
+> **Before exposing Trove outside localhost** (LAN, Tailscale, or a reverse proxy), set `TROVE_ALLOW_UNAUTHENTICATED=0` and enable either static bearer tokens (`TROVE_SERVICE_TOKENS`) or multi-tenant Clerk auth. See [docs/deployment.md](deployment.md).
+
+<details>
+<summary>Other ways to run locally (zero-DB tryout or from source)</summary>
+
+**Zero-DB tryout (ephemeral in-memory graph, localhost-only):**
 
 ```bash
 docker run --rm -p 127.0.0.1:8787:8787 -e TROVE_ALLOW_UNAUTHENTICATED=1 ghcr.io/anunay999/trove
 ```
 
-### Option 2: From source (development)
-
-Requirements: Node 22+, Docker.
+**From source (Node 22+ and Docker):**
 
 ```bash
 git clone https://github.com/anunay999/trove.git && cd trove
-npm install                 # installs the server AND the web dashboard
-cp .env.example .env        # sane local defaults (Postgres on :5433)
-npm run setup               # starts Postgres, applies schema + migrations
+npm install                 # installs server + web dashboard
+cp .env.example .env        # local defaults (Postgres on :5433, dev auth disabled)
+npm run setup               # starts Postgres + applies schema & migrations
 npm run web:build && npm start
+# → dashboard & API at http://localhost:8787
 ```
 
-Open **http://localhost:8787** — the dashboard is served by the API. With no tokens configured, local dev runs with auth disabled and needs no key.
+</details>
 
-That's it. `npm install` pulls in the web app's dependencies too (via a postinstall step), and `npm run setup` bundles the database bootstrap, so there's nothing else to wire up. If you skip the `.env` copy, set `DATABASE_URL` in your shell instead.
+---
 
-## Generate an API key
+## Step 2: Optional — Add an OpenAI / LLM Key
 
-Two ways to get a credential:
+Keyword search, regex `grep`, metadata filtering, and graph traversal work out of the box with **zero API keys**.
 
-- **Hosted:** sign in at [mytrove.in](https://mytrove.in) and create a scoped key on the **API keys** page — it's copyable and you pick its permissions.
-- **Self-hosted service tokens:** put scoped bearer tokens in `.env` (copy `.env.example` first):
+To also enable **semantic vector search**, **Graph Chat**, **recall reranking**, and **write-time reconciliation**, uncomment `OPENAI_API_KEY` in `docker-compose.selfhost.yml` (or `.env`) and restart:
+
+```yaml
+OPENAI_API_KEY: "sk-..."
+```
+
+- **Want semantic search only (no LLM spend)?** Set `TROVE_EMBEDDING_API_KEY=sk-...` instead of `OPENAI_API_KEY`.
+- **Using Ollama, vLLM, DeepSeek, OpenRouter, or Baseten?** Copy-paste recipes are in [docs/deployment.md](deployment.md#3-copy-paste-ai--embeddings-recipes).
+
+A built-in background worker automatically embeds new writes every 30 seconds — nothing extra to schedule.
+
+---
+
+## Step 3: Store & Query Your First Memories
+
+Try the core workflow directly against `http://127.0.0.1:8787`. *(If you enabled bearer auth, add `-H "Authorization: Bearer <your-token>"` to each request.)*
+
+### 1. Ingest a raw source with `metadata`
+
+`POST /v1/ingest` saves the original document and splits it into addressable text units you can cite later:
 
 ```bash
-openssl rand -hex 16   # e.g. 9f2c...
+curl -s http://127.0.0.1:8787/v1/ingest \
+  -H "Content-Type: application/json" \
+  -d '{
+    "kind": "file",
+    "title": "Refund Policy",
+    "uri": "file:///docs/refund-policy.md",
+    "contentText": "# Refund Policy\n\nCustomers can request a full refund within 14 days of purchase. Annual plans are prorated after 14 days.",
+    "metadata": {
+      "project": "billing",
+      "filename": "refund-policy.md"
+    }
+  }'
 ```
+
+### 2. Save a distilled memory with `remember`, `metadata`, and a citation
+
+`POST /v1/remember` creates (or updates, on exact title/slug match) a clean memory node. Passing a `quote` from your ingested source automatically links the memory to the exact text unit:
 
 ```bash
-# .env — format: token|actor-name|scopes  (separate multiple tokens with ;)
-TROVE_SERVICE_TOKENS='trove_9f2c...|my-agent|graph:read,graph:write,graph:export'
+curl -s http://127.0.0.1:8787/v1/remember \
+  -H "Content-Type: application/json" \
+  -d '{
+    "title": "Refund window is 14 days",
+    "type": "decision",
+    "summary": "Full refunds are available within 14 days of purchase; annual plans prorate after that.",
+    "content": "Customers can request a full refund within 14 days of purchase. After 14 days, annual plans are prorated.",
+    "metadata": {
+      "project": "billing",
+      "owner": "support"
+    },
+    "evidence": [
+      { "quote": "Customers can request a full refund within 14 days of purchase." }
+    ]
+  }'
 ```
 
-| Scope | Tools it unlocks |
-|---|---|
-| `graph:read` | `recall`, `grep`, `read` + stats/dashboard |
-| `graph:write` | `remember`, `connect`, `forget`, `ingest`, `annotate`, views |
-| `graph:export` | `export_obsidian` and markdown exports |
-| `graph:admin` | everything, including `jobs`/`lint` and maintenance |
+### 3. Recall with a `metadata` filter & inline `sources` provenance
 
-Restart the server and every request now needs `Authorization: Bearer <token>`. The dashboard prompts for the key on first load and remembers it.
+`POST /v1/recall` builds a token-budgeted context pack, filters results by `metadata`, and hydrates a `sources` map inline so you get the source title, URI, and filename without a second API call:
 
-## Connect your agents
+```bash
+curl -s http://127.0.0.1:8787/v1/recall \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "What is our refund policy?",
+    "metadata": { "project": "billing" }
+  }'
+```
 
-**Claude Code / Claude Desktop (hosted or local HTTP):**
+Example response (abbreviated):
+
+```json
+{
+  "context": "## Refund window is 14 days [decision]\nCustomers can request a full refund within 14 days...\nEvidence: [source:9c2a...] (Refund Policy — file:///docs/refund-policy.md)",
+  "atoms": [
+    {
+      "node": { "slug": "refund-window-is-14-days", "title": "Refund window is 14 days", "type": "decision" },
+      "provenance": "grounded"
+    }
+  ],
+  "sources": {
+    "9c2a...": {
+      "id": "9c2a...",
+      "kind": "file",
+      "title": "Refund Policy",
+      "uri": "file:///docs/refund-policy.md",
+      "metadata": { "project": "billing", "filename": "refund-policy.md" }
+    }
+  }
+}
+```
+
+---
+
+## Step 4: Connect via MCP or Web UI
+
+### Web UI
+
+Open **http://127.0.0.1:8787** to:
+- Explore your memory graph visually and click any node to inspect its revisions and cited sources.
+- Ask questions in **Graph Chat** (when an LLM key is configured).
+- Check graph health and recent activity.
+
+### MCP (Claude Code, Cursor, Codex, Claude Desktop)
+
+**Local self-hosted Docker (no key needed on localhost):**
+
+```bash
+claude mcp add trove --transport http http://127.0.0.1:8787/mcp
+```
+
+**Hosted (`mytrove.in`) or self-hosted with bearer tokens:**
 
 ```bash
 claude mcp add trove --transport http https://mytrove.in/mcp \
   --header "Authorization: Bearer <your-token>"
 ```
 
-Swap the URL for `http://localhost:8787/mcp` when running locally.
-
-**Local stdio (no server needed):**
+**Local stdio (from a source checkout, no HTTP server needed):**
 
 ```bash
 claude mcp add trove -- npx tsx /path/to/trove/src/mcpServer.ts
 ```
 
-**claude.ai / Claude Desktop Connectors panel (OAuth):** add a custom connector with the URL `https://mytrove.in/mcp` and sign in with Clerk — see [docs/oauth.md](oauth.md).
+**claude.ai / Claude Desktop Connectors panel (OAuth):** add a custom connector with `https://mytrove.in/mcp` and sign in with Clerk — see [docs/oauth.md](oauth.md).
 
-Agents get a small verb-per-job toolset: `remember`, `recall`, `grep`, `read`, `connect`, and `forget` (plus curation tools like `ingest` for write-scoped keys). For how agents should *use* those tools (session loop, not end-of-day diary), see **[agent-usage.md](agent-usage.md)**. Optionally install the companion skills so Claude uses them well:
+**Optional — install companion skills for Claude Code** so it recalls before re-deriving and cites sources consistently:
 
 ```bash
 npx skills add anunay999/trove -g
 ```
 
-## Bring your notes
+### Optional: Add Auth, Teams, or Import an Obsidian Vault
 
-Import an Obsidian vault (or any folder of markdown):
+<details>
+<summary>Generate a static API key (single-tenant auth)</summary>
+
+1. Generate a random token:
+   ```bash
+   openssl rand -hex 16
+   ```
+2. Set `TROVE_ALLOW_UNAUTHENTICATED=0` and add `TROVE_SERVICE_TOKENS` in `docker-compose.selfhost.yml` or `.env`:
+   ```bash
+   # Format: token|actor-name|scopes  (separate multiple tokens with ;)
+   TROVE_SERVICE_TOKENS='trove_9f2c...|my-agent|graph:read,graph:write,graph:export'
+   ```
+
+| Scope | What it unlocks |
+|---|---|
+| `graph:read` | `recall`, `grep`, `read`, dashboard, stats |
+| `graph:write` | `remember`, `connect`, `forget`, `ingest`, `annotate`, views |
+| `graph:export` | `export_obsidian` and markdown exports |
+| `graph:admin` | everything, including `jobs`, `lint`, and maintenance |
+
+Restart Trove. Every API/MCP request now requires `Authorization: Bearer <token>`, and the dashboard prompts for the key once and remembers it.
+
+</details>
+
+<details>
+<summary>Enable multi-tenant login & team workspaces (Clerk, zero rebuild)</summary>
+
+Uncomment `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, and `TROVE_ADMIN_EMAILS` in `docker-compose.selfhost.yml` and set `TROVE_ALLOW_UNAUTHENTICATED=0`. No image rebuild is needed — billing and plan limits stay off, sign-ups stay open, and users can create team organizations right inside the dashboard. See [docs/deployment.md](deployment.md#mode-c--multi-tenant-clerk-auth-teams--dashboard-login).
+
+</details>
+
+<details>
+<summary>Import an Obsidian vault (or any markdown folder)</summary>
+
+From a source checkout:
 
 ```bash
 npm run import:vault -- ~/path/to/vault
 ```
 
-Re-running is safe: unchanged files are hash-deduped no-ops, and dated log files only store new entries. Each page becomes a graph atom whose **content is the full markdown body** (so `recall` / `read` / `grep` match Scribe depth), with the raw file kept as an immutable source.
+Re-running is safe: unchanged files are deduped by hash, and dated log files only ingest new entries. Each page becomes a full-body memory node linked back to the immutable raw file.
 
-If you imported before that behavior (stubs like *"Imported from … evidence layer"*), backfill from the vault:
-
-```bash
-# Hosted graph (production)
-TROVE_BASE_URL=https://mytrove.in TROVE_SERVICE_TOKEN=<your-token> npm run backfill:vault -- ~/Documents/obsidian/claude
-
-# Direct Postgres
-DATABASE_URL=postgres://… npm run backfill:vault -- ~/path/to/vault
-
-# Optional: also re-annotate evidence text units (slower)
-TROVE_BASE_URL=https://mytrove.in TROVE_SERVICE_TOKEN=<your-token> npm run backfill:vault -- --with-evidence ~/path/to/vault
-```
-
-Content-only is the default and is enough for accurate recall. Re-running only rewrites stubs (or pass `--force`).
-
-## Semantic search & AI (optional)
-
-Lexical search works out of the box with zero keys. To enable 1536-dim semantic embeddings (`text-embedding-3-small`), graph chat answers, recall reranking, and write reconciliation all at once, add an OpenAI key to `.env` (or `docker-compose.selfhost.yml`):
+If you imported with an older stub importer, backfill full bodies with:
 
 ```bash
-OPENAI_API_KEY=sk-...
+TROVE_BASE_URL=https://mytrove.in TROVE_SERVICE_TOKEN=<your-token> \
+  npm run backfill:vault -- ~/path/to/vault
 ```
 
-Prefer semantic embeddings only (no LLM chat, rerank, or reconcile calls)? Set `TROVE_EMBEDDING_API_KEY=sk-...` instead. For custom gateways (Ollama, vLLM, DeepSeek) or OpenRouter/Baseten, see `.env.example` and [docs/deployment.md](deployment.md).
+</details>
 
-New ingests are embedded automatically: a background worker in the server drains the job queue every 30 seconds. Nothing to run, nothing to schedule.
+---
 
-## Multi-tenant self-hosting (optional)
+## Step 5: Next Steps
 
-Want dashboard sign-in, per-user API keys, and team workspaces on your own server? Uncomment the Clerk block in `docker-compose.selfhost.yml` (`CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, `TROVE_ADMIN_EMAILS`) and set `TROVE_ALLOW_UNAUTHENTICATED=0`. No image rebuild is needed — Clerk config is loaded at runtime, billing and plan limits stay off, sign-ups stay open, and teams can create organizations in-app. See [docs/deployment.md](deployment.md).
+- **[Agent Usage Playbook](agent-usage.md)** — teach your agents the working-memory loop (sources vs. nodes, citations, superseding facts)
+- **[Deployment & Self-Hosting Guide](deployment.md)** — auth modes, full env var reference, AI/embedding recipes, backups, and Railway
+- **[MCP Reference](mcp.md)** — client setup for Cursor/Codex/Claude and the full MCP tool cheat sheet
+- **[REST API Reference](agent-api.md)** — all `/v1/*` endpoints, metadata filtering, and inline source provenance
+- **[Personal & Team Workspaces](workspaces.md)** — `mine` vs. `team` spaces, Clerk organizations, and sharing workflows
+- **[Architecture & Technical Reports](architecture.md)** — deep dive into the storage model, retrieval pipeline, and outbox worker

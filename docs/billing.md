@@ -1,91 +1,67 @@
-# Paid plans (hosted service)
+# Paid Plans & Billing (Hosted SaaS)
 
-Trove is MIT-licensed and free to self-host. A self-hosted instance has no plans: leave
-the variables below unset and billing, pricing UI, plan limits, and per-user SaaS rate
-limits stay off — every account is unlimited, Clerk sign-ups stay open (unless
-`TROVE_WAITLIST=1`), and in-app team organization creation is enabled. This page is for
-the operator of a hosted deployment, such as mytrove.in.
+> **Optional — Hosted SaaS / Integration Guide:** You do **not** need this for self-hosting. Trove is MIT-licensed and free to self-host: leave the Dodo Payments variables unset and billing, pricing UI, plan limits, and per-user SaaS rate limits stay completely off — every account is unlimited, sign-ups stay open (unless `TROVE_WAITLIST=1`), and in-app team organization creation is enabled.
 
-## The plans
+This guide is for operators running a multi-tenant hosted SaaS deployment (such as `mytrove.in`).
 
-| Plan | Price | Notes kept | Imported text | Monthly recalls | Monthly AI graph-chat | Who it is for |
-|---|---|---|---|---|---|---|
-| Free | $0 | 250 | 5 MB | 1,000 | 30 | Trying Trove with your agents |
-| Pro | US$15/mo or US$144/yr | 5,000 | 250 MB | 25,000 | 1,000 | A working graph every agent reads and writes |
-| Founding | Free until 31 Mar 2027, then US$10/mo | as Pro | as Pro | as Pro | as Pro | Everyone who joined before paid plans existed |
+---
 
-Defaults live in `src/billing.ts` (`PLANS`) and are seeded into `billing_plan`
-by migration `039_billing.sql`. An admin can adjust plan limits or per-user
-overrides live without redeploying:
+## Plans & Default Limits
 
-- `GET /v1/admin/billing/plans` — view live plan limits and prices (returns `{ enabled: false, plans: [] }` when billing is off)
-- `PUT /v1/admin/billing/plans/:id` — update `free` or `pro` limits/prices (`null` = unlimited)
-- `PUT /v1/admin/billing/users/:userId/overrides` — set sparse per-account overrides (`noteLimit`, `importBytesLimit`, `monthlyRecallLimit`)
+| Plan | Price | Live notes | Imported text | Monthly recalls | Monthly AI graph-chat |
+|---|---|---|---|---|---|
+| **Free** | $0 | 250 | 5 MB | 1,000 | 30 |
+| **Pro** | US$15/mo or US$144/yr | 5,000 | 250 MB | 25,000 | 1,000 |
+| **Founding** | Free until 31 Mar 2027, then US$10/mo | Same as Pro | Same as Pro | Same as Pro | Same as Pro |
 
-The landing page copy is in `web/src/components/landing/Pricing.tsx`.
+Defaults live in `src/billing.ts` (`PLANS`) and seed into `billing_plan` via migration `039_billing.sql`. Landing page pricing copy lives in `web/src/components/landing/Pricing.tsx`.
 
-What is metered:
+### What Is Metered (and What Is Never Blocked)
 
-- **Notes**: live notes in the caller's own space (`remember`, `capture`). Revisions of an existing note and team-space writes are never blocked.
-- **Imported text**: total UTF-8 bytes of `source.content_text` in the caller's own space (`ingest`).
-- **Monthly recalls**: `recall` and `graph-chat` calls per UTC calendar month (resets on the 1st of the next month at `00:00:00Z`).
+- **Metered:**
+  - **Notes:** Live notes in the caller's personal space (`remember`, `capture`). Revising an existing note is never blocked.
+  - **Imported text:** Total UTF-8 bytes of `source.content_text` in the caller's personal space (`ingest`).
+  - **Monthly recalls:** `recall` and `graph-chat` calls per UTC calendar month (resets on the 1st of the next month at `00:00:00Z`).
+- **Never blocked:** Direct `read`, `grep`, `export_obsidian`, `forget`, team-space writes, admins, and service tokens.
+- **When a limit is hit:** HTTP returns `402` (`{ error: "plan_limit", metric, used, limit, resetsAt? }`); MCP returns an actionable tool error explaining what still works.
 
-Direct `read`, `grep`, `export_obsidian`, `forget`, team-space writes, admins,
-and service tokens are never blocked. A request past a limit gets HTTP 402
-(`error: "plan_limit"`, with `metric`, `used`, `limit`, and optional `resetsAt`),
-and over MCP a tool error explaining what still works and how to get room.
+### Live Admin Overrides (No Redeploy Needed)
 
-## How it works
+| Endpoint | Description |
+|---|---|
+| `GET /v1/admin/billing/plans` | View live plan limits and prices (returns `{ enabled: false, plans: [] }` when billing is off) |
+| `PUT /v1/admin/billing/plans/:id` | Update `free` or `pro` limits/prices (`null` = unlimited) |
+| `PUT /v1/admin/billing/users/:userId/overrides` | Set per-account overrides (`noteLimit`, `importBytesLimit`, `monthlyRecallLimit`) |
 
-The payment provider is [Dodo Payments](https://dodopayments.com), a merchant
-of record: it is the seller on the customer's receipt, collects and remits
-sales tax, VAT and GST, and pays out to the operator's bank account. That is
-what lets one operator sell worldwide without a tax registration per country.
+---
 
-1. The dashboard's **Upgrade to Pro** calls `POST /v1/billing/checkout` (with
-   optional `{ interval: "monthly" | "yearly" }`), which creates a hosted
-   checkout with the user's id in its metadata and returns the page to send
-   them to.
-2. After payment the provider sends `subscription.*` webhooks to
-   `POST /v1/billing/webhook`. The server verifies the Standard Webhooks
-   signature against the raw body, records the webhook id so a retry is a
-   no-op, and upserts `billing_account`.
-3. `GET /v1/billing` reports the plan, founding status, and all three usage
-   meters; **Manage billing** opens the provider's portal
-   (`POST /v1/billing/portal`) to change the card, see invoices or cancel.
+## How Checkout & Webhooks Work
 
-A failed renewal (`on_hold`, `past_due`) or a cancel keeps Pro until the paid
-period ends. An unexpired founding window (`founding_ends_at = 2027-03-31T23:59:59Z`)
-is never downgraded by a non-active provider event; once a founding member
-subscribes to a paid plan (`active`), the paid subscription takes over cleanly.
+Trove uses [Dodo Payments](https://dodopayments.com) as a merchant of record (handling global sales tax, VAT, and GST automatically):
 
-Sign-ups are open by default whether billing is on or off (set `TROVE_WAITLIST=1`
-to hold new accounts for approval in `/admin`). With billing on, new accounts
-start active on the Free plan.
+1. **Checkout:** Dashboard **Upgrade to Pro** calls `POST /v1/billing/checkout` (optional `{ interval: "monthly" | "yearly" }`), creating a hosted checkout tagged with the user's ID.
+2. **Webhook sync:** Dodo posts `subscription.*` events to `POST /v1/billing/webhook`. Trove verifies the Standard Webhooks signature against the raw body, deduplicates retries by webhook ID, and upserts `billing_account`.
+3. **Self-serve portal:** `GET /v1/billing` returns the caller's plan, founding status, and usage meters; **Manage billing** calls `POST /v1/billing/portal` so users can update cards, view invoices, or cancel.
 
-## Security (Row-Level Security)
+**Grace & Founding rules:**
+- A failed renewal (`on_hold`, `past_due`) or cancellation preserves Pro access until the paid period ends.
+- An active Founding window (`founding_ends_at = 2027-03-31T23:59:59Z`) is never downgraded by non-active provider events; subscribing to a paid plan (`active`) transitions cleanly.
+- Sign-ups remain open by default whether billing is on or off (set `TROVE_WAITLIST=1` only if you want to hold new accounts for manual approval in `/admin`). When billing is on, new accounts start on the **Free** plan.
 
-Migration `040_enable_rls.sql` enables Row-Level Security on every table in
-`public` (default-deny for Supabase Data API roles `anon` and `authenticated`).
-Trove connects as the `postgres` owner role, which bypasses RLS, so app traffic
-is unaffected while Supabase Security Advisor warnings stay clear.
+---
 
-## Setup
+## Setup Checklist
 
-1. Create a Dodo Payments account and finish verification (business details
-   and the bank account for payouts).
-2. In **test mode**, create subscription products:
-   - Trove Pro monthly: US$15 a month (`TROVE_PRO_PRODUCT_ID`)
-   - Optional: Trove Pro annual: US$144 a year (`TROVE_PRO_ANNUAL_PRODUCT_ID`)
-   - Optional: Trove Pro founding: US$10 a month (`TROVE_PRO_FOUNDING_PRODUCT_ID`)
-3. Create an API key, and a webhook endpoint pointing at
-   `https://<your host>/v1/billing/webhook` subscribed to the subscription
-   events (`subscription.active`, `subscription.renewed`, `subscription.on_hold`,
-   `subscription.cancelled`, `subscription.expired`, `subscription.failed`).
-   Copy the webhook signing secret (`whsec_...`).
-4. Set on the deployment:
+1. Create and verify a [Dodo Payments](https://dodopayments.com) account.
+2. In **test mode**, create your subscription products:
+   - Pro monthly (US$15/mo) → `TROVE_PRO_PRODUCT_ID`
+   - Optional: Pro annual (US$144/yr) → `TROVE_PRO_ANNUAL_PRODUCT_ID`
+   - Optional: Pro founding (US$10/mo) → `TROVE_PRO_FOUNDING_PRODUCT_ID`
+3. Create an API key and a webhook endpoint at `https://<your-host>/v1/billing/webhook` subscribed to:
+   `subscription.active`, `subscription.renewed`, `subscription.on_hold`, `subscription.cancelled`, `subscription.expired`, `subscription.failed`. Copy the signing secret (`whsec_…`).
+4. Set the environment variables on your deployment:
 
-   ```
+   ```bash
    DODO_PAYMENTS_API_KEY=...
    DODO_PAYMENTS_WEBHOOK_KEY=whsec_...
    DODO_PAYMENTS_ENVIRONMENT=test_mode
@@ -95,11 +71,11 @@ is unaffected while Supabase Security Advisor warnings stay clear.
    TROVE_PRO_FOUNDING_PRODUCT_ID=pdt_...
    ```
 
-5. Deploy (migrations `039_billing.sql` and `040_enable_rls.sql` run on boot),
-   upgrade a test account with a test card, and check the dashboard shows Pro.
-6. Repeat steps 2 and 3 in live mode, switch the values to the live ones with
-   `DODO_PAYMENTS_ENVIRONMENT=live_mode`, and redeploy.
+5. Deploy (migrations `039_billing.sql` and `040_enable_rls.sql` run on boot) and verify a test upgrade in the dashboard.
+6. Recreate products/webhooks in live mode, switch to `DODO_PAYMENTS_ENVIRONMENT=live_mode`, and redeploy.
 
-Turning billing off again is unsetting any one of the key, the webhook key or
-the Pro monthly product: every account is then unlimited, and `billing_account`
-keeps its rows for when it comes back.
+> **Turning billing back off:** Unset any one of `DODO_PAYMENTS_API_KEY`, `DODO_PAYMENTS_WEBHOOK_KEY`, or `TROVE_PRO_PRODUCT_ID`. Every account becomes unlimited again while existing `billing_account` rows remain preserved.
+
+### Database Security Note (RLS)
+
+Migration `040_enable_rls.sql` enables Row-Level Security on all `public` tables (default-deny for Supabase Data API roles `anon` and `authenticated`). Trove connects as the `postgres` owner role, which bypasses RLS, so app queries work normally while Supabase Security Advisor checks stay green.

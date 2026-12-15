@@ -1,105 +1,83 @@
-# Tenants and workspaces: shared team memory
+# Personal & Team Workspaces
 
-Status: **decided 2026-10-28; being built.** Step 1 (spaces own graph rows) is PR #135. Step 2 (Clerk
-organizations become tenants) is the next PR.
+Trove supports both **personal memory** and **shared team memory** inside one graph. Every team member keeps a private space (`mine`) alongside one shared team workspace (`team`), so agents can share company knowledge without ever leaking private notes or secrets.
 
-## What it is
-
-You sign in **to a tenant** (a company, or a one-person tenant made for you at sign-up). Inside a
-tenant every member has a **private space**, and the tenant has one **shared workspace**. Agents
-choose the space when they write: knowledge about the shared work goes to the workspace, knowledge
-about the person stays private. A memory written privately can be **promoted** later, which copies
-it. recall reads your private space plus the workspace and labels where each result came from.
-Nothing ever crosses a tenant boundary.
-
-Why agents choose, not a Share button: agents write almost every memory, and people rarely open the
-graph. A step that someone must remember to take at write time, for a payoff that goes to a
-teammate days later, leaves the workspace empty.
-
-```
-  tenant: Acme  (billing, seats, SSO, admins)
-  ├── Priya's agent ──remember(space: team)──► shared workspace ◄── recall ── your agent
-  └── your private space ─────────────────────────────────────────────┘
+```text
+  Organization / Team: Acme
+  ├── Priya's agent ── remember(space: "team") ──► Shared Workspace (team) ◄── recall ── Your agent
+  └── Your private space (mine) ───────────────────────────────────────────────────────┘
 ```
 
-A person in two tenants (a contractor) has two private spaces and switches tenant in the dashboard.
+---
 
-## Decisions
+## `mine` vs. `team`: What Goes Where?
 
-1. **Tenants are Clerk Organizations.** Clerk already authenticates Trove. Its docs (read 2026-10-28)
-   say Organizations "group users with Roles and Permissions", support invitations, an
-   `<OrganizationSwitcher/>`, verified domains, and "Enterprise Connections" (SAML or OIDC), and
-   "Users can belong to multiple Organizations." Free plans include "100 [MROs] in production";
-   an MRO needs at least two members, so one-person tenants do not count against it. We store a
-   `tenant` row keyed by the Clerk organization id.
-2. **Owners become spaces.** Isolation was `owner_id → app_user` on ten graph tables
-   (migration 006) through one chokepoint, `ownerScope()` in `src/graphCore.ts`. A new
-   `space (id, tenant_id, kind 'private'|'shared', user_id)` table becomes the owner, and the ten
-   foreign keys move from `app_user` to `space`.
-   **Migration without rewriting data:** every existing user gets a tenant and a private space
-   whose id *is* their user id, so every stored `owner_id` (and `embedding.tenant_id`, which holds
-   the same value) stays valid; only the constraints change. Rehearsed on a clone with
-   before/after row counts.
-3. **Credentials act in the user's active tenant.** The dashboard's active Clerk organization
-   (the session token's `o` / `org_id` claim) sets it; personal when none is active. API keys and
-   OAuth tokens carry no organization, so they follow it: your agents work wherever your dashboard
-   is. A credential reads its user's private space in that tenant plus the tenant's workspace and
-   nothing else. Membership is rechecked against Clerk (cached 60s), so a removed member drops back
-   to personal. Binding a key to a fixed tenant waits until someone needs two teams at once.
-4. **Reads see a set of spaces; writes stamp one.** `OwnerScope` gains `readOwnerIds`
-   (private space + workspace). Read predicates move from `owner_id = $n` to `owner_id = any($n)`.
-   Writes stamp the private space unless the write names the workspace (decision 5). There are 71 `owner_id = ...` predicates in `pgStore.ts` and 19 `ownerId`
-   checks in the in-memory `store.ts`; each is classified read or write in the PR, with an isolation
-   test per class.
-5. **Agents choose the space at write time.** `remember` and `ingest` take `space: "mine" | "team"`.
-   A team member must name the space: there is no default, because a note in the wrong space cannot
-   be unseen. The refusal states the rule (`SPACE_RULES` in `contracts.ts`), and unsure means `mine`.
-   **One fact, one home.** A fact is never kept in both spaces. `remember` returns close notes from
-   both spaces, by title and by meaning, labelled by space. If the team already has the fact, the
-   agent revises that note and saves only the person's own angle in `mine`, linked to it. The link
-   belongs to the private space, so only its owner sees it. Close matches are only suggestions: no
-   merge happens without a person, since the distance cannot tell "same" from "related".
-   **Share** moves a private node to the workspace, recording `sharedFrom` and `sharedAt`. The
-   passages it cites become visible with it; their source stays with its owner, and a credential in
-   a cited passage blocks the move. Its own links stay private. `shareable` lists candidates, names
-   the closest team note, and skips notes the person declined (`share` with `keepPrivate`). A
-   private duplicate is retired with a `supersedes` link from the team note, visible only to its owner.
-   **Unshare** moves the note back. Allowed for the sharer or an admin.
-6. **recall merges** in one query over both spaces; each atom carries
-   `graph: "private" | "workspace"`.
-7. **Same slug in both spaces:** private wins; `workspace:<slug>` addresses the shared one.
-8. **Editing a shared memory:** any member may revise it (history is kept); only the sharer or a
-   tenant admin may remove or forget it.
-9. **A member leaves the tenant:** their private space stays with the tenant and is frozen; admins
-   cannot read it but can delete it. What they wrote to the workspace stays.
-10. **Secrets never reach the workspace.** A write to the workspace is refused when it looks like a
-   credential (keys, tokens, connection strings with passwords). Blocking before the write replaces
-   deleting after a leak; the private space is unaffected.
+When you belong to a team, every memory write (`remember` or `ingest`) explicitly names `space: "mine"` or `space: "team"`. There is no silent default inside a team, so an agent can never accidentally drop a private note into the shared workspace.
 
-## Not in v1
+| Space | What belongs here | Examples |
+|---|---|---|
+| **`team`** | Shared company knowledge useful to any teammate | Company repos, services, customers, incidents, architecture decisions, runbooks, team processes |
+| **`mine`** | Personal context belonging only to you | Preferences, instructions to your assistants, local machine setup, personal projects, session handoffs, drafts, unconfirmed theories |
 
-More than one shared workspace per tenant, per-person visibility inside a workspace, roles beyond
-member/admin, watched sources (Slack channel → hub), billing. The pricing page waits on this.
+**Simple rule of thumb:** If you or your agent are unsure whether teammates need a note, save it to **`mine`** — sharing later takes one step, whereas a leak cannot be undone.
 
-## Where it goes next
+### How Reading & Writing Work Together
 
-The unit of access moves from the single note to what the note is about.
+- **Unified `recall`:** A single `recall` searches both your private space and your team's shared workspace and labels every result (`graph: "private"` or `graph: "workspace"`).
+- **Slug precedence:** If both spaces contain a note with the same slug, your private note wins by default. Use `workspace:<slug>` to address the shared team note explicitly.
+- **One fact, one home:** When an agent calls `remember`, Trove returns close matches from both spaces (labeled by space). If the team already tracks that fact, the agent should update the team note and keep only your personal angle in `mine` linked to it — that personal link stays private to you.
+- **Multiple organizations:** If you belong to two organizations (for example, as a contractor), you get a separate private space in each organization and nothing ever crosses between them.
 
-1. **Sharing by topic.** Share the `payments` hub and everything filed under it goes with it, like a
-   Slack channel or a Notion teamspace.
-2. **Access follows the source.** A memory citing a private channel or repo is visible to whoever
-   can see that source. Arrives with watched sources.
-3. **Agents as principals.** A CI bot or a support agent reads only the topics it is allowed to, with
-   an audit of what it read. Sharing outside the company (a vendor, a customer) builds on this.
+---
 
-## Done means
+## Multi-Tenant Teams & Clerk Organizations
 
-- A member's recall returns a shared memory with its cited source text; another tenant's member's
-  does not, even with a guessed node id or slug.
-- A private memory never appears to another member: not in recall, grep, read, neighborhood, the
-  graph explorer, or through a link from a shared node.
-- After the migration every existing user sees exactly the graph they saw before (row counts and a
-  recall per user compared on a clone).
-- Promoting again revises one copy, never two. Removing a shared node by a non-sharer member is refused.
-- A workspace write that looks like a credential is refused; the same write to the private space works.
-- Each of the above is a test that was seen failing first.
+Teams in Trove are backed by **Clerk Organizations** (which handle invites, member roles, verified domains, and SSO).
+
+### Self-Hosted Setup (Zero Docker Rebuild)
+
+To enable user accounts and team workspaces on your own Docker deployment:
+
+1. Set `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, and `TROVE_ADMIN_EMAILS` as runtime environment variables (and set `TROVE_ALLOW_UNAUTHENTICATED=0`).
+2. Leave all Dodo Payments billing variables unset.
+
+See [docs/deployment.md](deployment.md#mode-c--multi-tenant-clerk-auth-teams--dashboard-login) for the full configuration.
+
+### Creating a Team In-App
+
+In self-hosted deployments (where billing is off):
+- Sign-ups stay open by default (unless you set `TROVE_WAITLIST=1`).
+- The **team switcher** in the dashboard top bar renders automatically — even before you belong to any organization.
+- Click the switcher and choose **"Create organization"** to create a team and invite teammates directly inside the Trove UI, without having to provision organizations manually in Clerk.
+
+### Active Team Context
+
+Switching organizations in the dashboard sets your active team. Your API keys and OAuth tokens automatically follow your active organization, so your agents work in whichever team you currently have selected. Organization membership is rechecked against Clerk (cached briefly), so removing a member immediately returns their credentials to personal mode.
+
+---
+
+## Moving Notes Between Personal and Team Spaces
+
+Private notes created before joining a team stay private by default. When you want to share selected notes with teammates, use these three operations (via MCP tools or `/v1/*` endpoints):
+
+1. **`shareable`** (`POST /v1/shareable`) — Lists your private notes (newest first) so you can review which ones belong in the team space. It automatically flags any `closestTeamNote` that may already state the same fact, marks notes that look like credentials, and hides notes you already declined.
+2. **`share`** (`POST /v1/share`) — Moves approved private notes (`nodeIds` or `slugs`) into `team`.
+   - Passages cited by a shared note become visible to teammates so they can verify evidence, while your personal links stay private.
+   - Pass `keepPrivate: true` for notes you want to keep private so `shareable` stops proposing them.
+   - If the team already has a note with the same fact, keep the team note and retire your private duplicate by linking the team note to it with `predicate: "supersedes"` (visible only to you).
+3. **`unshare`** (`POST /v1/unshare`) — Moves a shared team note back to your private space. Allowed for the original sharer or a team admin.
+
+---
+
+## Permissions & Safety Guardrails
+
+- **Automatic secret-leak protection:** Any write (`remember`, `ingest`) or `share` targeting `team` is blocked if it looks like a credential (API keys, tokens, or connection strings with passwords). Blocking happens before anything is written to the shared space; private (`mine`) writes are unaffected.
+- **Collaborative editing, protected deletion:** Any team member can revise a shared team note (full revision history is preserved), while only the **original sharer** or a **team admin** can delete, forget, or unshare it.
+- **Strict isolation:** A private note never appears to another member — not in `recall`, `grep`, `read`, graph exploration, or across links from a shared note. Another organization can never read your data, even with a guessed node ID or slug.
+- **When a member leaves:** Everything they wrote to `team` stays with the team. Their private space inside that organization is frozen — team admins cannot read it, only delete it.
+
+---
+
+## Technical Internals
+
+For the underlying `space` table schema, `ownerScope` read/write query isolation, reserved node metadata keys (`keptPrivateAt`, `sharedFrom`, `sharedAt`), and multi-tenant architecture details, see **[docs/architecture.md](architecture.md)**.

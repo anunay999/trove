@@ -4,12 +4,12 @@
 
 <h1 align="center">Trove</h1>
 
-<p align="center"><strong>Context that keeps getting better.</strong><br />Open-source MCP memory server: one shared, sourced memory for Claude Code, Codex, Cursor and any MCP client.</p>
+<p align="center"><strong>Context that keeps getting better.</strong><br />Open-source persistent memory server: one shared, sourced knowledge graph for Claude Code, Codex, Cursor, and any MCP or HTTP client.</p>
 
 <p align="center">
   <a href="https://github.com/anunay999/trove/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/anunay999/trove/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
-  <a href="https://github.com/anunay999/trove/issues"><img alt="Issues" src="https://img.shields.io/github/issues/anunay999/trove?color=0088ff" /></a>
+  <a href="https://github.com/anunay999/trove/issues"><img alt="Issues" src="https://github.com/anunay999/trove?color=0088ff" /></a>
   <a href="https://github.com/anunay999/trove/pulls"><img alt="Pull requests" src="https://img.shields.io/github/issues-pr/anunay999/trove?color=0088ff" /></a>
   <a href="https://github.com/anunay999/trove/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/anunay999/trove" /></a>
   <a href="https://mytrove.in"><img alt="Live at mytrove.in" src="https://img.shields.io/badge/live-mytrove.in-863bff" /></a>
@@ -18,126 +18,122 @@
 <p align="center">
   <a href="https://mytrove.in">Website</a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
-  <a href="docs/agent-usage.md">Agent usage</a> ·
-  <a href="docs/mcp.md">MCP tools</a> ·
-  <a href="docs/oauth.md">OAuth connector</a> ·
+  <a href="docs/deployment.md">Self-Hosting</a> ·
+  <a href="docs/mcp.md">MCP Tools</a> ·
+  <a href="docs/agent-api.md">REST API</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
   <a href="llms.txt">llms.txt</a>
 </p>
 
 ---
 
-Trove is an open-source MCP server that gives your AI agents long-term memory in a shared knowledge graph. Use it hosted at [mytrove.in](https://mytrove.in) or self-host it. Claude, Codex, Cursor and any other MCP-capable agent can write what they learn into it and recall it in later sessions — with every fact traceable back to the source text that justifies it. Your notes stay inspectable, contradictions are superseded instead of overwritten, and the whole graph is browsable in a built-in dashboard.
+Trove gives your AI agents long-term memory they can read, write, and verify across sessions. Instead of losing context when a chat ends, agents save raw documents and distilled facts into one inspectable knowledge graph — with every memory linked back to the exact source passage that justifies it.
+
+Use it hosted at **[mytrove.in](https://mytrove.in)** or self-host it for free in 60 seconds with Docker.
 
 <p align="center">
   <img src=".github/demo.gif" width="800" alt="The Trove dashboard, shown with sample notes: clicking the note 'Refunds within 14 days' in the memory graph opens its summary and links" />
 </p>
 
-## Connect your agent
+## What Trove Does
 
-Point any MCP-capable agent at Trove and it reads and writes your graph across sessions. Create an API key on the dashboard at **[mytrove.in](https://mytrove.in)**, then:
+- **Persistent memory graph** — Agents store raw sources (`ingest`), distill durable facts, decisions, and notes (`remember`), and link them together (`connect`). When facts change, revisions and superseded links preserve history instead of silently overwriting it.
+- **Hybrid search & token-budgeted recall** — `recall` combines keyword search, optional semantic search, and graph links to build a focused context pack sized to your token budget. Use `grep` for exact strings (ports, slugs, errors) and `read` for full notes or point-in-time history.
+- **JSONB metadata filtering & inline source provenance** — Tag sources and memory nodes with structured JSON `metadata` (project, team, customer, filename), filter `recall`, `grep`, and `search` by metadata, and get inline `sources` citations (titles, URIs, filenames) right in the response.
+- **Graph Chat & built-in Web UI** — Ask questions in plain English with streamed, cited answers beside an interactive graph explorer, activity heatmap, document reader, and graph health checks.
+- **MCP, REST API, CLI & Obsidian import** — Connect Claude Code, Claude Desktop, Cursor, Codex, custom HTTP clients, or the CLI — and seed your graph from an existing Obsidian markdown vault.
+- **Personal & team workspaces** — Keep private notes in `mine` and shared company knowledge in `team`, with built-in credential leak checks before anything enters a team space.
+- **Self-hostable & MIT licensed** — Ships as one multi-arch Docker image (`ghcr.io/anunay999/trove`) containing both the API and Web UI. Free and unlimited to self-host under the [MIT License](LICENSE).
+
+## 60-Second Self-Host Quickstart
+
+Run Trove + Postgres (`pgvector`) locally with one command:
 
 ```bash
-# Claude Code (hosted)
+curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compose.selfhost.yml && \
+  docker compose -f docker-compose.selfhost.yml up -d
+```
+
+Open **http://127.0.0.1:8787** for the dashboard, or point your MCP client at **`http://127.0.0.1:8787/mcp`**.
+
+- **Turn on semantic search & Graph Chat:** uncomment `OPENAI_API_KEY` in `docker-compose.selfhost.yml` (or set `TROVE_EMBEDDING_API_KEY` for embeddings only without LLM calls).
+- **Turn on multi-tenant Clerk auth & team workspaces:** set `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, and `TROVE_ADMIN_EMAILS` as runtime environment variables — **zero Docker image rebuild required** (billing and plan limits stay off, sign-ups stay open, and teams can create organizations in-app).
+- **Try it without Postgres (ephemeral in-memory):**
+  ```bash
+  docker run --rm -p 127.0.0.1:8787:8787 -e TROVE_ALLOW_UNAUTHENTICATED=1 ghcr.io/anunay999/trove
+  ```
+
+Prefer the hosted service? Sign in at **[mytrove.in](https://mytrove.in)** (free up to 1,000 notes; Pro is US$12/month for 50,000 notes; self-hosting is free and unlimited).
+
+## Connect Your Agent
+
+Point any MCP client at Trove so your agents share one memory across sessions:
+
+```bash
+# Claude Code — local Docker quickstart (no key needed on localhost)
+claude mcp add trove --transport http http://127.0.0.1:8787/mcp
+
+# Claude Code — hosted (or self-hosted with bearer tokens)
 claude mcp add trove --transport http https://mytrove.in/mcp \
   --header "Authorization: Bearer <your trove_ key>"
 ```
 
-Running your own instance? Use `http://localhost:8787/mcp` (no key needed when auth is disabled). For the claude.ai / Claude Desktop **Connectors** panel, add `https://mytrove.in/mcp` and sign in with Clerk — see [docs/oauth.md](docs/oauth.md).
+For **claude.ai** / **Claude Desktop Connectors**, add `https://mytrove.in/mcp` and sign in with Clerk — see [docs/oauth.md](docs/oauth.md).
 
-Your agent gets a small verb-per-job toolset: `remember`, `recall`, `grep`, `read`, `connect`, `forget` (plus `ingest` and curation tools for write-scoped keys). Nothing else to pass — your key already points at your own graph, so all your agents share it.
-
-**How agents should use it** — not as an end-of-day diary, but as working memory: load before re-deriving, capture mid-session, many small linked atoms. See **[docs/agent-usage.md](docs/agent-usage.md)**. The same doctrine is also on the MCP server (`instructions`, resource `trove://doctrine`, tool descriptions).
-
-**Companion skills (optional, Claude Code).** The MCP tools work in any client on their own. Install the skills straight from this repo so Claude uses them with the right discipline — recall before re-deriving, cite evidence, supersede instead of delete:
+**Optional companion skills (Claude Code):** Teach Claude to recall before re-deriving, cite evidence, and supersede outdated facts:
 
 ```bash
 npx skills add anunay999/trove -g
 ```
 
-Every skill is also served by the API, so any agent can be told to read one and follow it: the index is at [mytrove.in/skills.md](https://mytrove.in/skills.md) (and `/llms.txt`), each file at `/skills/<name>.md`. The same procedures are exposed as MCP prompts, e.g. `/mcp__trove__trove-curate` in Claude Code cleans up your graph from inside the session.
+Skills are also served directly by every Trove instance at `/skills.md`, `/skills/<name>.md`, `/llms.txt`, and as MCP prompts (e.g. `/mcp__trove__trove-curate`).
 
-Full setup — keys, scopes, stdio, importing a vault — is in [docs/quickstart.md](docs/quickstart.md).
+## How It Fits Together
 
-## What you get
-
-- **Durable agent memory** — agents save facts, decisions, and notes through MCP tools (`remember`, `ingest`) and retrieve them later with `recall`, which packs the most relevant memories into a token budget you set.
-- **Time-travel, not overwrites** — beliefs carry validity intervals. When something changes, the old edge is invalidated, never deleted, so you can ask what the graph believed at any point in time.
-- **Evidence, by construction** — recalled atoms either resolve to cited source text or are explicitly marked `AGENT INFERENCE`; the linter flags evidence-free nodes (`missing_evidence`) for review.
-- **A dashboard** — memory KPIs, write-cadence heatmap, lint health, and an interactive force-directed graph explorer with a full-document reader.
-- **Your notes, imported** — point the importer at an Obsidian vault and it becomes the seed of the graph. Append-heavy files like `log.md` are split into per-entry episodes and deduped, so re-imports only store what's new.
-
-## How it works
-
-Trove is an **evidence graph**: sourced facts trace back to cited text, while evidence-free conclusions stay visibly marked as agent inference.
-<img width="550" height="409" alt="A Trove memory graph in the dashboard: coloured notes joined by links" src="https://github.com/user-attachments/assets/d19b60e1-086a-48ff-9522-31e518ec0f06" />
-
-
-
-```
-   raw source            addressable spans        distilled beliefs
-  ┌───────────┐  ingest  ┌───────────────┐  remember  ┌──────────┐
-  │ transcript│ ───────► │  text units   │ ─────────► │  nodes   │
-  │ page/file │          │ (cited spans) │  (cites)   │ + edges  │
-  └───────────┘          └───────────────┘            └──────────┘
-                                                        ▲   recall / grep / read
-                                              agents read back here
+```text
+   raw source             addressable spans        distilled memories
+  ┌────────────┐  ingest  ┌───────────────┐  remember  ┌──────────────┐
+  │ docs, URLs │ ───────► │  text units   │ ─────────► │ nodes + edges│
+  │ chats, PDFs│          │ (cited spans) │  (cites)   │ (+ metadata) │
+  └────────────┘          └───────────────┘            └──────────────┘
+                                                               ▲
+                                               recall / grep / read / Graph Chat
 ```
 
-**Writing.** An agent stores raw material with `ingest`, which splits it into addressable **text units**. It then distills the few facts worth keeping with `remember` — small semantic **nodes**, each citing the text unit that justifies it — and links them with `connect`. `remember` is the single write door: it revises an existing node on an exact title/slug match, otherwise creates one, so agents never juggle create-vs-update.
+1. **Ingest** raw material (`ingest`) so the original text stays immutable and searchable.
+2. **Remember** small, reusable facts (`remember`) that cite the source text and link to related notes (`connect`). Facts saved without a citation are explicitly labeled `AGENT INFERENCE`.
+3. **Recall** what matters (`recall`, `grep`, `read`) with optional `metadata` filters and inline `sources` provenance.
 
-**Reading.** Three verbs, each for a different question. `recall` builds a **token-budgeted context pack** — hybrid lexical+semantic search seeds a one-hop graph expansion, candidates are ranked by relevance plus ACT-R-style activation (recency and frequency), and a greedy packer fills the budget you set. `grep` is exact/regex search over nodes and raw sources, for when you know the string (a port, a slug, an error). `read` pulls one node or source by id or slug.
+For deep internals (storage schema, hybrid scoring, HNSW pre-filtering, background outbox worker, and runtime config architecture), see **[docs/architecture.md](docs/architecture.md)**.
 
-**Changing its mind.** Facts and relationships keep recorded history instead of being overwritten. Each node revision snapshots its title, summary, and content; `read({ asOf })` returns the newest snapshot recorded by that time, or `null` if the fact did not exist yet. Relationship supersession remains non-destructive: `connect` with `supersedesEdgeId` (or `forget`) expires the old edge, while `neighborhood` uses `asOf` for recorded-time edge visibility and `validFrom`/`validUntil` for world-time filtering. `recall` always answers from present belief and rejects `asOf`. Evidence and annotations on a historical node read currently reflect their present state.
+## Documentation Map
 
-**Staying fresh.** A background worker inside the server drains a job queue every 30 seconds to embed new writes, refresh projections, and run lint. There's nothing to schedule.
+### User Guides
+- **[docs/quickstart.md](docs/quickstart.md)** — 60-second Docker setup, storing & querying your first memories with metadata and citations, connecting MCP and the Web UI
+- **[docs/deployment.md](docs/deployment.md)** — self-hosting & production guide: auth modes, env vars, AI/embedding recipes, migrations, backups, Docker Compose & Railway
+- **[docs/agent-usage.md](docs/agent-usage.md)** — how agents should use Trove effectively as working memory
+- **[docs/agent-api.md](docs/agent-api.md)** — HTTP REST API reference, metadata filtering, and inline source provenance
+- **[docs/mcp.md](docs/mcp.md)** — MCP client setup, tool cheat sheet, scopes, prompts, and resources
+- **[docs/cli.md](docs/cli.md)** — command-line interface reference
+- **[docs/workspaces.md](docs/workspaces.md)** — personal (`mine`) vs. shared (`team`) spaces, Clerk organizations, and safety guardrails
 
-**Tiered tools.** The MCP surface is filtered by your credential's scope. Read-only keys see only `recall`, `grep`, and `read`; write keys add `remember`, `connect`, `forget`, `ingest`, and the curation tools; admin keys also see the operator tools (`jobs`, `lint`, `export_obsidian`). Visibility is convenience — every call is still scope-checked server-side.
+### Optional Hosted / SaaS Integrations
+*Not needed for self-hosting — leave these unconfigured unless you are running a multi-user SaaS.*
+- **[docs/billing.md](docs/billing.md)** — optional Dodo Payments plans, quotas, and checkout
+- **[docs/lifecycle.md](docs/lifecycle.md)** — optional Loops emails, Slack alerts, and signup waitlist
+- **[docs/oauth.md](docs/oauth.md)** — Clerk-backed OAuth connector for claude.ai and Claude Desktop
 
-## Get started
+### Architecture & Technical Reports
+*Deep technical details, design rationale, and contributor docs.*
+- **[docs/architecture.md](docs/architecture.md)** — technical architecture, retrieval & hydration pipeline, outbox worker, and runtime config internals
+- **[docs/representation.md](docs/representation.md)** — graph representation and ontological design choices
+- **[docs/storage-decision.md](docs/storage-decision.md)** — storage ADR (Postgres + pgvector + HNSW)
+- **[docs/memory-db-design.md](docs/memory-db-design.md)** — memory database schema and retrieval benchmark design
+- **[docs/memory-doctor.md](docs/memory-doctor.md)** — graph health diagnostics and linting design
+- **[docs/development.md](docs/development.md)** — contributor guide: local dev setup, test suites, migrations, and codebase layout
 
-Use the hosted service at **[mytrove.in](https://mytrove.in)** — sign in, create an API key on the dashboard, and point your agent at `https://mytrove.in/mcp`. Or run it yourself in about five minutes.
+## Contributing & License
 
-The hosted service is free up to 1,000 notes, and Pro (US$12 a month) keeps 50,000. Self-hosting is free and unlimited. See [docs/billing.md](docs/billing.md).
+Pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). CI runs typecheck, the store test suites, and the web build, and `main` requires a reviewed PR. Please never include secrets or real connection strings in a diff. For security issues, see [SECURITY.md](SECURITY.md).
 
-→ **[docs/quickstart.md](docs/quickstart.md)** — local setup, API keys and scopes, connecting agents (Claude Code, stdio, and the claude.ai OAuth connector), importing an Obsidian vault, and enabling semantic search.
-
-```bash
-# Self-host with Docker + Postgres (persistent, 1 command)
-curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compose.selfhost.yml && docker compose -f docker-compose.selfhost.yml up -d
-# → dashboard & MCP at http://127.0.0.1:8787
-
-# Or try it immediately with zero DB (ephemeral, in-memory, localhost-only)
-docker run --rm -p 127.0.0.1:8787:8787 -e TROVE_ALLOW_UNAUTHENTICATED=1 ghcr.io/anunay999/trove
-```
-
-Prefer building from source?
-
-```bash
-git clone https://github.com/anunay999/trove.git && cd trove
-npm install                 # server + web dashboard
-cp .env.example .env
-npm run setup               # Postgres + schema + migrations
-npm run web:build && npm start
-# → dashboard at http://localhost:8787
-```
-
-## Deploy
-
-Trove publishes a multi-arch (`linux/amd64`, `linux/arm64`) image at `ghcr.io/anunay999/trove:latest` (API + dashboard in one image) alongside a `Dockerfile`, `docker-compose.selfhost.yml`, and `railway.json`. Both single-tenant and multi-tenant Clerk self-hosting configure entirely via runtime environment variables (no image rebuild required). See [docs/deployment.md](docs/deployment.md) for the full deployment guide.
-
-## Learn more
-
-- [docs/quickstart.md](docs/quickstart.md) — setup, keys, connecting agents, importing notes
-- [docs/oauth.md](docs/oauth.md) — the claude.ai OAuth connector (Clerk-backed)
-- [docs/billing.md](docs/billing.md) — paid plans on a hosted deployment
-- [docs/development.md](docs/development.md) — architecture, data model, test suites, and design rationale (start here if you're hacking on Trove)
-- [docs/mcp.md](docs/mcp.md) — full MCP tool and resource reference
-- [docs/agent-api.md](docs/agent-api.md) — HTTP API contract
-- [docs/cli.md](docs/cli.md) — the reference CLI
-- [docs/memory-db-design.md](docs/memory-db-design.md) — the research behind the design
-
-## Contributing & license
-
-Pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). CI runs typecheck, the store test suites, and the web build, and `main` requires a reviewed PR. Please don't include secrets or real connection strings in a diff. Security issues: see [SECURITY.md](SECURITY.md).
-
-Licensed under the [MIT License](LICENSE). You're free to use, modify, distribute, and self-host Trove.
+Licensed under the [MIT License](LICENSE). You are free to use, modify, distribute, and self-host Trove.
