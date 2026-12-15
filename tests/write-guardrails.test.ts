@@ -1,7 +1,7 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { connect, ingest, remember } from "../src/agentOps.js";
-import { rememberInputSchema, type GraphEdge, type GraphNode } from "../src/contracts.js";
+import { rememberInputSchema, type GraphEdge } from "../src/contracts.js";
 import {
   CANONICAL_PREDICATES,
   evaluateConnectGuardrails,
@@ -12,34 +12,9 @@ import {
   trigramSimilarity,
   UNCITED_CLAIM_HINT,
 } from "../src/writeGuardrails.js";
-import { closeStore, isolateDatabase, suiteStore } from "./helpers.js";
+import { closeStore, isolateDatabase, makeEdge, makeNode, suiteStore } from "./helpers.js";
 
 await isolateDatabase("write_guardrails");
-
-function makeNode(overrides: Partial<GraphNode> & Pick<GraphNode, "id" | "type" | "slug" | "title">): GraphNode {
-  return {
-    summary: null,
-    content: null,
-    revisionId: "00000000-0000-0000-0000-000000000001",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    accessCount: 0,
-    lastAccessedAt: null,
-    ...overrides,
-  };
-}
-
-function makeEdge(overrides: Partial<GraphEdge> & Pick<GraphEdge, "id" | "fromNodeId" | "toNodeId" | "predicate">): GraphEdge {
-  return {
-    weight: 1,
-    recordedAt: "2026-01-02T00:00:00.000Z",
-    validFrom: "2026-01-02T00:00:00.000Z",
-    validUntil: null,
-    expiredAt: null,
-    invalidatedBy: null,
-    invalidationReason: null,
-    ...overrides,
-  };
-}
 
 describe("write guardrails (pure evaluator)", () => {
   it("rememberInputSchema accepts optional inferred boolean", () => {

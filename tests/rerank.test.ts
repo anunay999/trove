@@ -13,25 +13,9 @@ import {
   type Reranker,
 } from "../src/rerank.js";
 import type { GraphNode } from "../src/contracts.js";
+import { withEnv } from "./helpers.js";
 
 const candidate = (id: string): RerankCandidate => ({ id, title: id, summary: null, content: null });
-
-function withEnv<T>(vars: Record<string, string | undefined>, run: () => T): T {
-  const saved = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(vars)) {
-    saved.set(key, process.env[key]);
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  try {
-    return run();
-  } finally {
-    for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
 
 describe("recall reranker", () => {
   it("parses a complete reply and clamps scores into [0,1]", () => {

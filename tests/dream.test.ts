@@ -1,12 +1,13 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { remember } from "../src/agentOps.js";
+import { createGraphStore } from "../src/createStore.js";
 import { DREAM_PAGE_MARKER, newerSpanChangesValue, performDream } from "../src/dream.js";
 import { createLlmDreamModelFromEnv } from "../src/dreamModel.js";
 import { jobResultAs } from "../src/jobResults.js";
 import { runJobKind, type DreamModel, type JobHost } from "../src/jobs.js";
 import { UserStore } from "../src/users.js";
-import { closeStore, hasPostgres, isolateDatabase, sleep, suiteStore } from "./helpers.js";
+import { closeStore, hasPostgres, isolateDatabase, sleep, suiteStore, withEnv } from "./helpers.js";
 
 await isolateDatabase("dream");
 
@@ -164,38 +165,31 @@ describe("dream (offline consolidation)", () => {
     }
     const ownerContext = { ...context, ownerId };
     assert.equal(await store.spaceKind?.(ownerId), "private", "a person's owner id is their private space");
-    const previous = process.env.TROVE_DREAM;
-    try {
-      delete process.env.TROVE_DREAM;
+    await withEnv({ TROVE_DREAM: undefined }, async () => {
       await remember(store, { title: `dreamsched off ${stamp}`, type: "claim", summary: "scheduling stays off by default" }, ownerContext);
-      let jobs = await store.jobs({ kind: "dream", limit: 50 }, ownerContext);
+      const jobs = await store.jobs({ kind: "dream", limit: 50 }, ownerContext);
       assert.equal(jobs.some((job) => job.dedupeKey === `maintenance:dream:${ownerContext.ownerId}`), false);
-
-      process.env.TROVE_DREAM = "1";
+    });
+    await withEnv({ TROVE_DREAM: "1" }, async () => {
       await remember(store, { title: `dreamsched on ${stamp}`, type: "claim", summary: "now a dream is queued for this owner" }, ownerContext);
-      jobs = await store.jobs({ kind: "dream", limit: 50 }, ownerContext);
+      const jobs = await store.jobs({ kind: "dream", limit: 50 }, ownerContext);
       const scheduled = jobs.find((job) => job.dedupeKey === `maintenance:dream:${ownerContext.ownerId}` && job.status === "pending");
       assert.ok(scheduled);
       assert.equal(scheduled.payload.pages, false, "a scheduled dream adds no pages");
       assert.equal(scheduled.payload.retireSupersededAfterDays, 7);
       assert.equal(scheduled.payload.keepSeries, 3);
-    } finally {
-      if (previous === undefined) delete process.env.TROVE_DREAM;
-      else process.env.TROVE_DREAM = previous;
-    }
+    });
   });
 
   it("schedules dream in single-tenant self-hosted mode (owner === null) when TROVE_DREAM=1", async () => {
-    const previous = process.env.TROVE_DREAM;
-    try {
-      delete process.env.TROVE_DREAM;
+    await withEnv({ TROVE_DREAM: undefined }, async () => {
       await remember(store, { title: `dreamselfhost off ${stamp}`, type: "claim", summary: "off by default" }, context);
-      let jobs = await store.jobs({ kind: "dream", limit: 50 });
+      const jobs = await store.jobs({ kind: "dream", limit: 50 });
       assert.equal(jobs.some((job) => job.dedupeKey === "maintenance:dream:__default__"), false);
-
-      process.env.TROVE_DREAM = "1";
+    });
+    await withEnv({ TROVE_DREAM: "1" }, async () => {
       await remember(store, { title: `dreamselfhost on ${stamp}`, type: "claim", summary: "scheduled for default self-hosted graph" }, context);
-      jobs = await store.jobs({ kind: "dream", limit: 50 });
+      const jobs = await store.jobs({ kind: "dream", limit: 50 });
       const scheduled = jobs.find((job) => job.dedupeKey === "maintenance:dream:__default__" && job.status === "pending");
       assert.ok(scheduled, "expected maintenance:dream:__default__ job to be enqueued");
       assert.equal(scheduled.ownerId, null);
@@ -203,26 +197,25 @@ describe("dream (offline consolidation)", () => {
       assert.equal(scheduled.payload.pages, false);
       assert.equal(scheduled.payload.retireSupersededAfterDays, 7);
       assert.equal(scheduled.payload.keepSeries, 3);
-    } finally {
-      if (previous === undefined) delete process.env.TROVE_DREAM;
-      else process.env.TROVE_DREAM = previous;
-    }
+    });
   });
 
   it("wires createLlmDreamModelFromEnv and passes host.dreamModel into dream job execution", async () => {
-    const savedKey = process.env.OPENAI_API_KEY;
-    try {
-      delete process.env.OPENAI_API_KEY;
+    const clearLlm = {
+      TROVE_LLM_PROVIDER: undefined,
+      BASETEN_API_KEY: undefined,
+      OPENROUTER_API_KEY: undefined,
+      OPENAI_API_KEY: undefined,
+      OPENAI_BASE_URL: undefined,
+    };
+    withEnv(clearLlm, () => {
       assert.equal(createLlmDreamModelFromEnv(), null, "offline when no LLM key is configured");
-
-      process.env.OPENAI_API_KEY = "sk-test";
+    });
+    withEnv({ ...clearLlm, OPENAI_API_KEY: "sk-test" }, () => {
       const fromEnv = createLlmDreamModelFromEnv();
       assert.ok(fromEnv, "returns a DreamModel when an LLM provider is configured");
       assert.equal(fromEnv.model, "gpt-4o-mini");
-    } finally {
-      if (savedKey === undefined) delete process.env.OPENAI_API_KEY;
-      else process.env.OPENAI_API_KEY = savedKey;
-    }
+    });
 
     const marker = `dreamstage2${stamp}`;
     const hub = await remember(store, { title: `${marker} platform`, type: "project", summary: `The ${marker} platform.` }, context);
@@ -264,6 +257,87 @@ describe("dream (offline consolidation)", () => {
     const result = await runJobKind(host, { id: `dream-job-${stamp}`, kind: "dream", payload: { pages: true, budget: 10 } });
     assert.ok(dreamModelCalls > 0, "BUILTIN_RUNNERS.dream must forward host.dreamModel to performDream");
     assert.ok(Number((result as { llmCallsUsed?: number }).llmCallsUsed) > 0);
+  });
+
+  it("runs Stage 2 dreamModel end-to-end via createGraphStore({ dreamModel }).store.runJob including TROVE_DREAM=1 single-tenant scheduling", async () => {
+    const marker = `dreame2e${stamp}`;
+    let patternCalls = 0;
+    let narrativeCalls = 0;
+    const fakeDreamModel: DreamModel = {
+      model: "fake-e2e-dream-llm",
+      async complete({ prompt }) {
+        if (prompt.includes("reusable rule")) {
+          patternCalls += 1;
+          return JSON.stringify({
+            title: `${marker} operational pattern`,
+            summary: `Synthesized pattern for ${marker} dense hub.`,
+            content: `All ${marker} services follow unified retry and idempotency conventions.`,
+          });
+        }
+        if (prompt.includes("ELI5 overview")) {
+          narrativeCalls += 1;
+          return JSON.stringify({ narrative: `Plain-English overview for ${marker}.` });
+        }
+        return JSON.stringify({ skip: true });
+      },
+    };
+
+    const { store: dreamStore } = createGraphStore({ dreamModel: fakeDreamModel });
+    try {
+      await withEnv({ TROVE_DREAM: "1" }, async () => {
+        // Dense hub (>= 4 claims) triggers Stage 2 pattern synthesis even when scheduled jobs set pages=false.
+        const hub = await remember(
+          dreamStore,
+          { title: `${marker} checkout hub`, type: "project", summary: `Core ${marker} checkout hub.` },
+          context,
+        );
+        for (let i = 0; i < 4; i += 1) {
+          await remember(
+            dreamStore,
+            {
+              title: `${marker} checkout claim ${i}`,
+              type: "claim",
+              summary: `${marker} checkout invariant #${i} enforced on every commit.`,
+              links: [{ toSlug: hub.node.slug, predicate: "part_of" }],
+            },
+            context,
+          );
+        }
+
+        const jobs = await dreamStore.jobs({ kind: "dream", limit: 50 });
+        const scheduled = jobs.find(
+          (job) => job.dedupeKey === "maintenance:dream:__default__" && job.status === "pending",
+        );
+        assert.ok(scheduled, "TROVE_DREAM=1 must enqueue single-tenant maintenance:dream:__default__");
+        assert.equal(scheduled.ownerId, null);
+        assert.equal(scheduled.payload.ownerId, null);
+
+        const ranScheduled = await dreamStore.runJob({ jobId: scheduled.id }, context);
+        assert.equal(ranScheduled?.status, "succeeded", ranScheduled?.error ?? "scheduled dream job failed");
+        const scheduledResult = ranScheduled ? jobResultAs(ranScheduled, "dream") : null;
+        assert.ok(scheduledResult, "expected typed dream job result");
+        assert.ok(patternCalls > 0, "createGraphStore({ dreamModel }).store.runJob must invoke Stage 2 dreamModel");
+        assert.ok(scheduledResult.llmCallsUsed > 0, "expected Stage 2 llmCallsUsed > 0");
+        assert.ok(
+          scheduledResult.synthesizedPatterns.length >= 1,
+          "expected scheduled Stage 2 dream run to synthesize a hub pattern",
+        );
+
+        // Explicit pages=true dream job also exercises Stage 2 narrative entity page generation through store.runJob.
+        const pageJob = await dreamStore.enqueueJob(
+          { kind: "dream", payload: { pages: true, budget: 10 }, priority: 1 },
+          context,
+        );
+        const ranPage = await dreamStore.runJob({ jobId: pageJob.id }, context);
+        assert.equal(ranPage?.status, "succeeded", ranPage?.error ?? "pages dream job failed");
+        const pageResult = ranPage ? jobResultAs(ranPage, "dream") : null;
+        assert.ok(pageResult);
+        assert.ok(narrativeCalls > 0, "pages=true dream job via store.runJob must invoke Stage 2 ELI5 narrative generation");
+        assert.ok(pageResult.llmCallsUsed > 0);
+      });
+    } finally {
+      await closeStore(dreamStore);
+    }
   });
 
   it("runs as a durable job", async () => {

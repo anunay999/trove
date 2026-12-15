@@ -8,9 +8,9 @@ import { flushTracing, startTracing } from "./tracing.js";
 
 /**
  * Standalone Trove background job worker entrypoint for multi-replica hosted
- * production (`TROVE_AUTORUN_JOBS=0` on HTTP replicas, dedicated worker replica
+ * production (`--no-autorun-jobs` on HTTP replicas, dedicated worker replica
  * running `node dist/src/worker.js`). Self-hosted installs continue running the
- * in-process worker by default (`TROVE_AUTORUN_JOBS=1`).
+ * in-process worker by default.
  */
 
 export type StandaloneWorkerOptions = {

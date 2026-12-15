@@ -154,6 +154,7 @@ import {
   reconcileRequest,
   runJobKind,
   TERMINAL_JOB_RETENTION_DAYS,
+  type DreamModel,
   type JobHost,
   type JobRequest,
   type JobRunner,
@@ -213,27 +214,37 @@ export class InMemoryGraphStore implements GraphStore {
    * Inject one explicitly to test the judged path.
    */
   private reconcileJudge: ReconcileJudge | null;
+  private reconcileJudgeBudget: number | undefined;
+  private embeddingJobLimit: number | undefined;
 
   private reranker: Reranker | null;
   private embeddings: EmbeddingProvider | null;
+  private dreamModel: DreamModel | null;
 
   private jobRunner: JobRunner;
 
   constructor(options: StoreOptions = {}) {
     this.jobRunner = options.jobRunner ?? runJobKind;
     this.reconcileJudge = options.reconcileJudge ?? null;
+    this.reconcileJudgeBudget = options.reconcileJudgeBudget;
+    this.embeddingJobLimit = options.embeddingJobLimit;
     this.reranker = options.reranker ?? null;
     this.embeddings = options.embeddings === undefined ? createEmbeddingProviderFromEnv() : options.embeddings;
+    this.dreamModel = options.dreamModel ?? null;
     this.seed();
   }
 
   ingest(input: IngestInput, context?: GraphOperationContext): { source: GraphSource; textUnits: TextUnit[] } {
     const now = new Date().toISOString();
     const contentSha256 = sha256(input.contentText);
+    const ownerId = ownerScope(context).ownerId;
 
-    // Mirror Postgres upsert semantics: identical content is one source row.
+    // Mirror Postgres upsert semantics: identical content within the same owner is one source row.
     const existing = [...this.sourceRows.values()].find(
-      (row) => row.kind === input.kind && row.contentSha256 === contentSha256,
+      (row) =>
+        row.kind === input.kind
+        && row.contentSha256 === contentSha256
+        && (this.sourceOwnerIds.get(row.id) ?? null) === ownerId,
     );
     if (existing) {
       existing.title = input.title;
@@ -756,6 +767,37 @@ export class InMemoryGraphStore implements GraphStore {
         annotation.nodeId && requested.has(annotation.nodeId) ? [annotation.nodeId] : [],
       ),
     );
+  }
+
+  evidenceSourceIdsForNodes(
+    nodeIds: string[],
+    context?: GraphOperationContext,
+  ): Map<string, string[]> {
+    const scope = ownerScope(context);
+    const allowedOwners = scope.scoped ? new Set(scope.readOwnerIds) : null;
+    const requested = new Set(nodeIds);
+    const byNode = new Map<string, Set<string>>(nodeIds.map((nodeId) => [nodeId, new Set()]));
+    if (requested.size === 0) return new Map();
+
+    const addIfVisible = (nodeId: string, sourceId: string | null): void => {
+      if (!sourceId) return;
+      if (allowedOwners) {
+        const sourceOwner = this.sourceOwnerIds.get(sourceId) ?? null;
+        if (!sourceOwner || !allowedOwners.has(sourceOwner)) return;
+      }
+      byNode.get(nodeId)?.add(sourceId);
+    };
+
+    for (const annotation of this.annotations.values()) {
+      if (!annotation.nodeId || !requested.has(annotation.nodeId)) continue;
+      if (annotation.sourceId) addIfVisible(annotation.nodeId, annotation.sourceId);
+      if (annotation.textUnitId) {
+        const unit = this.textUnits.get(annotation.textUnitId);
+        if (unit) addIfVisible(annotation.nodeId, unit.sourceId);
+      }
+    }
+
+    return new Map([...byNode.entries()].map(([nodeId, ids]) => [nodeId, [...ids]]));
   }
 
   resolveTextQuote(input: { quote: string; sourceId?: string; textUnitId?: string; limit?: number }): TextQuoteMatch[] {
@@ -2198,6 +2240,9 @@ export class InMemoryGraphStore implements GraphStore {
     return {
       store: this,
       reconcileJudge: this.reconcileJudge,
+      ...(this.reconcileJudgeBudget !== undefined ? { reconcileJudgeBudget: this.reconcileJudgeBudget } : {}),
+      ...(this.embeddingJobLimit !== undefined ? { embeddingJobLimit: this.embeddingJobLimit } : {}),
+      dreamModel: this.dreamModel,
       prune: async () => ({ jobs: this.pruneTerminalJobs(), events: this.pruneEvents() }),
       // No embedding backfill here: report what is missing and that it was skipped.
       refreshEmbeddings: async (owner) => ({

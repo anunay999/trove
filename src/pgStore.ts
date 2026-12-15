@@ -1570,6 +1570,28 @@ export class PgGraphStore implements GraphStore {
     return new Set(result.rows.map((row) => String(row.node_id)));
   }
 
+  async evidenceSourceIdsForNodes(
+    nodeIds: string[],
+    context?: GraphOperationContext,
+  ): Promise<Map<string, string[]>> {
+    const byNode = new Map<string, string[]>(nodeIds.map((nodeId) => [nodeId, []]));
+    if (nodeIds.length === 0) return byNode;
+    const scope = ownerScope(context);
+    const result = await this.pool.query(
+      `select distinct a.node_id, coalesce(a.source_id, tu.source_id) as source_id
+       from annotation a
+       left join text_unit tu on tu.id = a.text_unit_id
+       where a.node_id = any($1::uuid[])
+         and coalesce(a.source_id, tu.source_id) is not null
+         and ($2 or a.owner_id = any($3::uuid[]))`,
+      [nodeIds, !scope.scoped, scope.readOwnerIds],
+    );
+    for (const row of result.rows) {
+      byNode.get(String(row.node_id))?.push(String(row.source_id));
+    }
+    return byNode;
+  }
+
   async resolveTextQuote(
     input: { quote: string; sourceId?: string; textUnitId?: string; limit?: number },
     context?: GraphOperationContext,

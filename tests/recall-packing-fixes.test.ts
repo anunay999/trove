@@ -147,27 +147,6 @@ describe("recall packing fixes", () => {
     assert.equal(result.atoms.find((atom) => atom.node.id === far.id)?.hops, 2, "depth-2 neighbor must be labeled hops 2");
   });
 
-  it("does not bump accessCount or lastAccessedAt while packing", async () => {
-    const marker = `ACTIVATIONSMOKE_${stamp}`;
-    const node = await store.capture({
-      title: `Activation probe ${marker}`,
-      type: "claim",
-      summary: "Recall packing must leave activation counters alone.",
-      content: `Probe body ${marker}.`,
-      evidence: [],
-      links: [],
-    }, context);
-
-    const result = await store.recall({ query: marker, tokenBudget: 2000, depth: 0, includeEvidence: false });
-    assert.ok(result.atoms.some((atom) => atom.node.id === node.id), "probe node must be packed");
-
-    const snapshot = await store.exportGraph(context);
-    const after = snapshot.nodes.find((candidate) => candidate.id === node.id);
-    assert.ok(after, "probe node missing from graph snapshot");
-    assert.equal(after.accessCount, 0, "recall packing must not bump accessCount");
-    assert.equal(after.lastAccessedAt, null, "recall packing must not stamp lastAccessedAt");
-  });
-
   it("caps per-node evidence at 5 query-relevant units so other atoms keep their bodies", async () => {
     const marker = `QUOKKASMOKE_${stamp}`;
     const paragraphs: string[] = [];

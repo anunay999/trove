@@ -298,7 +298,7 @@ function resolveMetadataFilter(
   optionMetadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
   if (!inputMetadata && !optionMetadata) return undefined;
-  const merged = { ...(optionMetadata ?? {}), ...(inputMetadata ?? {}) };
+  const merged = { ...optionMetadata, ...inputMetadata };
   const entries = Object.entries(merged).filter(([, value]) => value !== undefined);
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
@@ -408,7 +408,7 @@ async function performRecallInner(
   }, context, { onArm: (arm, nodes) => emit({ stage: "seeds", arm, nodes }) });
   emit({ stage: "fused", nodes: search.nodes });
 
-  const sourceCache: Record<string, SourceSummary> = { ...(search.sources ?? {}) };
+  const sourceCache: Record<string, SourceSummary> = { ...search.sources };
 
   const nowMs = Date.now();
   type Candidate = {
@@ -452,21 +452,32 @@ async function performRecallInner(
         }
       }
       if (needsSourceCheck.length > 0) {
-        const expandedEvidence = await store.getEvidenceForNodes(needsSourceCheck, context);
+        let sourceIdsByNode: Map<string, string[]>;
+        if (store.evidenceSourceIdsForNodes) {
+          sourceIdsByNode = await store.evidenceSourceIdsForNodes(needsSourceCheck, context);
+        } else {
+          const expandedEvidence = await store.getEvidenceForNodes(needsSourceCheck, context);
+          sourceIdsByNode = new Map(
+            [...expandedEvidence.entries()].map(([nodeId, units]) => [
+              nodeId,
+              [...new Set(units.map((unit) => unit.sourceId))],
+            ]),
+          );
+        }
         const missingSourceIds = new Set<string>();
-        for (const units of expandedEvidence.values()) {
-          for (const unit of units) {
-            if (!(unit.sourceId in sourceCache)) missingSourceIds.add(unit.sourceId);
+        for (const sourceIds of sourceIdsByNode.values()) {
+          for (const sourceId of sourceIds) {
+            if (!(sourceId in sourceCache)) missingSourceIds.add(sourceId);
           }
         }
         if (missingSourceIds.size > 0) {
           Object.assign(sourceCache, await store.readSourcesByIds([...missingSourceIds], context));
         }
         for (const nodeId of needsSourceCheck) {
-          const units = expandedEvidence.get(nodeId) ?? [];
+          const sourceIds = sourceIdsByNode.get(nodeId) ?? [];
           if (
-            units.some((unit) => {
-              const source = sourceCache[unit.sourceId];
+            sourceIds.some((sourceId) => {
+              const source = sourceCache[sourceId];
               return Boolean(source && matchesMetadataFilter(source.metadata, activeMetadataFilter));
             })
           ) {

@@ -5,7 +5,7 @@ import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { readFileSync } from "node:fs";
 import type { AuthContext } from "../src/auth.js";
-import type { GraphEdge, GraphNode } from "../src/contracts.js";
+import type { GraphNode } from "../src/contracts.js";
 import type { GraphLintFinding, GraphOperationContext, GraphStore } from "../src/graphCore.js";
 import {
   composeMcpInstructions,
@@ -26,59 +26,21 @@ import {
   WORKSPACE_GUIDE_SKILL_NAME,
   WORKSPACE_GUIDE_SKILL_URI,
 } from "../src/workspacePrimer.js";
+import { makeAuth, makeEdge as baseMakeEdge, makeNode as baseMakeNode } from "./helpers.js";
 
-let seq = 0;
-function makeNode(overrides: Partial<GraphNode> = {}): GraphNode {
-  seq += 1;
-  const id = `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`;
-  return {
-    id,
-    type: "claim",
-    slug: `node-${seq}`,
-    title: `Node ${seq}`,
-    summary: `Summary for node ${seq}`,
-    content: null,
-    revisionId: id,
-    updatedAt: "2026-12-10T00:00:00.000Z",
-    accessCount: 0,
-    lastAccessedAt: null,
-    ...overrides,
-  };
-}
+const makeNode = (overrides: Partial<GraphNode> = {}): GraphNode =>
+  baseMakeNode({ summary: "Summary for test node", updatedAt: "2026-12-10T00:00:00.000Z", ...overrides });
 
-function makeEdge(
-  from: GraphNode,
-  to: GraphNode,
-  predicate: string,
-  recordedAt = "2026-12-11T00:00:00.000Z",
-): GraphEdge {
-  seq += 1;
-  return {
-    id: `10000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
-    fromNodeId: from.id,
-    toNodeId: to.id,
-    predicate,
-    weight: 1,
-    recordedAt,
-    validFrom: recordedAt,
-    validUntil: null,
-    expiredAt: null,
-    invalidatedBy: null,
-    invalidationReason: null,
-  };
-}
+const makeEdge = (from: GraphNode, to: GraphNode, predicate: string, recordedAt = "2026-12-11T00:00:00.000Z") =>
+  baseMakeEdge(from, to, predicate, recordedAt);
 
-function authFor(ownerId: string, sharedOwnerIds?: string[]): AuthContext {
-  return {
-    actorId: `actor-${ownerId}`,
+const authFor = (ownerId: string, sharedOwnerIds?: string[]): AuthContext =>
+  makeAuth({
     ownerId,
     ...(sharedOwnerIds ? { sharedOwnerIds } : {}),
     scopes: ["graph:read", "graph:write:capture", "graph:write:link", "graph:write:ingest"],
-    mode: "token",
     interfaceId: "test-mcp",
-    requestId: `req-${ownerId}`,
-  };
-}
+  });
 
 describe("workspace primer: renderer", () => {
   it("returns starter bootstrap guide and templates when the workspace is empty", () => {

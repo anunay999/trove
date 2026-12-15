@@ -2,7 +2,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { skillEntry } from "@modelcontextprotocol/server/ext/skills";
 import { remember } from "../src/agentOps.js";
-import type { AuthContext } from "../src/auth.js";
 import { DREAM_PAGE_MARKER, isDreamPage, performDream } from "../src/dream.js";
 import {
   adaptDreamModel,
@@ -23,18 +22,7 @@ import type { DreamModel } from "../src/jobs.js";
 import { createGraduatedSkillsRouter } from "../src/routes/skills.js";
 import { createWorkspaceSkillsExtension } from "../src/skills.js";
 import { InMemoryGraphStore } from "../src/store.js";
-import { sleep } from "./helpers.js";
-
-function makeAuth(ownerId: string): AuthContext {
-  return {
-    actorId: `user:${ownerId}`,
-    scopes: ["graph:read", "graph:write:update"],
-    mode: "api_key",
-    interfaceId: "http",
-    requestId: "req-test",
-    ownerId,
-  };
-}
+import { makeAuth, sleep } from "./helpers.js";
 
 describe("hybrid dream v2 (2-stage sieve -> optional budgeted LLM) & graduated skills", () => {
   it("Stage 1 runs at $0 with no LLM: preserves deterministic checks and discovers semantic conflicts, orphans, policy proposals, and skill candidates", async () => {
@@ -62,7 +50,7 @@ describe("hybrid dream v2 (2-stage sieve -> optional budgeted LLM) & graduated s
       links: [{ toSlug: billingHub.node.slug, predicate: "part_of" }],
     });
 
-    await sleep(15);
+    await sleep(5);
     const laterPolicy = await store.ingest({
       kind: "agent_note",
       title: "Refund policy v2",
@@ -201,7 +189,7 @@ describe("hybrid dream v2 (2-stage sieve -> optional budgeted LLM) & graduated s
       links: [{ toSlug: hub.node.slug, predicate: "part_of" }],
     }, ownerContext);
 
-    await sleep(15);
+    await sleep(5);
     await store.ingest({
       kind: "agent_note",
       title: "Auth policy v2",
@@ -300,7 +288,7 @@ describe("hybrid dream v2 (2-stage sieve -> optional budgeted LLM) & graduated s
     // 5. Approve via HTTP router -> exposed via toDynamicWorkspaceSkills & SEP-2640 SkillsExtension
     const router = createGraduatedSkillsRouter({
       graduatedSkillStore: skillStore,
-      authorizeRequest: async () => makeAuth(ownerId),
+      authorizeRequest: async () => makeAuth({ ownerId, actorId: `user:${ownerId}`, mode: "api_key", interfaceId: "http", scopes: ["graph:read", "graph:write:update"] }),
     });
 
     const listRes = await router.request("http://localhost/v1/graduated-skills?status=candidate");
@@ -365,7 +353,7 @@ describe("hybrid dream v2 (2-stage sieve -> optional budgeted LLM) & graduated s
         links: [{ toSlug: hub.node.slug, predicate: "part_of" }],
       });
     }
-    await sleep(15);
+    await sleep(5);
     for (let i = 1; i <= 4; i += 1) {
       await store.ingest({
         kind: "agent_note",

@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type pg from "pg";
-import type { AuthContext } from "../src/auth.js";
 import { performRecall } from "../src/recall.js";
 import {
   buildRecallReplay,
@@ -18,18 +17,7 @@ import {
 import { createReceiptsRouter } from "../src/routes/receipts.js";
 import { InMemoryGraphStore } from "../src/store.js";
 import { createTroveService } from "../src/troveService.js";
-
-function makeAuth(overrides: Partial<AuthContext> = {}): AuthContext {
-  return {
-    actorId: "agent-test",
-    scopes: ["graph:read", "graph:write", "graph:write:capture", "graph:write:link", "graph:write:ingest"],
-    mode: "token",
-    interfaceId: "test",
-    requestId: "req-1",
-    ownerId: "owner-alpha",
-    ...overrides,
-  };
-}
+import { makeAuth } from "./helpers.js";
 
 describe("computeLaplaceUtilityPrior", () => {
   it("returns 0 with no feedback and stays bounded in [-0.08, +0.08]", () => {

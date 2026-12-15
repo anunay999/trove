@@ -11,18 +11,10 @@ import { createApp } from "../src/server.js";
 import { loadMcpSkillCatalog } from "../src/skills.js";
 import { InMemoryGraphStore } from "../src/store.js";
 import { InMemoryPolicyStore } from "../src/workspacePolicy.js";
+import { makeAuth } from "./helpers.js";
 
-function authFor(ownerId: string, actorId = `actor:${ownerId}`): AuthContext {
-  return {
-    actorId,
-    mode: "token",
-    scopes: ["graph:admin"],
-    ownerId,
-    superuser: false,
-    interfaceId: "test",
-    requestId: "req-test",
-  };
-}
+const authFor = (ownerId: string, actorId = `actor:${ownerId}`): AuthContext =>
+  makeAuth({ actorId, ownerId, scopes: ["graph:admin"], superuser: false });
 
 function parseToolJson<T>(res: { content: Array<{ type: string; text?: string | undefined }> }): T {
   const first = res.content[0];

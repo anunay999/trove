@@ -13,7 +13,7 @@ import {
   performReconcileNode,
   type ReconcileJudge,
 } from "../src/reconcile.js";
-import { isolateDatabase, hasPostgres } from "./helpers.js";
+import { isolateDatabase, hasPostgres, withEnv } from "./helpers.js";
 
 // Queue-state assertions: own database under Postgres (see helpers.isolateDatabase).
 await isolateDatabase("reconcile");
@@ -471,22 +471,6 @@ describe("reconcile: distance gate (backlog #27)", () => {
 describe("reconcile: judge is opt-in via TROVE_RECONCILE_JUDGE=1", () => {
   // The env-var default is what keeps unbounded per-write LLM spend out of
   // deployments that never asked for it (backlog #27 is the real gate).
-  function withEnv(vars: Record<string, string | undefined>, run: () => void): void {
-    const saved: Record<string, string | undefined> = {};
-    for (const key of Object.keys(vars)) {
-      saved[key] = process.env[key];
-      if (vars[key] === undefined) delete process.env[key];
-      else process.env[key] = vars[key];
-    }
-    try {
-      run();
-    } finally {
-      for (const key of Object.keys(saved)) {
-        if (saved[key] === undefined) delete process.env[key];
-        else process.env[key] = saved[key];
-      }
-    }
-  }
 
   it("runs once a provider exists, without anyone remembering a flag", () => {
     // The judge was opt-in for a year and 1,081 production jobs ran without one

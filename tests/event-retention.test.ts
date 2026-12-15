@@ -1,9 +1,8 @@
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import pg from "pg";
 import { InMemoryGraphStore } from "../src/store.js";
-import { suiteStore, closeStore, isolateDatabase, hasPostgres } from "./helpers.js";
+import { suiteStore, closeStore, isolateDatabase, hasPostgres, pgQuery as sql } from "./helpers.js";
 import {
   capEventPayload,
   EVENT_PAYLOAD_MAX_BYTES,
@@ -31,17 +30,6 @@ import type { GraphEvent } from "../src/graphCore.js";
 await isolateDatabase("event-retention");
 
 const DAY_MS = 86_400_000;
-
-/** Run one statement against the suite's Postgres database. */
-async function sql<T extends Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> {
-  const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
-  await client.connect();
-  try {
-    return (await client.query(text, params)).rows as T[];
-  } finally {
-    await client.end();
-  }
-}
 
 function syntheticEvent(id: string, ageDays: number): GraphEvent {
   return {

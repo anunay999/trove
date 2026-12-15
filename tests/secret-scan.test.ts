@@ -1,11 +1,76 @@
 import { describe, it, after, before } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
-import { suiteStore, closeStore, hasPostgres, isolateDatabase } from "./helpers.js";
+import type pg from "pg";
+import { ingest, remember } from "../src/agentOps.js";
+import type { RememberInput } from "../src/contracts.js";
+import { findSecrets, TeamSpaceError } from "../src/spaces.js";
 import { redactionMarker, redactText, sweepSecrets } from "../src/secretScan.js";
+import { suiteStore, closeStore, drainJobs, hasPostgres, isolateDatabase } from "./helpers.js";
 
 process.env.TROVE_EMBEDDING_PROVIDER = "fake";
 await isolateDatabase("secret-scan");
+
+// Every value here is fake.
+const SHAPES: Array<[label: string, text: string, value: string]> = [
+  ["connection string with a password", "use postgresql://svc.reader:Zx81QWERtyuiop12AsdfGhjk@db.example.com:6432/app", "Zx81QWERtyuiop12AsdfGhjk"],
+  ["bearer token", "curl -H 'Authorization: Bearer abcDEF0123456789ghiJKL0123456789'", "Bearer abcDEF0123456789ghiJKL0123456789"],
+  ["private key", "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----"],
+  ["Stripe secret key", "STRIPE=sk_test_abcdefghijklmnop1234", "sk_test_abcdefghijklmnop1234"],
+  ["AWS access key", "key id ASIAABCDEFGHIJKLMNOP here", "ASIAABCDEFGHIJKLMNOP"],
+  ["JSON web token", "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk"],
+];
+
+describe("secret detection", () => {
+  for (const [label, text, value] of SHAPES) {
+    it(`locates a ${label} without quoting it`, () => {
+      const found = findSecrets(text);
+      assert.equal(found.length, 1, JSON.stringify(found));
+      assert.equal(found[0]!.label, label);
+      assert.equal(text.slice(found[0]!.start, found[0]!.end), value, "the span covers exactly the secret");
+    });
+  }
+
+  it("leaves placeholders, local defaults and prose alone", () => {
+    for (const text of [
+      "Authorization: Bearer <your trove_ key>",
+      "postgres://trove:trove@localhost:5433/trove",
+      "the bearer token budget is 8000 tokens",
+      "Rotate the API key monthly.",
+    ]) assert.deepEqual(findSecrets(text), [], text);
+  });
+});
+
+describe("remember and ingest refuse secrets", () => {
+  const { store, context, stamp } = suiteStore("secrets");
+  after(async () => {
+    await closeStore(store);
+  });
+
+  it("refuses the write, names the kind, never echoes the value, and stores nothing", async () => {
+    const value = "Zx81QWERtyuiop12AsdfGhjk";
+    const title = `Prod replica access ${stamp}`;
+    const summary = `Read with postgresql://ro.user:${value}@db.example.com:6432/app`;
+    const refused = (error: unknown): boolean => {
+      assert.ok(error instanceof TeamSpaceError, String(error));
+      assert.equal(error.code, "secret_in_write");
+      assert.match(error.message, /connection string with a password/);
+      assert.ok(!error.message.includes(value), "the refusal must not repeat the secret");
+      return true;
+    };
+    await assert.rejects(remember(store, { title, summary } as RememberInput, context), refused);
+    await assert.rejects(ingest(store, { kind: "paste", title, contentText: summary, metadata: {} }, context), refused);
+    const hits = await store.grep({ pattern: value, scope: "all", limit: 5, caseSensitive: false }, context);
+    assert.equal(hits.matches.length, 0, "nothing from the refused writes was stored");
+  });
+
+  it("still saves the same note once the secret is removed", async () => {
+    const saved = await remember(store, {
+      title: `Prod replica access ${stamp} clean`,
+      summary: "Read with the replica service entry in ~/.pg_service.conf; the password lives in ~/.pgpass.",
+    } as RememberInput, context);
+    assert.ok(saved.node.id);
+  });
+});
 
 describe("redaction markers", () => {
   it("keep the span's length so char offsets stay valid", () => {
@@ -20,11 +85,10 @@ describe("redaction markers", () => {
 });
 
 describe("secret scan and redaction over a database", { skip: hasPostgres() ? false : "requires Postgres" }, () => {
-  const { store, context, stamp } = suiteStore("secret-scan");
-  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-  // Fake, but shaped like the real one found in November.
-  const value = `Zx81QWERtyuiop12Asdf${String(stamp).slice(-6)}`;
-  const dsn = `postgresql://svc.reader:${value}@db.example.com:6432/app`;
+  let suite!: ReturnType<typeof suiteStore>;
+  let pool!: pg.Pool;
+  let value = "";
+  let dsn = "";
   let nodeId = "";
   let sourceId = "";
 
@@ -42,6 +106,14 @@ describe("secret scan and redaction over a database", { skip: hasPostgres() ? fa
   };
 
   before(async () => {
+    const { default: pgMod } = await import("pg");
+    suite = suiteStore("secret-scan");
+    pool = new pgMod.Pool({ connectionString: process.env.DATABASE_URL });
+    const { store, context, stamp } = suite;
+    // Fake, but shaped like the real one found in November.
+    value = `Zx81QWERtyuiop12Asdf${String(stamp).slice(-6)}`;
+    dsn = `postgresql://svc.reader:${value}@db.example.com:6432/app`;
+
     // Seeded the way older writes and imports got in: straight through the store.
     const ingested = await store.ingest({ kind: "paste", title: `Ops paste ${stamp}`, contentText: `# Access\n\nRead with ${dsn} only.\n\nOther notes.`, metadata: {} }, context);
     sourceId = ingested.source.id;
@@ -56,16 +128,12 @@ describe("secret scan and redaction over a database", { skip: hasPostgres() ? fa
     }, context);
     nodeId = node.id;
     await store.update({ nodeId, baseRevisionId: node.revisionId, summary: `Still ${dsn}, now via the pooler.` }, context);
-    for (let index = 0; index < 200; index += 1) {
-      const next = (await store.jobs({ status: "pending", limit: 1 }))[0];
-      if (!next) break;
-      await store.runJob({ jobId: next.id });
-    }
+    await drainJobs(store);
   });
 
   after(async () => {
-    await pool.end();
-    await closeStore(store);
+    await pool?.end();
+    if (suite) await closeStore(suite.store);
   });
 
   it("scan reports every location by table, row, field and span, never the value", async () => {
@@ -82,9 +150,9 @@ describe("secret scan and redaction over a database", { skip: hasPostgres() ? fa
   });
 
   it("a dry run changes nothing", async () => {
-    const before = await everywhere();
+    const beforeCount = await everywhere();
     await sweepSecrets(pool, { apply: false });
-    assert.equal(await everywhere(), before);
+    assert.equal(await everywhere(), beforeCount);
   });
 
   it("redact scrubs every copy, keeps offsets valid, drops derived embeddings, and is safe to rerun", async () => {
@@ -107,7 +175,7 @@ describe("secret scan and redaction over a database", { skip: hasPostgres() ? fa
     );
     for (const row of spans.rows) assert.equal(row.slice, row.text, "char offsets still slice the source to the unit");
 
-    const read = await store.read({ nodeId }, context, { trackAccess: false });
+    const read = await suite.store.read({ nodeId }, suite.context, { trackAccess: false });
     assert.match(read?.summary ?? "", /\[secret removed\]/);
     const embeddedAfter = await pool.query(
       "select count(*)::int as n from embedding where owner_table = 'node_revision' and owner_id in (select id from node_revision where node_id = $1)",

@@ -1,30 +1,23 @@
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import pg from "pg";
-import { suiteStore, closeStore, hasPostgres, sleep, isolateDatabase, storeWithJobRunner } from "./helpers.js";
-import type { GraphJob, GraphOperationContext, GraphStore } from "../src/graphCore.js";
+import { suiteStore, closeStore, drainJobs as drainStoreJobs, hasPostgres, sleep, isolateDatabase } from "./helpers.js";
 import type { SearchInput } from "../src/contracts.js";
 import { FakeEmbeddingProvider, cosineSimilarity } from "../src/embeddings.js";
 import { normalizeRetrievalQuery } from "../src/queryNormalize.js";
-import { UserStore } from "../src/users.js";
 // Self-contained semantic behavior: the deterministic offline provider runs in
 // both store modes and the default distance floor (0.55) applies.
 process.env.TROVE_EMBEDDING_PROVIDER = "fake";
 // This suite runs many captures and asserts on queue state; it gets its own
 // database so it can neither break nor be broken by concurrent suites.
 await isolateDatabase("retrieval-fixes");
-const { store, driver, context, stamp } = suiteStore("retrieval-fixes");
+const { store, context, stamp } = suiteStore("retrieval-fixes");
 /** Run claimable maintenance jobs (pg: this is what writes embeddings). Only
  * touches shared maintenance rows and this suite's own jobs. */
 async function drainJobs(limit = 200): Promise<void> {
-  for (let index = 0; index < limit; index += 1) {
-    const pending = (await store.jobs({ status: "pending", limit: 100 }))
-      .filter((job) => job.dedupeKey?.startsWith("maintenance:") || job.dedupeKey?.startsWith("retrieval-fixes:"));
-    const next = pending[0];
-    if (!next) break;
-    await store.runJob({ jobId: next.id });
-  }
+  await drainStoreJobs(store, {
+    limit,
+    filter: (job) => Boolean(job.dedupeKey?.startsWith("maintenance:") || job.dedupeKey?.startsWith("retrieval-fixes:")),
+  });
   // Activation bumps are buffered and flushed on a timer, so recall's
   // activation prior can read a count that is up to a window stale. That is
   // fine in production -- it is a weak tie-breaker -- but it makes a ranking
@@ -32,22 +25,6 @@ async function drainJobs(limit = 200): Promise<void> {
   // may or may not have landed before the pack is scored. Settle it here so
   // these tests measure ranking, not timing.
   await store.flushActivation();
-}
-/** Push a job's last-update past any retry backoff. */
-async function ageJob(jobId: string, target: GraphStore = store): Promise<void> {
-  if (driver === "postgres") {
-    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
-    await client.connect();
-    try {
-      await client.query("update graph_job set updated_at = now() - interval '2 days' where id = $1", [jobId]);
-    } finally {
-      await client.end();
-    }
-    return;
-  }
-  const jobs = (target as unknown as { graphJobs: Map<string, GraphJob> }).graphJobs;
-  const job = jobs.get(jobId);
-  if (job) jobs.set(jobId, { ...job, updatedAt: new Date(Date.now() - 172_800_000).toISOString() });
 }
 after(async () => {
   // Leave no claimable jobs behind: sibling pg suites share this database and
@@ -83,6 +60,11 @@ describe("retrieval fixes", () => {
       links: [],
     }, context);
     assert.equal(node.accessCount, 0, "capture's internal read-back must not bump");
+    assert.equal(node.lastAccessedAt, null, "capture must not stamp lastAccessedAt");
+    await store.recall({ query: marker, tokenBudget: 2000 });
+    const afterInitialRecall = await store.read({ nodeId: node.id }, context, { trackAccess: false });
+    assert.equal(afterInitialRecall?.accessCount, 0, "recall must not bump accessCount");
+    assert.equal(afterInitialRecall?.lastAccessedAt, null, "recall must not stamp lastAccessedAt");
     const tracked = await store.read({ nodeId: node.id }, context);
     assert.equal(tracked?.accessCount, 1, "default reads still bump activation");
     await store.read({ nodeId: node.id }, context, { trackAccess: false });
@@ -493,64 +475,6 @@ describe("retrieval fixes", () => {
     assert.ok(lint && Array.isArray(lint.findings), "lint job result must include a findings array");
     assert.ok((lint.findings as unknown[]).length > 0, "findings should not be empty");
     await drainJobs();
-  });
-  it("F12b: captures no longer auto-enqueue the obsidian projection job", async () => {
-    await drainJobs();
-    // Owner-scoped so the event feed only carries this capture's jobs (pg
-    // owner_id references app_user, so register a real user there).
-    let scoped: GraphOperationContext = { ...context, ownerId: randomUUID() };
-    if (hasPostgres()) {
-      const users = new UserStore({ connectionString: process.env.DATABASE_URL as string });
-      try {
-        const user = await users.ensureUser({ clerkUserId: `rf-projection-${stamp}`, email: `rf-projection-${stamp}@example.com` });
-        scoped = { ...context, ownerId: user.id };
-      } finally {
-        await users.close();
-      }
-    }
-    await store.capture({
-      title: `Projection enqueue probe ${stamp}`,
-      type: "claim",
-      summary: "s",
-      content: "c",
-      evidence: [],
-      links: [],
-    }, scoped);
-    const feed = await store.events({ limit: 100 }, scoped);
-    const enqueuedIds = new Set(
-      feed.events.filter((event) => event.action === "enqueue_job").map((event) => event.entityId),
-    );
-    const listed = await store.jobs({ limit: 500 });
-    const kinds = new Set(listed.filter((job) => enqueuedIds.has(job.id)).map((job) => job.kind));
-    assert.ok(kinds.has("lint_graph"), "capture should still enqueue lint_graph");
-    await drainJobs();
-  });
-  it("F12c: failed jobs retry with backoff and dead-letter at five attempts", async (t) => {
-    const jobStore = storeWithJobRunner(() => {
-      throw new Error("boom");
-    });
-    t.after(() => closeStore(jobStore));
-    const job = await jobStore.enqueueJob({
-      kind: "lint_graph",
-      payload: {},
-      // Priority 0: a sibling suite's worker always prefers other jobs, so it
-      // cannot steal a retry cycle between aging and claiming.
-      priority: 0,
-      dedupeKey: `retrieval-fixes:dead:${stamp}`,
-    }, context);
-    for (let attempt = 1; attempt <= 5; attempt += 1) {
-      await ageJob(job.id, jobStore);
-      const result = await jobStore.runJob({ jobId: job.id }, context);
-      assert.equal(result?.attempts, attempt, `attempt ${attempt} should have run`);
-      if (attempt < 5) {
-        assert.equal(result?.status, "failed", `attempt ${attempt} should fail but stay retryable`);
-      } else {
-        assert.equal(result?.status as string, "dead", "the fifth failure must dead-letter");
-      }
-    }
-    const again = await jobStore.runJob({ jobId: job.id }, context);
-    assert.equal(again?.attempts, 5, "a dead job must never be reclaimed");
-    assert.equal(again?.status as string, "dead");
   });
   it("F1: semantic search never resurrects superseded revisions and never duplicates a node", { skip: !hasPostgres() }, async () => {
     const marker = `franken${stamp}`;

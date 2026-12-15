@@ -6,7 +6,6 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { remember } from "../src/agentOps.js";
 import type { AuthContext } from "../src/auth.js";
-import type { GraphChatModel } from "../src/chatModel.js";
 import { runGraphChat, type GraphChatEvent } from "../src/graphChat.js";
 import {
   RESERVED_NODE_METADATA_KEYS,
@@ -28,18 +27,9 @@ import {
 } from "../src/pgStore.js";
 import { createApp } from "../src/server.js";
 import { InMemoryGraphStore } from "../src/store.js";
-import { closeStore, isolateDatabase, suiteStore } from "./helpers.js";
+import { closeStore, insertOwner, isolateDatabase, pgQuery, scriptedModel, suiteStore } from "./helpers.js";
 
 await isolateDatabase("metadata-provenance");
-
-function scriptedModel(chunks: string[]): GraphChatModel {
-  return {
-    name: "fake-chat",
-    async *stream() {
-      for (const chunk of chunks) yield chunk;
-    },
-  };
-}
 
 async function collectChatEvents(events: AsyncGenerator<GraphChatEvent>): Promise<GraphChatEvent[]> {
   const out: GraphChatEvent[] = [];
@@ -170,7 +160,7 @@ describe("mergeCallerNodeMetadata & reserved keys", () => {
 });
 
 describe("caller node metadata, JSONB filtering, and inline source provenance", () => {
-  const { store, context, stamp } = suiteStore("metadata-provenance");
+  const { store, driver, context, stamp } = suiteStore("metadata-provenance");
   const TOKEN = `quasar${stamp}`;
 
   after(async () => {
@@ -847,6 +837,380 @@ describe("caller node metadata, JSONB filtering, and inline source provenance", 
     assert.equal(done.sources?.[alphaSrc.source.id]?.title, "Billing Webhook Spec");
     assert.equal(done.sources?.[alphaSrc.source.id]?.uri, "file:///specs/billing-webhook.md");
     assert.equal(betaSrc.source.id in (done.sources ?? {}), false);
+  });
+
+  it("recall({ metadata, depth: 1 }) checks textUnitId and direct sourceId-only neighbor annotations", async () => {
+    const TAG = `depthcheck${stamp}`;
+
+    const matchSrc = await store.ingest({
+      kind: "markdown_page",
+      title: `Matching Spec ${TAG}`,
+      uri: `https://docs.example.com/${TAG}/match`,
+      contentText: `Matching source payload for ${TAG} circuit breaker rules.`,
+      metadata: { project: "alpha", suite: TAG },
+    }, context);
+    const matchDirectSrc = await store.ingest({
+      kind: "paste",
+      title: `Matching Direct Memo ${TAG}`,
+      contentText: `Direct source-only memo for ${TAG} escalation paths.`,
+      metadata: { project: "alpha", suite: TAG },
+    }, context);
+    const otherSrc = await store.ingest({
+      kind: "markdown_page",
+      title: `Non-Matching Spec ${TAG}`,
+      uri: `https://docs.example.com/${TAG}/other`,
+      contentText: `Unrelated beta payload for ${TAG} billing exports.`,
+      metadata: { project: "beta", suite: TAG },
+    }, context);
+
+    const seed = await store.capture({
+      title: `${TAG} primary seed node`,
+      type: "claim",
+      summary: `Seed claim ${TAG} for depth-1 evidence neighbor filtering.`,
+      evidence: [],
+      links: [],
+      metadata: { project: "alpha", suite: TAG },
+    }, context);
+
+    // Distinct vocabulary on all 4 neighbors so they can ONLY enter via depth-1 expansion,
+    // and empty node.metadata so eligibility depends strictly on annotation -> source.metadata.
+    const neighborTextUnitMatch = await store.capture({
+      title: `Circuit breaker threshold ${stamp}`,
+      type: "claim",
+      summary: `Trips after five consecutive upstream timeouts.`,
+      evidence: [{ sourceId: matchSrc.source.id, textUnitId: matchSrc.textUnits[0]!.id, selector: {} }],
+      links: [],
+    }, context);
+    const neighborTextUnitMismatch = await store.capture({
+      title: `Ledger export cadence ${stamp}`,
+      type: "claim",
+      summary: `Nightly CSV snapshots upload at midnight UTC.`,
+      evidence: [{ sourceId: otherSrc.source.id, textUnitId: otherSrc.textUnits[0]!.id, selector: {} }],
+      links: [],
+    }, context);
+
+    const neighborDirectSourceMatch = await store.capture({
+      title: `Escalation rotation handbook ${stamp}`,
+      type: "claim",
+      summary: `Primary responder pages secondary after ten minutes.`,
+      evidence: [],
+      links: [],
+    }, context);
+    await store.annotate({
+      sourceId: matchDirectSrc.source.id,
+      nodeId: neighborDirectSourceMatch.id,
+      motivation: "supports",
+      body: {},
+      selector: {},
+    }, context);
+
+    const neighborDirectSourceMismatch = await store.capture({
+      title: `Warehouse retention schedule ${stamp}`,
+      type: "claim",
+      summary: `Raw parquet partitions expire after ninety days.`,
+      evidence: [],
+      links: [],
+    }, context);
+    await store.annotate({
+      sourceId: otherSrc.source.id,
+      nodeId: neighborDirectSourceMismatch.id,
+      motivation: "supports",
+      body: {},
+      selector: {},
+    }, context);
+
+    for (const target of [
+      neighborTextUnitMatch,
+      neighborTextUnitMismatch,
+      neighborDirectSourceMatch,
+      neighborDirectSourceMismatch,
+    ]) {
+      await store.link({ fromNodeId: seed.id, toNodeId: target.id, predicate: "relates_to", weight: 1 }, context);
+    }
+
+    const recalled = await store.recall({
+      query: `${TAG} primary seed`,
+      tokenBudget: 8000,
+      depth: 1,
+      includeEvidence: true,
+      metadata: { project: "alpha", suite: TAG },
+    }, context);
+
+    const atomIds = new Set(recalled.atoms.map((a) => a.node.id));
+    assert.ok(atomIds.has(seed.id), "seed node must be included");
+    assert.ok(atomIds.has(neighborTextUnitMatch.id), "textUnitId-backed matching neighbor must be included");
+    assert.equal(atomIds.has(neighborTextUnitMismatch.id), false, "textUnitId-backed non-matching neighbor must be excluded");
+    assert.ok(atomIds.has(neighborDirectSourceMatch.id), "direct sourceId-only matching neighbor must be included via evidenceSourceIdsForNodes");
+    assert.equal(atomIds.has(neighborDirectSourceMismatch.id), false, "direct sourceId-only non-matching neighbor must be excluded");
+
+    for (const edge of recalled.edges) {
+      assert.notEqual(edge.toNodeId, neighborTextUnitMismatch.id);
+      assert.notEqual(edge.toNodeId, neighborDirectSourceMismatch.id);
+    }
+    assert.equal(otherSrc.source.id in (recalled.sources ?? {}), false, "non-matching source must never be hydrated");
+  });
+
+  it("enforces cross-tenant and shared-space isolation for readSourcesByIds, metadata filtering, read hydration, and in-memory ingest dedupe", async () => {
+    const ISO = `metaiso${stamp}`;
+    const sharedMeta = { project: "alpha", isoGroup: ISO };
+
+    let ownerA: string;
+    let ownerB: string;
+    let teamSpaceId: string;
+    if (driver === "postgres") {
+      ownerA = await insertOwner(`meta-iso-a-${stamp}@example.com`);
+      ownerB = await insertOwner(`meta-iso-b-${stamp}@example.com`);
+      const tenantRows = await pgQuery<{ id: string }>(
+        "insert into tenant (name) values ($1) returning id",
+        [`MetaIsoTeam ${stamp}`],
+      );
+      const spaceRows = await pgQuery<{ id: string }>(
+        "insert into space (tenant_id, kind) values ($1, 'shared') returning id",
+        [tenantRows[0]!.id],
+      );
+      teamSpaceId = String(spaceRows[0]!.id);
+    } else {
+      ownerA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      ownerB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+      teamSpaceId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    }
+
+    const ctxA = { ...context, ownerId: ownerA };
+    const ctxB = { ...context, ownerId: ownerB };
+    const ctxTeam = { ...context, ownerId: teamSpaceId };
+    const ctxAWithTeam = { ...context, ownerId: ownerA, sharedOwnerIds: [teamSpaceId] };
+
+    const srcA = await store.ingest({
+      kind: "markdown_page",
+      title: `Owner A Spec ${ISO}`,
+      uri: `https://docs.example.com/${ISO}/a`,
+      contentText: `Tenant A private spec ${ISO} with identical alpha metadata.`,
+      metadata: sharedMeta,
+    }, ctxA);
+    const srcB = await store.ingest({
+      kind: "markdown_page",
+      title: `Owner B Spec ${ISO}`,
+      uri: `https://docs.example.com/${ISO}/b`,
+      contentText: `Tenant B private spec ${ISO} with identical alpha metadata.`,
+      metadata: sharedMeta,
+    }, ctxB);
+    const srcTeam = await store.ingest({
+      kind: "markdown_page",
+      title: `Team Shared Spec ${ISO}`,
+      uri: `https://docs.example.com/${ISO}/team`,
+      contentText: `Team shared spec ${ISO} with identical alpha metadata.`,
+      metadata: sharedMeta,
+    }, ctxTeam);
+
+    // Evidence-backed nodes (no direct node.metadata) so both memory and PG enforce source-owner filtering.
+    const nodeA = await store.capture({
+      title: `${ISO} tenant A claim`,
+      type: "claim",
+      summary: `Tenant A claim ${ISO} backed by srcA.`,
+      evidence: [{ sourceId: srcA.source.id, textUnitId: srcA.textUnits[0]!.id, selector: {} }],
+      links: [],
+    }, ctxA);
+    const neighborA = await store.capture({
+      title: `Tenant A neighbor detail ${stamp}`,
+      type: "claim",
+      summary: `Private A depth-1 detail backed directly by srcA.`,
+      evidence: [],
+      links: [],
+    }, ctxA);
+    await store.annotate({ sourceId: srcA.source.id, nodeId: neighborA.id, motivation: "supports", body: {}, selector: {} }, ctxA);
+    await store.link({ fromNodeId: nodeA.id, toNodeId: neighborA.id, predicate: "relates_to", weight: 1 }, ctxA);
+
+    const nodeB = await store.capture({
+      title: `${ISO} tenant B claim`,
+      type: "claim",
+      summary: `Tenant B claim ${ISO} backed by srcB.`,
+      evidence: [{ sourceId: srcB.source.id, textUnitId: srcB.textUnits[0]!.id, selector: {} }],
+      links: [],
+    }, ctxB);
+    const neighborB = await store.capture({
+      title: `Tenant B neighbor detail ${stamp}`,
+      type: "claim",
+      summary: `Private B depth-1 detail backed directly by srcB.`,
+      evidence: [],
+      links: [],
+    }, ctxB);
+    await store.annotate({ sourceId: srcB.source.id, nodeId: neighborB.id, motivation: "supports", body: {}, selector: {} }, ctxB);
+    await store.link({ fromNodeId: nodeB.id, toNodeId: neighborB.id, predicate: "relates_to", weight: 1 }, ctxB);
+
+    const nodeTeam = await store.capture({
+      title: `${ISO} team shared claim`,
+      type: "claim",
+      summary: `Team claim ${ISO} backed by srcTeam.`,
+      evidence: [{ sourceId: srcTeam.source.id, textUnitId: srcTeam.textUnits[0]!.id, selector: {} }],
+      links: [],
+    }, ctxTeam);
+    const neighborTeam = await store.capture({
+      title: `Team shared neighbor detail ${stamp}`,
+      type: "claim",
+      summary: `Shared depth-1 detail backed directly by srcTeam.`,
+      evidence: [],
+      links: [],
+    }, ctxTeam);
+    await store.annotate({ sourceId: srcTeam.source.id, nodeId: neighborTeam.id, motivation: "supports", body: {}, selector: {} }, ctxTeam);
+    await store.link({ fromNodeId: nodeTeam.id, toNodeId: neighborTeam.id, predicate: "relates_to", weight: 1 }, ctxTeam);
+
+    const allSourceIds = [srcA.source.id, srcB.source.id, srcTeam.source.id];
+
+    // 1. readSourcesByIds enforces private vs shared-space readOwnerIds.
+    const sourcesA = await store.readSourcesByIds(allSourceIds, ctxA);
+    assert.deepEqual(Object.keys(sourcesA), [srcA.source.id]);
+
+    const sourcesB = await store.readSourcesByIds(allSourceIds, ctxB);
+    assert.deepEqual(Object.keys(sourcesB), [srcB.source.id]);
+
+    const sourcesATeam = await store.readSourcesByIds(allSourceIds, ctxAWithTeam);
+    assert.deepEqual(new Set(Object.keys(sourcesATeam)), new Set([srcA.source.id, srcTeam.source.id]));
+
+    // 2. search({ metadata }) isolates ownerA vs ownerB and includes teamSpaceId via readOwnerIds.
+    const searchA = await store.search({
+      query: ISO,
+      mode: "lexical",
+      includeTextUnits: true,
+      limit: 20,
+      metadata: sharedMeta,
+    }, ctxA);
+    assert.ok(searchA.nodes.some((n) => n.id === nodeA.id));
+    assert.equal(searchA.nodes.some((n) => n.id === nodeB.id || n.id === nodeTeam.id), false);
+    assert.ok(searchA.textUnits.length > 0 && searchA.textUnits.every((u) => u.sourceId === srcA.source.id));
+    assert.deepEqual(Object.keys(searchA.sources ?? {}), [srcA.source.id]);
+
+    const searchATeam = await store.search({
+      query: ISO,
+      mode: "lexical",
+      includeTextUnits: true,
+      limit: 20,
+      metadata: sharedMeta,
+    }, ctxAWithTeam);
+    assert.ok(searchATeam.nodes.some((n) => n.id === nodeA.id));
+    assert.ok(searchATeam.nodes.some((n) => n.id === nodeTeam.id));
+    assert.equal(searchATeam.nodes.some((n) => n.id === nodeB.id), false);
+    assert.equal(searchATeam.textUnits.some((u) => u.sourceId === srcB.source.id), false);
+    assert.deepEqual(new Set(Object.keys(searchATeam.sources ?? {})), new Set([srcA.source.id, srcTeam.source.id]));
+
+    // 3. grep({ metadata }) isolates nodes & sources across tenants and exposes team space.
+    const grepA = await store.grep({
+      pattern: ISO,
+      scope: "all",
+      caseSensitive: false,
+      limit: 50,
+      metadata: sharedMeta,
+    }, ctxA);
+    assert.ok(grepA.matches.some((m) => m.kind === "node" && m.nodeId === nodeA.id));
+    assert.equal(grepA.matches.some((m) => m.nodeId === nodeB.id || m.nodeId === nodeTeam.id), false);
+    assert.ok(grepA.matches.some((m) => m.kind === "source" && m.sourceId === srcA.source.id));
+    assert.equal(grepA.matches.some((m) => m.sourceId === srcB.source.id || m.sourceId === srcTeam.source.id), false);
+
+    const grepATeam = await store.grep({
+      pattern: ISO,
+      scope: "all",
+      caseSensitive: false,
+      limit: 50,
+      metadata: sharedMeta,
+    }, ctxAWithTeam);
+    assert.ok(grepATeam.matches.some((m) => m.kind === "node" && m.nodeId === nodeA.id));
+    assert.ok(grepATeam.matches.some((m) => m.kind === "node" && m.nodeId === nodeTeam.id));
+    assert.equal(grepATeam.matches.some((m) => m.nodeId === nodeB.id || m.sourceId === srcB.source.id), false);
+    assert.ok(grepATeam.matches.some((m) => m.kind === "source" && m.sourceId === srcTeam.source.id));
+
+    // 4. recall({ metadata, depth: 1 }) keeps cross-tenant seeds, neighbors, and sources isolated.
+    const recallA = await store.recall({
+      query: ISO,
+      tokenBudget: 8000,
+      depth: 1,
+      includeEvidence: true,
+      metadata: sharedMeta,
+    }, ctxA);
+    const recallAIds = new Set(recallA.atoms.map((a) => a.node.id));
+    assert.ok(recallAIds.has(nodeA.id));
+    assert.ok(recallAIds.has(neighborA.id));
+    assert.equal(recallAIds.has(nodeB.id) || recallAIds.has(neighborB.id), false);
+    assert.equal(recallAIds.has(nodeTeam.id) || recallAIds.has(neighborTeam.id), false);
+    assert.equal(srcB.source.id in (recallA.sources ?? {}), false);
+    assert.equal(srcTeam.source.id in (recallA.sources ?? {}), false);
+
+    const recallATeam = await store.recall({
+      query: ISO,
+      tokenBudget: 8000,
+      depth: 1,
+      includeEvidence: true,
+      metadata: sharedMeta,
+    }, ctxAWithTeam);
+    const recallATeamIds = new Set(recallATeam.atoms.map((a) => a.node.id));
+    assert.ok(recallATeamIds.has(nodeA.id));
+    assert.ok(recallATeamIds.has(neighborA.id));
+    assert.ok(recallATeamIds.has(nodeTeam.id));
+    assert.ok(recallATeamIds.has(neighborTeam.id));
+    assert.equal(recallATeamIds.has(nodeB.id) || recallATeamIds.has(neighborB.id), false);
+    assert.equal(srcB.source.id in (recallATeam.sources ?? {}), false);
+    assert.ok(srcA.source.id in (recallATeam.sources ?? {}));
+    assert.ok(srcTeam.source.id in (recallATeam.sources ?? {}));
+
+    // 5. read() inline sources hydration respects tenant & shared-space scope.
+    const readA = await store.read({ nodeId: nodeA.id }, ctxA);
+    assert.equal(readA?.sources?.[srcA.source.id]?.id, srcA.source.id);
+    const readTeamAsATeam = await store.read({ nodeId: nodeTeam.id }, ctxAWithTeam);
+    assert.equal(readTeamAsATeam?.sources?.[srcTeam.source.id]?.id, srcTeam.source.id);
+    const readBAsA = await store.read({ nodeId: nodeB.id }, ctxA);
+    assert.equal(readBAsA?.sources?.[srcB.source.id], undefined, "read() must never hydrate another tenant's source");
+    if (driver === "postgres") {
+      assert.equal(readBAsA, null, "Postgres read() must hide another tenant's node entirely");
+    }
+
+    // 6. InMemoryGraphStore.ingest() deduplicates identical text per owner, never across owners.
+    const memStore = new InMemoryGraphStore({ embeddings: null });
+    const dupText = `Identical ingested text across tenants ${ISO}.`;
+    const firstA = memStore.ingest({ kind: "paste", title: "A copy 1", contentText: dupText, metadata: { project: "alpha" } }, ctxA);
+    const secondA = memStore.ingest({ kind: "paste", title: "A copy 2", contentText: dupText, metadata: { project: "alpha" } }, ctxA);
+    const firstB = memStore.ingest({ kind: "paste", title: "B copy 1", contentText: dupText, metadata: { project: "alpha" } }, ctxB);
+    assert.equal(secondA.source.id, firstA.source.id, "same owner ingesting identical text must dedupe");
+    assert.notEqual(firstB.source.id, firstA.source.id, "different owner ingesting identical text must get its own source row");
+    assert.deepEqual(Object.keys(await memStore.readSourcesByIds([firstA.source.id, firstB.source.id], ctxA)), [firstA.source.id]);
+    assert.deepEqual(Object.keys(await memStore.readSourcesByIds([firstA.source.id, firstB.source.id], ctxB)), [firstB.source.id]);
+  });
+
+  it("rejects invalid non-object metadata payloads with 400 on /v1/search, /v1/recall, /v1/grep, and /v1/remember", async () => {
+    const httpStore = new InMemoryGraphStore({ embeddings: null });
+    const httpAuth: AuthContext = {
+      actorId: "http-validation-tester",
+      mode: "token",
+      scopes: ["graph:read", "graph:write", "graph:write:capture"],
+      interfaceId: "http",
+      requestId: "req-http-invalid-meta",
+    };
+    const app = createApp({
+      store: httpStore,
+      driver: "memory",
+      billingStore: null,
+      authorizeRequest: async () => httpAuth,
+    });
+
+    const invalidPayloads: unknown[] = ["bad", [1, 2]];
+    const routes: Array<{ path: string; base: Record<string, unknown> }> = [
+      { path: "/v1/search", base: { query: "backoff" } },
+      { path: "/v1/recall", base: { query: "backoff" } },
+      { path: "/v1/grep", base: { pattern: "backoff" } },
+      { path: "/v1/remember", base: { title: "Invalid meta", type: "claim", summary: "Summary" } },
+    ];
+
+    for (const route of routes) {
+      for (const metadata of invalidPayloads) {
+        const res = await app.request(route.path, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...route.base, metadata }),
+        });
+        assert.equal(
+          res.status,
+          400,
+          `expected 400 on ${route.path} with metadata=${JSON.stringify(metadata)}, got ${res.status}`,
+        );
+      }
+    }
   });
 });
 

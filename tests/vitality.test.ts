@@ -9,48 +9,7 @@ import {
   summarizeVitality,
 } from "../src/vitality.js";
 import { InMemoryGraphStore } from "../src/store.js";
-
-let seq = 0;
-function makeNode(overrides: Partial<GraphNode> = {}): GraphNode {
-  seq += 1;
-  const id = `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`;
-  return {
-    id,
-    type: "claim",
-    slug: `node-${seq}`,
-    title: `Node ${seq}`,
-    summary: null,
-    content: null,
-    revisionId: id,
-    updatedAt: "2026-11-10T00:00:00.000Z",
-    accessCount: 0,
-    lastAccessedAt: null,
-    ...overrides,
-  };
-}
-
-function makeEdge(
-  from: GraphNode,
-  to: GraphNode,
-  predicate = "relates_to",
-  overrides: Partial<GraphEdge> = {},
-): GraphEdge {
-  seq += 1;
-  return {
-    id: `10000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
-    fromNodeId: from.id,
-    toNodeId: to.id,
-    predicate,
-    weight: 1,
-    recordedAt: "2026-11-10T00:00:00.000Z",
-    validFrom: "2026-11-10T00:00:00.000Z",
-    validUntil: null,
-    expiredAt: null,
-    invalidatedBy: null,
-    invalidationReason: null,
-    ...overrides,
-  };
-}
+import { makeEdge, makeNode } from "./helpers.js";
 
 describe("atom vitality engine", () => {
   const now = new Date("2026-11-12T12:00:00.000Z");

@@ -111,11 +111,11 @@ describe("job worker", () => {
 
     assert.notEqual(await pendingSinceStart(), 0, "expected pending maintenance jobs before the worker starts");
 
-    const worker = startJobWorker(store, { intervalMs: 25, maxJobsPerTick: 10 });
+    const worker = startJobWorker(store, { intervalMs: 15, maxJobsPerTick: 10 });
     const deadline = Date.now() + 5000;
     while (await pendingSinceStart() > 0) {
       assert.ok(Date.now() <= deadline, "worker did not drain pending jobs within 5s");
-      await sleep(25);
+      await sleep(10);
     }
     await worker.stop();
 
@@ -133,7 +133,7 @@ describe("job worker", () => {
       priority: 99,
       dedupeKey: `worker-smoke:after-stop:${stamp}`,
     }, context);
-    await sleep(150);
+    await sleep(60);
     const stillPending = (await store.jobs({ status: "pending", limit: 100 }))
       .some((job) => job.id === afterStop.id);
     assert.ok(stillPending, "worker kept running after stop()");

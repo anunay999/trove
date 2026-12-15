@@ -658,6 +658,12 @@ export type GraphStore = {
    */
   evidenceNodeIds(nodeIds: string[], context?: GraphOperationContext): MaybePromise<Set<string>>;
   /**
+   * Batched lookup of distinct visible source IDs linked to each node via
+   * annotations (both direct `annotation.sourceId` and indirect
+   * `annotation.textUnitId -> textUnit.sourceId`).
+   */
+  evidenceSourceIdsForNodes?(nodeIds: string[], context?: GraphOperationContext): MaybePromise<Map<string, string[]>>;
+  /**
    * Resolve quoted span text to the text unit(s) containing it (backlog #9a —
    * cite by quote). Exact matches contain the quote verbatim
    * (case-insensitive); fuzzy matches come back only when nothing contains it,

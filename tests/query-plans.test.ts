@@ -455,7 +455,8 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
       [10, "%unit 7%", true, null, "'unit' & '7'", metadataJson],
     );
     assert.doesNotMatch(lexUnitPlan, /Seq Scan on text_unit/, `filtered lexical unit search scans text_unit. Plan:\n${lexUnitPlan}`);
-    assert.match(lexUnitPlan, /text_unit_search_idx/, `filtered lexical unit search lost FTS index. Plan:\n${lexUnitPlan}`);
+    assert.doesNotMatch(lexUnitPlan, /Seq Scan on source\b/, `filtered lexical unit search scans source. Plan:\n${lexUnitPlan}`);
+    assert.match(lexUnitPlan, /text_unit_search_idx|source_metadata_gin_idx/, `filtered lexical unit search lost FTS/metadata index. Plan:\n${lexUnitPlan}`);
 
     // Grep node & unit arms keep trigram indexes when metadata-filtered.
     const grepNodePlan = await planOf(

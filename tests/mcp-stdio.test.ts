@@ -15,8 +15,8 @@ describe("mcp stdio server", () => {
     );
     client = new Client({ name: "trove-smoke-client", version: "0.1.0" });
     transport = new StdioClientTransport({
-      command: "npx",
-      args: ["tsx", "src/mcpServer.ts"],
+      command: process.execPath,
+      args: ["--import", "tsx", "src/mcpServer.ts"],
       cwd: process.cwd(),
       env,
       stderr: "pipe",

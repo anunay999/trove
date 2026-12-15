@@ -2077,20 +2077,32 @@ export type StartServerOptions = {
   autorunJobs?: boolean;
 };
 
-function loadOptionalEnvFile(): void {
+export function resolveEnvFilePath(
+  moduleUrl: string = import.meta.url,
+  cwd: string = process.cwd(),
+): string | null {
   const candidates = [
-    fileURLToPath(new URL("../.env", import.meta.url)),
-    fileURLToPath(new URL("../../.env", import.meta.url)),
-    resolve(process.cwd(), ".env"),
+    fileURLToPath(new URL("../.env", moduleUrl)),
+    fileURLToPath(new URL("../../.env", moduleUrl)),
+    resolve(cwd, ".env"),
   ];
   for (const candidate of candidates) {
-    if (!existsSync(candidate)) continue;
-    try {
-      process.loadEnvFile(candidate);
-    } catch {
-      // .env is optional; real environment variables always win.
-    }
-    return;
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+export function loadOptionalEnvFile(
+  options: { moduleUrl?: string; cwd?: string } = {},
+): string | null {
+  const envPath = resolveEnvFilePath(options.moduleUrl, options.cwd);
+  if (!envPath) return null;
+  try {
+    process.loadEnvFile(envPath);
+    return envPath;
+  } catch {
+    // .env is optional; real environment variables always win.
+    return null;
   }
 }
 

@@ -205,22 +205,27 @@ describe("recall", () => {
   // and never to swap a body for an older revision, which is the incoherence
   // that got asOf removed.
   it("leaves a query with no temporal words exactly as it is today", async () => {
-    const withFeature = await performRecall(store, { query: "recall smoke", tokenBudget: 2000 });
+    // Pin Date.now so both recalls compute activation at the exact same instant:
+    // without pinning, millisecond drift changes unrounded activation float string
+    // lengths and can flip JSON.stringify(pack).length across a 4-char token
+    // boundary, making spentTokens drift by 1 even when every score matches to 6dp.
+    const fixedNow = Date.now();
+    const originalNow = Date.now;
+    Date.now = () => fixedNow;
+    let withFeature: Awaited<ReturnType<typeof performRecall>>;
+    let withoutFeature: Awaited<ReturnType<typeof performRecall>>;
+    try {
+      withFeature = await performRecall(store, { query: "recall smoke", tokenBudget: 2000 });
+      // Passing temporalScope: false is the baseline for "what recall did before".
+      withoutFeature = await performRecall(store, { query: "recall smoke", tokenBudget: 2000 }, undefined, { temporalScope: false });
+    } finally {
+      Date.now = originalNow;
+    }
     assert.equal(withFeature.temporalScope, undefined, "a dateless query must report no scope");
     assert.ok(!withFeature.context.includes("Temporal scope"), "a dateless pack must not grow a scope line");
-
-    // Passing temporalScope: false is the baseline for "what recall did before".
-    const withoutFeature = await performRecall(store, { query: "recall smoke", tokenBudget: 2000 }, undefined, { temporalScope: false });
-    // Byte-identical bar the last float digits: the activation term reads the
-    // wall clock, so two recalls milliseconds apart already differ around the
-    // tenth decimal. Anything this feature could do would move a score by
-    // 0.25, or reorder atoms, or add a field — all of which survive rounding.
-    const shape = (pack: Awaited<ReturnType<typeof store.recall>>): string =>
-      JSON.stringify(pack, (_key, value) =>
-        (typeof value === "number" && !Number.isInteger(value) ? Number(value.toFixed(6)) : value));
-    assert.equal(
-      shape(withFeature),
-      shape(withoutFeature),
+    assert.deepEqual(
+      withFeature,
+      withoutFeature,
       "a dateless recall must be identical with temporal scoping on and off",
     );
   });

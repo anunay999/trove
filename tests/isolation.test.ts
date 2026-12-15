@@ -369,4 +369,112 @@ describe("per-user isolation", { skip: databaseUrl ? false : "requires a Postgre
     assert.notEqual(bobSource.source.id, aliceSource.source.id, "cross-owner ingest deduped into Alice's source row");
     assert.equal((await store.readSource({ sourceId: bobSource.source.id }, B))?.id, bobSource.source.id, "Bob cannot read his own ingested source");
   });
+
+  it("isolates readSourcesByIds and metadata-filtered search, grep, and recall(depth: 1) even when tenants share identical metadata JSON", async () => {
+    const META_MARK = `METATENANT${stamp}`;
+    const sharedMeta = { project: "shared-alpha", env: "prod", batch: META_MARK };
+
+    const aliceMetaSrc = await store.ingest({
+      kind: "markdown_page",
+      title: `Alice Shared Meta Spec ${META_MARK}`,
+      uri: `https://docs.example.com/${META_MARK}/alice`,
+      contentText: `Alice confidential payload ${META_MARK} sharing alpha metadata.`,
+      metadata: sharedMeta,
+    }, A);
+    const bobMetaSrc = await store.ingest({
+      kind: "markdown_page",
+      title: `Bob Shared Meta Spec ${META_MARK}`,
+      uri: `https://docs.example.com/${META_MARK}/bob`,
+      contentText: `Bob confidential payload ${META_MARK} sharing alpha metadata.`,
+      metadata: sharedMeta,
+    }, B);
+
+    const aliceMetaNode = await store.capture({
+      title: `Alice metadata node ${META_MARK}`,
+      type: "claim",
+      summary: `Alice secret ${META_MARK} under shared metadata.`,
+      evidence: [{ sourceId: aliceMetaSrc.source.id, textUnitId: aliceMetaSrc.textUnits[0]!.id, selector: {} }],
+      links: [],
+      metadata: sharedMeta,
+    }, A);
+    const aliceMetaNeighbor = await store.capture({
+      title: `Alice metadata neighbor ${stamp}`,
+      type: "claim",
+      summary: `Alice depth-1 detail backed by aliceMetaSrc.`,
+      evidence: [],
+      links: [],
+    }, A);
+    await store.annotate({ sourceId: aliceMetaSrc.source.id, nodeId: aliceMetaNeighbor.id, motivation: "supports", body: {}, selector: {} }, A);
+    await store.link({ fromNodeId: aliceMetaNode.id, toNodeId: aliceMetaNeighbor.id, predicate: "relates_to", weight: 1 }, A);
+
+    const bobMetaNode = await store.capture({
+      title: `Bob metadata node ${META_MARK}`,
+      type: "claim",
+      summary: `Bob own claim ${META_MARK} under shared metadata.`,
+      evidence: [{ sourceId: bobMetaSrc.source.id, textUnitId: bobMetaSrc.textUnits[0]!.id, selector: {} }],
+      links: [],
+      metadata: sharedMeta,
+    }, B);
+    const bobMetaNeighbor = await store.capture({
+      title: `Bob metadata neighbor ${stamp}`,
+      type: "claim",
+      summary: `Bob depth-1 detail backed by bobMetaSrc.`,
+      evidence: [],
+      links: [],
+    }, B);
+    await store.annotate({ sourceId: bobMetaSrc.source.id, nodeId: bobMetaNeighbor.id, motivation: "supports", body: {}, selector: {} }, B);
+    await store.link({ fromNodeId: bobMetaNode.id, toNodeId: bobMetaNeighbor.id, predicate: "relates_to", weight: 1 }, B);
+
+    // 1. readSourcesByIds enforces strict tenant isolation.
+    const bobSources = await store.readSourcesByIds([aliceMetaSrc.source.id, bobMetaSrc.source.id], B);
+    assert.deepEqual(Object.keys(bobSources), [bobMetaSrc.source.id], "readSourcesByIds leaked Alice's source to Bob");
+
+    const aliceSources = await store.readSourcesByIds([aliceMetaSrc.source.id, bobMetaSrc.source.id], A);
+    assert.deepEqual(Object.keys(aliceSources), [aliceMetaSrc.source.id], "readSourcesByIds leaked Bob's source to Alice");
+
+    // 2. search({ metadata }) never crosses tenants even on identical metadata JSON.
+    const bobSearch = await store.search({
+      query: META_MARK,
+      mode: "lexical",
+      includeTextUnits: true,
+      limit: 20,
+      metadata: sharedMeta,
+    }, B);
+    assert.ok(bobSearch.nodes.some((n) => n.id === bobMetaNode.id));
+    assert.equal(bobSearch.nodes.some((n) => n.id === aliceMetaNode.id), false, "search({ metadata }) leaked Alice's node to Bob");
+    assert.ok(bobSearch.textUnits.every((u) => u.sourceId === bobMetaSrc.source.id));
+    assert.equal(aliceMetaSrc.source.id in (bobSearch.sources ?? {}), false, "search({ metadata }) hydrated Alice's source for Bob");
+
+    // 3. grep({ metadata }) never crosses tenants.
+    const bobGrep = await store.grep({
+      pattern: META_MARK,
+      scope: "all",
+      caseSensitive: false,
+      limit: 50,
+      metadata: sharedMeta,
+    }, B);
+    assert.ok(bobGrep.matches.some((m) => m.kind === "node" && m.nodeId === bobMetaNode.id));
+    assert.ok(bobGrep.matches.some((m) => m.kind === "source" && m.sourceId === bobMetaSrc.source.id));
+    assert.equal(
+      bobGrep.matches.some((m) => m.nodeId === aliceMetaNode.id || m.sourceId === aliceMetaSrc.source.id),
+      false,
+      "grep({ metadata }) leaked Alice's node or source to Bob",
+    );
+
+    // 4. recall({ metadata, depth: 1 }) returns only Bob's subgraph and sources.
+    const bobRecall = await store.recall({
+      query: META_MARK,
+      tokenBudget: 6000,
+      depth: 1,
+      includeEvidence: true,
+      metadata: sharedMeta,
+    }, B);
+    const bobAtomIds = new Set(bobRecall.atoms.map((a) => a.node.id));
+    assert.ok(bobAtomIds.has(bobMetaNode.id));
+    assert.ok(bobAtomIds.has(bobMetaNeighbor.id));
+    assert.equal(bobAtomIds.has(aliceMetaNode.id) || bobAtomIds.has(aliceMetaNeighbor.id), false, "recall({ metadata, depth: 1 }) leaked Alice's nodes to Bob");
+    assert.equal(bobRecall.evidence.some((u) => u.sourceId === aliceMetaSrc.source.id), false);
+    assert.equal(bobRecall.citations.some((c) => c.sourceId === aliceMetaSrc.source.id), false);
+    assert.equal(aliceMetaSrc.source.id in (bobRecall.sources ?? {}), false);
+  });
 });
