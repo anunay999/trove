@@ -1,25 +1,10 @@
-import { after, before, describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
-import net from "node:net";
 import { InMemoryGraphStore } from "../src/store.js";
+import { createApp } from "../src/server.js";
 import type { GraphNode } from "../src/contracts.js";
 import type { GraphSkeletonEdge, GraphSkeletonNode, GraphTotals } from "../src/graphCore.js";
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close(() => reject(new Error("could not allocate ephemeral port")));
-        return;
-      }
-      server.close(() => resolve(address.port));
-    });
-    server.on("error", reject);
-  });
-}
+import { makeAuth, sleep } from "./helpers.js";
 
 describe("graphSkeleton, searchGraphStubs, expandGraph (unit)", () => {
   it("computes exact totals, global degree, reconcile/superseded vitality, and respects limit/focus", () => {
@@ -88,8 +73,13 @@ describe("graphSkeleton, searchGraphStubs, expandGraph (unit)", () => {
 });
 
 describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)", () => {
-  let server: ChildProcess;
-  let baseUrl = "";
+  const store = new InMemoryGraphStore({ embeddings: null });
+  const app = createApp({
+    store,
+    driver: "memory",
+    billingStore: null,
+    authorizeRequest: async () => makeAuth({ ownerId: undefined, scopes: ["graph:admin"] }),
+  });
 
   const expectedByType: Record<string, number> = { project: 1 }; // seed "Trove" is type "project"
   const trueDegree = new Map<string, number>();
@@ -106,12 +96,12 @@ describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)",
   let batchSeedBNeighbor!: { id: string; slug: string };
 
   async function apiGet<T>(path: string): Promise<{ status: number; json: T }> {
-    const res = await fetch(`${baseUrl}${path}`);
+    const res = await app.request(path);
     return { status: res.status, json: (await res.json()) as T };
   }
 
   async function apiPost<T>(path: string, body: unknown): Promise<{ status: number; json: T }> {
-    const res = await fetch(`${baseUrl}${path}`, {
+    const res = await app.request(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -119,14 +109,14 @@ describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)",
     return { status: res.status, json: (await res.json()) as T };
   }
 
-  async function captureNode(input: {
+  function captureNode(input: {
     title: string;
     type: GraphNode["type"];
     slug?: string;
     summary?: string;
     content?: string;
-  }): Promise<GraphNode> {
-    const res = await apiPost<{ node: GraphNode }>("/v1/capture", {
+  }): GraphNode {
+    const node = store.capture({
       title: input.title,
       type: input.type,
       ...(input.slug ? { slug: input.slug } : {}),
@@ -135,63 +125,20 @@ describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)",
       evidence: [],
       links: [],
     });
-    assert.ok(res.status === 200 || res.status === 201, `capture failed for ${input.title} (${res.status})`);
     expectedByType[input.type] = (expectedByType[input.type] ?? 0) + 1;
-    trueDegree.set(res.json.node.id, 0);
-    return res.json.node;
+    trueDegree.set(node.id, 0);
+    return node;
   }
 
-  async function linkNodes(fromNodeId: string, toNodeId: string, predicate = "relates_to", weight = 1): Promise<void> {
-    const res = await apiPost<{ edge: { id: string } }>("/v1/link", {
-      fromNodeId,
-      toNodeId,
-      predicate,
-      weight,
-    });
-    assert.ok(res.status === 200 || res.status === 201, `link failed ${fromNodeId} -> ${toNodeId} (${res.status})`);
+  function linkNodes(fromNodeId: string, toNodeId: string, predicate = "relates_to", weight = 1): void {
+    const edge = store.link({ fromNodeId, toNodeId, predicate, weight });
+    assert.ok(edge, `link failed ${fromNodeId} -> ${toNodeId}`);
     totalSeededEdges += 1;
     trueDegree.set(fromNodeId, (trueDegree.get(fromNodeId) ?? 0) + 1);
     trueDegree.set(toNodeId, (trueDegree.get(toNodeId) ?? 0) + 1);
   }
 
   before(async () => {
-    const port = await freePort();
-    baseUrl = `http://127.0.0.1:${port}`;
-    server = spawn(process.execPath, ["--import", "tsx", "src/server.ts", "--no-autorun-jobs"], {
-      cwd: new URL("..", import.meta.url).pathname,
-      env: {
-        ...process.env,
-        PORT: String(port),
-        TROVE_STORE: "memory",
-        DATABASE_URL: "",
-        TROVE_SERVICE_TOKENS: "",
-        TROVE_EMBEDDING_PROVIDER: "fake",
-        CLERK_SECRET_KEY: "",
-        CLERK_PUBLISHABLE_KEY: "",
-        OPENAI_API_KEY: "",
-        ANTHROPIC_API_KEY: "",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("server did not start")), 30_000);
-      let stderr = "";
-      server.stderr?.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString();
-      });
-      server.stdout?.on("data", (chunk: Buffer) => {
-        if (chunk.toString().includes("Trove listening")) {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-      server.once("exit", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`server exited ${code}: ${stderr}`));
-      });
-    });
-
     // Seed 399 nodes (+ 1 built-in "Trove" seed = 400 total live nodes):
     // - 5 major clusters × 56 nodes = 280 connected nodes (hubs, sub-hubs, leaves)
     // - 1 small deep chain cluster (20 nodes: small degrees so excluded from top-120 skeleton)
@@ -201,32 +148,32 @@ describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)",
 
     // 1. Five dense hubs clusters (5 × 56 = 280 nodes)
     for (let c = 0; c < 5; c += 1) {
-      const hub = await captureNode({
+      const hub = captureNode({
         title: `Cluster ${c} Core Hub`,
         type: "project",
       });
       clusterHubs.push({ id: hub.id, slug: hub.slug });
       const subHubs: GraphNode[] = [];
       for (let s = 0; s < 5; s += 1) {
-        const sub = await captureNode({
+        const sub = captureNode({
           title: `Cluster ${c} Subhub ${s}`,
           type: types[(c + s) % types.length]!,
           slug: `cluster-${c}-sub-${s}`,
         });
         subHubs.push(sub);
-        await linkNodes(hub.id, sub.id, "part_of", 2);
+        linkNodes(hub.id, sub.id, "part_of", 2);
       }
       // 50 leaves attached to sub-hubs (and first 10 also linked to main hub so main hub has degree 15)
       for (let i = 0; i < 50; i += 1) {
-        const leaf = await captureNode({
+        const leaf = captureNode({
           title: `Cluster ${c} Leaf ${i}`,
           type: types[(c + i) % types.length]!,
           slug: `cluster-${c}-leaf-${i}`,
         });
         const parentSub = subHubs[i % subHubs.length]!;
-        await linkNodes(parentSub.id, leaf.id, "relates_to", 1);
+        linkNodes(parentSub.id, leaf.id, "relates_to", 1);
         if (i < 10) {
-          await linkNodes(hub.id, leaf.id, "supports", 1.5);
+          linkNodes(hub.id, leaf.id, "supports", 1.5);
         }
       }
     }
@@ -250,10 +197,10 @@ describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)",
             : i === 2
               ? "zephyr-deep-leaf"
               : `zephyr-chain-${i}`;
-      const node = await captureNode({ title, type: "claim", slug });
+      const node = captureNode({ title, type: "claim", slug });
       chain.push(node);
       if (i > 0) {
-        await linkNodes(chain[i - 1]!.id, node.id, "follows", 1);
+        linkNodes(chain[i - 1]!.id, node.id, "follows", 1);
       }
     }
     deepHubNode = { id: chain[0]!.id, slug: chain[0]!.slug, title: chain[0]!.title };
@@ -266,39 +213,37 @@ describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)",
 
     // 3. 10 superseded pairs (20 nodes, 10 `supersedes` edges)
     for (let i = 0; i < 10; i += 1) {
-      const oldNode = await captureNode({
+      const oldNode = captureNode({
         title: `Legacy Policy v${i}`,
         type: "decision",
         slug: `legacy-policy-v${i}`,
       });
-      const newNode = await captureNode({
+      const newNode = captureNode({
         title: `Current Policy v${i}`,
         type: "decision",
         slug: `current-policy-v${i}`,
       });
-      await linkNodes(newNode.id, oldNode.id, "supersedes", 1);
+      linkNodes(newNode.id, oldNode.id, "supersedes", 1);
       supersededNodeIds.push(oldNode.id);
     }
 
     // 4. 79 orphan nodes (+ 1 built-in "Trove" seed = 80 orphans total)
     // Put our searchable hidden orphan FIRST so newer orphans push it out of the 12-orphan recent sample.
-    const hidden = await captureNode({
+    const hidden = captureNode({
       title: "Xylophone Quasar Almanac",
       type: "entity",
       slug: "xylophone-quasar-almanac",
     });
     hiddenSearchOrphan = { id: hidden.id, slug: hidden.slug, title: hidden.title };
+    // Ensure subsequent orphans get a strictly newer updatedAt timestamp.
+    await sleep(5);
     for (let i = 1; i < 79; i += 1) {
-      await captureNode({
+      captureNode({
         title: `Standalone Note ${i}`,
         type: types[i % types.length]!,
         slug: `standalone-note-${i}`,
       });
     }
-  });
-
-  after(() => {
-    server?.kill("SIGTERM");
   });
 
   let initialSkeletonIds = new Set<string>();

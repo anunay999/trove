@@ -2,6 +2,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { AuthContext } from "./auth.js";
 import { createGraphStore } from "./createStore.js";
 import { createTroveMcpServer } from "./mcpTools.js";
+import { PgGraphStore } from "./pgStore.js";
 import { loadMcpSkillCatalog } from "./skills.js";
 
 const STDIO_ACTOR_ID = "local-stdio-agent";
@@ -32,9 +33,26 @@ async function main(): Promise<void> {
   // not advertised here because its methods are dispatched at the HTTP seam
   // only (see src/mcpTasks.ts).
   const skills = await loadMcpSkillCatalog();
-  serveStdio(() => createTroveMcpServer(store, localStdioAuthContext, { skills }), {
+  const handle = serveStdio(() => createTroveMcpServer(store, localStdioAuthContext, { skills }), {
     onerror: (error) => console.error("[mcp-stdio]", error),
   });
+  let closing: Promise<void> | null = null;
+  const shutdown = (): void => {
+    if (closing) return;
+    closing = (async () => {
+      await handle.close().catch(() => {});
+      if (store instanceof PgGraphStore) {
+        await store.close().catch(() => {});
+      }
+    })();
+  };
+  process.stdin.once("end", shutdown);
+  process.stdin.once("close", shutdown);
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+  if (process.stdin.readableEnded || process.stdin.destroyed) {
+    shutdown();
+  }
   console.error(`Trove MCP server running on stdio (${driver})`);
 }
 

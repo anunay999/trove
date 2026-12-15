@@ -626,7 +626,7 @@ export async function remember(
   const nodeMetadata =
     input.metadata !== undefined || trimmedKind !== undefined
       ? {
-          ...(input.metadata ?? {}),
+          ...input.metadata,
           ...(trimmedKind !== undefined ? { kind: trimmedKind } : {}),
         }
       : undefined;

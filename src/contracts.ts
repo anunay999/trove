@@ -133,8 +133,7 @@ export const searchInputSchema = z.object({
   includeTextUnits: z.boolean().default(true),
   mode: z.enum(["lexical", "semantic", "hybrid"]).default("hybrid"),
   limit: z.number().int().min(1).max(50).default(10),
-  // Cosine-distance ceiling for semantic hits (0..2). Default effective 0.55,
-  // overridable via TROVE_SEMANTIC_MAX_DISTANCE on the server.
+  // Cosine-distance ceiling for semantic hits (0..2). Default effective 0.55.
   maxSemanticDistance: z.number().min(0).max(2).optional(),
   metadata: metadataFilterSchema.optional(),
 });

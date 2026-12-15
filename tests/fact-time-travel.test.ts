@@ -22,9 +22,9 @@ describe("fact-level time travel", () => {
 
   it("returns the old summary at asOf and the new summary now", async () => {
     const node = await capture("summary history");
-    await sleep(20);
+    await sleep(5);
     const beforeUpdate = new Date().toISOString();
-    await sleep(20);
+    await sleep(5);
     const updated = await store.update({
       nodeId: node.id,
       baseRevisionId: node.revisionId,
@@ -40,16 +40,16 @@ describe("fact-level time travel", () => {
 
   it("returns null when asOf predates the node's first revision", async () => {
     const beforeCreation = new Date().toISOString();
-    await sleep(20);
+    await sleep(5);
     const node = await capture("not yet believed");
     assert.equal(await store.read({ nodeId: node.id, asOf: beforeCreation }, context), null);
   });
 
   it("mints distinct revisions for title-only and summary-only changes", async () => {
     const node = await capture("version fact fields");
-    await sleep(20);
+    await sleep(5);
     const beforeTitleUpdate = new Date().toISOString();
-    await sleep(20);
+    await sleep(5);
     const revisedTitle = stamp + " revised title";
     const titled = await store.update({
       nodeId: node.id,
@@ -72,9 +72,9 @@ describe("fact-level time travel", () => {
 
   it("keeps content-only revisions time-travelable", async () => {
     const node = await capture("content history");
-    await sleep(20);
+    await sleep(5);
     const beforeUpdate = new Date().toISOString();
-    await sleep(20);
+    await sleep(5);
     const updated = await store.update({
       nodeId: node.id,
       baseRevisionId: node.revisionId,

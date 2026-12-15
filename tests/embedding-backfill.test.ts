@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { GraphOperationContext } from "../src/graphCore.js";
 import { embeddingDrainRemaining } from "../src/jobs.js";
 import { PgGraphStore } from "../src/pgStore.js";
-import { isolateDatabase, hasPostgres } from "./helpers.js";
+import { isolateDatabase, hasPostgres, insertOwner } from "./helpers.js";
 
 // Owner scoping is a Postgres concern (the in-memory driver has no embedding
 // backfill). Fake provider: deterministic, offline.
@@ -15,21 +15,6 @@ let ownerA = "";
 let ownerB = "";
 let ctxA: GraphOperationContext;
 let ctxB: GraphOperationContext;
-
-async function insertOwner(email: string): Promise<string> {
-  const { default: pg } = await import("pg");
-  const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
-  await client.connect();
-  try {
-    const result = await client.query(
-      "insert into app_user (clerk_user_id, email, status) values ($1, $2, 'active') returning id",
-      [`test-${email}`, email],
-    );
-    return String(result.rows[0].id);
-  } finally {
-    await client.end();
-  }
-}
 
 describe("embedding backfill: owner scoping and batching", { skip: !hasPostgres() }, () => {
   const store = new PgGraphStore({ connectionString: process.env.DATABASE_URL as string });

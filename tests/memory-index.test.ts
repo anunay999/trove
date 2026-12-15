@@ -1,46 +1,10 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { remember } from "../src/agentOps.js";
-import type { GraphEdge, GraphNode } from "../src/contracts.js";
 import { buildMemoryIndex, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES, renderMemoryIndex } from "../src/memoryIndex.js";
-import { closeStore, isolateDatabase, sleep, suiteStore } from "./helpers.js";
+import { closeStore, isolateDatabase, makeEdge as edge, makeNode as node, sleep, suiteStore } from "./helpers.js";
 
 await isolateDatabase("memory_index");
-
-let counter = 0;
-function node(over: Partial<GraphNode>): GraphNode {
-  counter += 1;
-  const id = `00000000-0000-4000-8000-${String(counter).padStart(12, "0")}`;
-  return {
-    id,
-    type: "claim",
-    slug: `note-${counter}`,
-    title: `Note ${counter}`,
-    summary: null,
-    content: null,
-    revisionId: id,
-    updatedAt: "2026-11-01T00:00:00.000Z",
-    accessCount: 0,
-    lastAccessedAt: null,
-    ...over,
-  };
-}
-function edge(from: GraphNode, to: GraphNode, predicate: string, recordedAt = "2026-11-02T00:00:00.000Z"): GraphEdge {
-  counter += 1;
-  return {
-    id: `10000000-0000-4000-8000-${String(counter).padStart(12, "0")}`,
-    fromNodeId: from.id,
-    toNodeId: to.id,
-    predicate,
-    weight: 1,
-    recordedAt,
-    validFrom: recordedAt,
-    validUntil: null,
-    expiredAt: null,
-    invalidatedBy: null,
-    invalidationReason: null,
-  };
-}
 
 describe("memory index (renderer)", () => {
   it("says memory is empty when it is", () => {

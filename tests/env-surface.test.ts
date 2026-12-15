@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -102,9 +102,14 @@ async function envNamesDocumented(): Promise<string[]> {
 }
 
 describe("environment surface", () => {
-  it("documents no variable the code does not read", async () => {
-    const documented = await envNamesDocumented();
-    const read = await envNamesReadBySource();
+  let documented: string[] = [];
+  let read = new Set<string>();
+
+  before(async () => {
+    [documented, read] = await Promise.all([envNamesDocumented(), envNamesReadBySource()]);
+  });
+
+  it("documents no variable the code does not read", () => {
     // Consumed outside src/: LANGFUSE_BASE_URL is read directly by the vendor
     // Langfuse SDK. Documenting a variable somebody must set is right even when
     // the code that reads it is not ours.
@@ -115,14 +120,12 @@ describe("environment surface", () => {
     assert.deepEqual(stale, [], "these are documented but nothing reads them");
   });
 
-  it("does not present a test seam as deployment configuration", async () => {
-    const documented = await envNamesDocumented();
+  it("does not present a test seam as deployment configuration", () => {
     const leaked = documented.filter((name) => TEST_SEAMS.has(name) || COMPAT_FALLBACKS.has(name));
     assert.deepEqual(leaked, [], "a test seam or legacy fallback is not something an operator should set");
   });
 
-  it("keeps the documented surface small enough to hold in your head", async () => {
-    const documented = await envNamesDocumented();
+  it("keeps the documented surface small enough to hold in your head", () => {
     assert.ok(
       documented.length <= MAX_DOCUMENTED,
       `.env.example documents ${documented.length} variables (cap ${MAX_DOCUMENTED}). `
@@ -132,13 +135,12 @@ describe("environment surface", () => {
     );
   });
 
-  it("has no variable that is neither documented nor a declared seam", async () => {
-    const documented = new Set(await envNamesDocumented());
-    const read = await envNamesReadBySource();
+  it("has no variable that is neither documented nor a declared seam", () => {
+    const documentedSet = new Set(documented);
     // Node's own, and the platform's.
     const ambient = new Set(["NODE_ENV", "PORT"]);
     const undeclared = [...read]
-      .filter((name) => !documented.has(name) && !TEST_SEAMS.has(name) && !COMPAT_FALLBACKS.has(name) && !ambient.has(name))
+      .filter((name) => !documentedSet.has(name) && !TEST_SEAMS.has(name) && !COMPAT_FALLBACKS.has(name) && !ambient.has(name))
       .sort();
     assert.deepEqual(
       undeclared,

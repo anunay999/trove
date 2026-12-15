@@ -9,8 +9,6 @@ import type { AuthContext, TroveScope } from "../src/auth.js";
 import {
   ingestInputSchema,
   rememberInputSchema,
-  type GraphEdge,
-  type GraphNode,
 } from "../src/contracts.js";
 import { createPolicyRouter } from "../src/routes/policy.js";
 import { InMemoryGraphStore } from "../src/store.js";
@@ -42,47 +40,7 @@ import {
   GIANT_CONTENT_CHARS,
   rankHubSuggestions,
 } from "../src/writeGuardrails.js";
-
-function makeNode(
-  overrides: Partial<GraphNode> & Pick<GraphNode, "id" | "type" | "slug" | "title">,
-): GraphNode {
-  return {
-    summary: null,
-    content: null,
-    revisionId: "00000000-0000-4000-8000-000000000001",
-    updatedAt: "2026-12-10T00:00:00.000Z",
-    accessCount: 0,
-    lastAccessedAt: null,
-    ...overrides,
-  };
-}
-
-function makeEdge(
-  overrides: Partial<GraphEdge> & Pick<GraphEdge, "id" | "fromNodeId" | "toNodeId" | "predicate">,
-): GraphEdge {
-  return {
-    weight: 1,
-    recordedAt: "2026-12-11T00:00:00.000Z",
-    validFrom: "2026-12-11T00:00:00.000Z",
-    validUntil: null,
-    expiredAt: null,
-    invalidatedBy: null,
-    invalidationReason: null,
-    ...overrides,
-  };
-}
-
-function makeAuth(overrides: Partial<AuthContext> = {}): AuthContext {
-  return {
-    actorId: "actor-policy-test",
-    scopes: ["graph:read", "graph:write:capture", "graph:write:update", "graph:write:link"],
-    mode: "token",
-    interfaceId: "test-http",
-    requestId: "req-policy-test",
-    ownerId: "space-mine",
-    ...overrides,
-  };
-}
+import { makeAuth, makeEdge, makeNode } from "./helpers.js";
 
 describe("workspace policy: contracts & schema resolution", () => {
   it("rememberInputSchema and ingestInputSchema accept optional kind and idempotencyKey without breaking existing callers", () => {

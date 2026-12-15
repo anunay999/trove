@@ -1,6 +1,6 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { closeStore, hasPostgres, isolateDatabase, suiteStore } from "./helpers.js";
+import { closeStore, hasPostgres, isolateDatabase, scriptedModel, suiteStore } from "./helpers.js";
 import {
   buildChatMessages,
   CHAT_HISTORY_CHARS,
@@ -39,17 +39,6 @@ async function collect(events: AsyncGenerator<GraphChatEvent>): Promise<GraphCha
   const out: GraphChatEvent[] = [];
   for await (const event of events) out.push(event);
   return out;
-}
-
-/** A model that answers with fixed text, one "token" per chunk. */
-function scriptedModel(chunks: string[], name = "fake-chat"): GraphChatModel {
-  return {
-    name,
-    // eslint-disable-next-line require-yield
-    async *stream() {
-      for (const chunk of chunks) yield chunk;
-    },
-  };
 }
 
 /**

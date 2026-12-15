@@ -10,7 +10,7 @@ import {
   isEmbeddableUnitText,
   splitTextUnits,
 } from "../src/chunking.js";
-import { suiteStore, closeStore, hasPostgres, isolateDatabase } from "./helpers.js";
+import { suiteStore, closeStore, drainJobs as drainStoreJobs, hasPostgres, isolateDatabase } from "./helpers.js";
 
 /**
  * Contextual chunk embeddings (R2).
@@ -25,7 +25,6 @@ import { suiteStore, closeStore, hasPostgres, isolateDatabase } from "./helpers.
  */
 
 process.env.TROVE_EMBEDDING_PROVIDER = "fake";
-delete process.env.TROVE_SEMANTIC_MAX_DISTANCE;
 await isolateDatabase("chunk_embeddings");
 const { store, driver, context, stamp } = suiteStore("chunk-embeddings");
 
@@ -33,13 +32,10 @@ const SOURCE_ID = "00000000-0000-0000-0000-0000000000aa";
 
 /** Run this suite's own maintenance jobs — on pg, this is what writes vectors. */
 async function drainJobs(limit = 50): Promise<void> {
-  for (let index = 0; index < limit; index += 1) {
-    const pending = (await store.jobs({ status: "pending", limit: 100 }))
-      .filter((job) => job.dedupeKey?.startsWith("maintenance:"));
-    const next = pending[0];
-    if (!next) break;
-    await store.runJob({ jobId: next.id });
-  }
+  await drainStoreJobs(store, {
+    limit,
+    filter: (job) => Boolean(job.dedupeKey?.startsWith("maintenance:")),
+  });
 }
 
 async function withClient<T>(run: (client: pg.Client) => Promise<T>): Promise<T> {

@@ -2,12 +2,10 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
-import pg from "pg";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { UserStore } from "../src/users.js";
-import { createGraphStore } from "../src/createStore.js";
+import type pg from "pg";
+import type { Client as McpClient, StreamableHTTPClientTransport as McpHttpTransport } from "@modelcontextprotocol/client";
+import type { UserStore } from "../src/users.js";
 import type { GraphStore } from "../src/graphCore.js";
-import { closeStore, isolateDatabase } from "./helpers.js";
 
 /**
  * Teams end to end: a real server, real API keys, one persona per row of the
@@ -15,8 +13,12 @@ import { closeStore, isolateDatabase } from "./helpers.js";
  * (UserStore.joinOrg); everything after that goes over HTTP or MCP.
  */
 process.env.TROVE_EMBEDDING_PROVIDER = "fake";
-await isolateDatabase("team_personas");
-const databaseUrl = process.env.DATABASE_URL;
+const hasPg = Boolean(process.env.DATABASE_URL) && process.env.TROVE_STORE !== "memory";
+if (hasPg) {
+  const { isolateDatabase } = await import("./helpers.js");
+  await isolateDatabase("team_personas");
+}
+const databaseUrl = hasPg ? process.env.DATABASE_URL : undefined;
 
 async function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -35,6 +37,9 @@ describe("team personas over HTTP and MCP", { skip: databaseUrl ? false : "requi
   let users: UserStore;
   let pool: pg.Pool;
   let store: GraphStore;
+  let Client!: typeof McpClient;
+  let StreamableHTTPClientTransport!: typeof McpHttpTransport;
+  let closeStoreFn!: (target: GraphStore) => Promise<void>;
   const keys: Record<string, string> = {};
   const ids: Record<string, string> = {};
   const acme = { clerkOrgId: `org_acme_${stamp}`, name: "acme" };
@@ -52,8 +57,25 @@ describe("team personas over HTTP and MCP", { skip: databaseUrl ? false : "requi
     ((await call(persona, "/v1/recall", { query, tokenBudget: 4000 })).json.atoms as Array<{ node: { id: string } }>).map((a) => a.node.id);
 
   before(async () => {
-    users = new UserStore({ connectionString: databaseUrl! });
-    pool = new pg.Pool({ connectionString: databaseUrl! });
+    const [
+      { default: pgMod },
+      mcpClient,
+      { UserStore: UserStoreCtor },
+      { createGraphStore },
+      { closeStore },
+    ] = await Promise.all([
+      import("pg"),
+      import("@modelcontextprotocol/client"),
+      import("../src/users.js"),
+      import("../src/createStore.js"),
+      import("./helpers.js"),
+    ]);
+    Client = mcpClient.Client;
+    StreamableHTTPClientTransport = mcpClient.StreamableHTTPClientTransport;
+    closeStoreFn = closeStore;
+
+    users = new UserStoreCtor({ connectionString: databaseUrl! });
+    pool = new pgMod.Pool({ connectionString: databaseUrl! });
     store = createGraphStore().store;
 
     // sam: solo, no team. alice (admin) + bob: Acme. carol: Globex. dave: Acme, then removed.
@@ -84,7 +106,6 @@ describe("team personas over HTTP and MCP", { skip: databaseUrl ? false : "requi
         CLERK_SECRET_KEY: "",
         CLERK_PUBLISHABLE_KEY: "",
         OPENAI_API_KEY: "",
-        ANTHROPIC_API_KEY: "",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -104,7 +125,7 @@ describe("team personas over HTTP and MCP", { skip: databaseUrl ? false : "requi
     server?.kill("SIGTERM");
     if (pool) await pool.end();
     if (users) await users.close();
-    if (store) await closeStore(store);
+    if (store && closeStoreFn) await closeStoreFn(store);
   });
 
   let teamNoteId = "";

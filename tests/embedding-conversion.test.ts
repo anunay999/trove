@@ -8,7 +8,7 @@ import pg from "pg";
 import type { GraphOperationContext } from "../src/graphCore.js";
 import { PgGraphStore } from "../src/pgStore.js";
 import { applyMigrations } from "../src/migrate.js";
-import { hasPostgres } from "./helpers.js";
+import { hasPostgres, insertOwner as insertOwnerRecord } from "./helpers.js";
 
 /**
  * The halfvec + tenant conversion, on both sides of it.
@@ -104,15 +104,7 @@ async function buildDatabase(name: string, shape: Shape): Promise<string> {
   return connectionString;
 }
 
-async function insertOwner(url: string, email: string): Promise<string> {
-  return withClient(url, async (client) => {
-    const result = await client.query(
-      "insert into app_user (clerk_user_id, email, status) values ($1, $2, 'active') returning id",
-      [`test-${email}`, email],
-    );
-    return String(result.rows[0].id);
-  });
-}
+const insertOwner = (url: string, email: string): Promise<string> => insertOwnerRecord(email, url);
 
 /** Ingest for two tenants and drain the embedding backfill. */
 async function seed(store: PgGraphStore, ctx: GraphOperationContext, tag: string): Promise<string[]> {
@@ -184,14 +176,23 @@ describe("embedding storage conversion", { skip }, () => {
         const pool = (store as unknown as { pool: pg.Pool }).pool;
         const connect = pool.connect.bind(pool);
         const statements: string[] = [];
-        (pool as unknown as { connect: () => Promise<pg.PoolClient> }).connect = async () => {
-          const client = await connect();
+        const wrapClient = (client: pg.PoolClient): pg.PoolClient => {
           const query = client.query.bind(client);
           (client as unknown as { query: (...args: unknown[]) => unknown }).query = (...args: unknown[]) => {
-            statements.push(String(args[0]));
+            const first = args[0];
+            statements.push(typeof first === "string" ? first : String((first as { text?: unknown } | undefined)?.text ?? first));
             return (query as (...inner: unknown[]) => unknown)(...args);
           };
           return client;
+        };
+        (pool as unknown as { connect: (...args: unknown[]) => unknown }).connect = (...args: unknown[]) => {
+          if (typeof args[0] === "function") {
+            const cb = args[0] as (err: Error | undefined, client: pg.PoolClient | undefined, done: (release?: unknown) => void) => void;
+            return (connect as unknown as (callback: typeof cb) => void)((err, client, done) => {
+              cb(err, client ? wrapClient(client) : client, done);
+            });
+          }
+          return connect().then(wrapClient);
         };
         try {
           await store.search({ query: QUERY, includeTextUnits: true, mode: "semantic", limit: 5, maxSemanticDistance: 1.0 }, ctxB);
