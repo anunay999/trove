@@ -450,7 +450,7 @@ export class UserStore implements CommunicationLedger {
   async listApiKeys(userId: string): Promise<ApiKeySummary[]> {
     const result = await this.pool.query(
       `select id, name, key_prefix, scopes, created_at, last_used_at, revoked_at, secret
-       from user_api_key where user_id = $1 order by created_at desc`,
+       from user_api_key where user_id = $1 and space_id is null order by created_at desc`,
       [userId],
     );
     return result.rows.map((row) => ({
@@ -467,7 +467,7 @@ export class UserStore implements CommunicationLedger {
 
   async revokeApiKey(userId: string, keyId: string): Promise<boolean> {
     const result = await this.pool.query(
-      "update user_api_key set revoked_at = now() where id = $1 and user_id = $2 and revoked_at is null returning key_hash",
+      "update user_api_key set revoked_at = now() where id = $1 and user_id = $2 and space_id is null and revoked_at is null returning key_hash",
       [keyId, userId],
     );
     if ((result.rowCount ?? 0) > 0) {
@@ -507,7 +507,7 @@ export class UserStore implements CommunicationLedger {
           `select k.id, k.user_id, k.scopes, u.clerk_user_id, u.status
            from user_api_key k
            join app_user u on u.id = k.user_id
-           where k.key_hash = $1 and k.revoked_at is null`,
+           where k.key_hash = $1 and k.user_id is not null and k.space_id is null and k.revoked_at is null`,
           [hash],
         );
         if (result.rowCount === 0) {

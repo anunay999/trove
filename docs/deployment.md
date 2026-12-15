@@ -13,8 +13,8 @@ Trove requires **one** authentication mode at startup. In Docker or `NODE_ENV=pr
 | Mode | Best for | What to set |
 |---|---|---|
 | **A. Unauthenticated (Localhost)** | Solo local use bound to `127.0.0.1` | `TROVE_ALLOW_UNAUTHENTICATED=1` |
-| **B. Static Bearer Tokens** | Single-tenant server or agent-only deployments | `TROVE_SERVICE_TOKENS` (and remove/set `TROVE_ALLOW_UNAUTHENTICATED=0`) |
-| **C. Multi-Tenant Clerk** | Teams, dashboard login, per-user API keys, claude.ai OAuth | `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, `TROVE_ADMIN_EMAILS` |
+| **B. Static Bearer Tokens (Headless Multi-Org)** | Company self-hosting, multi-org isolated graphs, backend pipelines, and agent/MCP fleets (no Clerk required) | `TROVE_SERVICE_TOKENS` (and `TROVE_ALLOW_UNAUTHENTICATED=0`) |
+| **C. Multi-Tenant Clerk** | Human web dashboard login, per-user API keys, Clerk teams, claude.ai OAuth | `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, `TROVE_ADMIN_EMAILS` |
 
 ### Mode A — Localhost-Only Unauthenticated
 
@@ -26,16 +26,18 @@ TROVE_ALLOW_UNAUTHENTICATED=1
 
 *(In local dev with `NODE_ENV` unset, leaving both `TROVE_SERVICE_TOKENS` and Clerk keys unset automatically runs with auth disabled.)*
 
-### Mode B — Static Bearer Tokens
+### Mode B — Static Bearer Tokens & Headless Multi-Org Admin
 
-Generate a token with `openssl rand -hex 16` and pass semicolon-separated `token|actor_id|scope,scope` entries:
+Generate a token with `openssl rand -hex 24` and pass semicolon-separated `token|actor_id|scope,scope` entries:
 
 ```bash
 TROVE_ALLOW_UNAUTHENTICATED=0
-TROVE_SERVICE_TOKENS='trove_<agent-token>|my-agent|graph:read,graph:write,graph:export;trove_<admin-token>|admin|graph:admin'
+TROVE_SERVICE_TOKENS='trove_admin_<secret>|company-admin|graph:admin'
 ```
 
 Available scopes: `graph:read`, `graph:write`, `graph:export`, `graph:admin`.
+
+A `graph:admin` token unlocks the **Admin Orgs & Isolated Graphs API** (`/v1/admin/orgs/*`) so you can create separate organizations and graphs, mint pinned `trove_*` space keys for each team or agent, and target any graph from backend pipelines — with **no Clerk account required**. See [Section 2](#2-company-self-hosting-admin-account--multi-org-workflow) below for the full step-by-step workflow.
 
 ### Mode C — Multi-Tenant Clerk Auth (Teams & Dashboard Login)
 
@@ -54,10 +56,113 @@ How runtime Clerk self-hosting works:
 - **Sign-ups stay open** by default (set `TROVE_WAITLIST=1` only if you want new users held for `/admin` approval).
 - **In-app organization creation** is enabled in the dashboard team switcher so users can create teams and invite members directly (see [docs/workspaces.md](workspaces.md)).
 - The **claude.ai / Claude Desktop OAuth connector** works out of the box (see [docs/oauth.md](oauth.md)).
+- You can start in Mode B (headless) and add Clerk later on the same Postgres database — all existing orgs, isolated graphs, and pinned `trove_*` keys keep working, and Clerk admins listed in `TROVE_ADMIN_EMAILS` can also call `/v1/admin/orgs/*`.
 
 ---
 
-## 2. Environment Variables Reference
+## 2. Company Self-Hosting: Admin Account & Multi-Org Workflow
+
+If your company wants one self-hosted Trove server backing multiple departments, customers, or products — each with a **100% isolated knowledge graph** — you can run the entire workflow headlessly with just Postgres and one master admin token.
+
+### Step 1 — Set Your Master Admin Token (No Clerk Required)
+
+Generate a master secret and boot Trove in Mode B:
+
+```bash
+export ADMIN_TOKEN="trove_admin_$(openssl rand -hex 24)"
+```
+
+Set these environment variables on your Trove container (for example in `docker-compose.selfhost.yml` or Railway):
+
+```bash
+TROVE_ALLOW_UNAUTHENTICATED=0
+TROVE_SERVICE_TOKENS="${ADMIN_TOKEN}|company-admin|graph:admin"
+# Optional: enable semantic search & Graph Chat
+# OPENAI_API_KEY=sk-...
+```
+
+Keep `$ADMIN_TOKEN` strictly in your backend / ops secret store. End users and agents never receive it.
+
+### Step 2 — Create an Organization, Isolated Graphs & Pinned Keys
+
+Use your master admin token to create an organization, provision isolated graphs inside it, and mint a show-once pinned `trove_*` key for each graph:
+
+```bash
+export TROVE_URL="https://trove.acme.com"   # or http://127.0.0.1:8787 locally
+
+# 1. Create an organization (or use PUT /v1/admin/orgs/acme for idempotent upsert)
+curl -fsS -X POST "$TROVE_URL/v1/admin/orgs" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"slug":"acme","name":"Acme Corp"}'
+
+# 2. Create 100% isolated graphs inside the org
+curl -fsS -X POST "$TROVE_URL/v1/admin/orgs/acme/graphs" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"slug":"eng","name":"Engineering"}'
+
+curl -fsS -X POST "$TROVE_URL/v1/admin/orgs/acme/graphs" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"slug":"sales","name":"Sales"}'
+
+# 3. Mint a pinned trove_* key for the engineering graph (shown once — save it!)
+curl -fsS -X POST "$TROVE_URL/v1/admin/orgs/acme/graphs/eng/keys" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"eng-agents","scopes":["graph:read","graph:write"]}'
+```
+
+The last command returns `{ "key": "trove_...", "record": { ... } }`. Copy `key` immediately — Trove stores only its SHA-256 hash.
+
+- **Day-2 lifecycle:** You can suspend an org or graph (`PATCH .../acme` or `PATCH .../graphs/eng` with `{"status":"suspended"}`), revoke a key (`DELETE .../keys/:keyId`), wipe a graph's data while keeping its keys (`POST .../graphs/eng/wipe`), or delete a graph/org completely (`DELETE`). See [docs/agent-api.md](agent-api.md#5-admin-orgs-isolated-graphs--pinned-keys) for every endpoint.
+
+### Step 3 — Give Teams Pinned Keys & Feed Documents from Backend Pipelines
+
+**Teams & AI agents (MCP or HTTP):** Hand each team its graph's pinned `trove_*` key. Clients point straight at `/mcp` (or `/v1/*`) with zero extra headers or URL parameters:
+
+```bash
+# Engineering agents — permanently pinned to acme/eng
+claude mcp add trove --transport http "$TROVE_URL/mcp" \
+  --header "Authorization: Bearer <eng-pinned-trove-key>"
+```
+
+Pinned keys are **strictly isolated and fail-closed**: an `acme/eng` key cannot read or write `acme/sales`, and trying to override it with `X-Trove-Space: acme/sales` returns `403 space_forbidden`.
+
+**Backend document pipelines (no R2 required):** Your ETL scripts or internal apps can use the master `graph:admin` token with the `X-Trove-Space: <org>/<graph>` header to upload PDFs, Word docs, PowerPoint decks, Excel spreadsheets, or Markdown/text files (`.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md`, up to 15 MB) straight into any graph:
+
+```bash
+# Upload a PDF or Office document directly into acme/eng (no S3/R2 needed)
+curl -fsS -X POST "$TROVE_URL/v1/sources/upload" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Trove-Space: acme/eng" \
+  -F "file=@./architecture-rfc.pdf" \
+  -F "title=Q3 Architecture RFC" \
+  -F 'metadata={"team":"platform","quarter":"Q3"}'
+```
+
+Trove extracts structured page, slide, or sheet Markdown text automatically, records `metadata.filename` and `metadata.documentExtraction`, and indexes it immediately for `recall`, `grep`, and `read` inside `acme/eng`.
+
+*(If an ops agent needs MCP access across graphs using the master admin token, connect to `"$TROVE_URL/mcp?space=acme/eng"` or send `X-Trove-Space: acme/eng` — see [docs/mcp.md](mcp.md).)*
+
+### Step 4 — Optional: Add Clerk Later for Human Web Dashboard Login
+
+Whenever human teammates want to browse graphs in the Web UI, run Graph Chat in the browser, or connect claude.ai via OAuth, add Clerk as runtime env vars on the same deployment — **zero Docker image rebuild, zero data migration**:
+
+```bash
+CLERK_SECRET_KEY=sk_live_...
+CLERK_PUBLISHABLE_KEY=pk_live_...
+TROVE_ADMIN_EMAILS=admin@acme.com
+```
+
+Restart the container:
+- Your existing `TROVE_SERVICE_TOKENS` admin token, Admin API orgs/graphs, and all pinned `trove_*` keys keep working seamlessly.
+- Users listed in `TROVE_ADMIN_EMAILS` gain admin access in both the Web UI and `/v1/admin/orgs/*`.
+
+---
+
+## 3. Environment Variables Reference
 
 [`.env.example`](../.env.example) is the complete list of environment variables Trove reads (enforced by `tests/env-surface.test.ts`). Operational constants like timeouts, intervals, and calibrated thresholds live beside the code they govern rather than as env vars.
 
@@ -69,15 +174,15 @@ How runtime Clerk self-hosting works:
 | `TROVE_STORE` | `postgres` (if `DATABASE_URL` set) else `memory` | Storage driver: `postgres` for persistent data, or `memory` for an ephemeral in-process store. |
 | `PORT` | `8787` | HTTP port for API, MCP (`/mcp`), and Web UI. |
 | `TROVE_ALLOW_UNAUTHENTICATED` | unset | Set to `1` to allow unauthenticated localhost-only access in Docker / `NODE_ENV=production`. |
-| `TROVE_SERVICE_TOKENS` | unset | Static bearer tokens (`token\|actor_id\|scope,scope;...`). |
+| `TROVE_SERVICE_TOKENS` | unset | Static bearer tokens (`token\|actor_id\|scope,scope;...`). A `graph:admin` token enables headless `/v1/admin/orgs/*` management without Clerk. |
 | `CLERK_SECRET_KEY` | unset | Clerk backend secret key (enables Mode C multi-tenant auth). |
 | `CLERK_PUBLISHABLE_KEY` | unset | Clerk frontend publishable key (served at runtime via `GET /v1/config`). |
 | `TROVE_ADMIN_EMAILS` | unset | Comma-separated admin email addresses for Clerk deployments. |
-| `TROVE_SERVICE_OWNER_EMAIL` | unset | Optional Clerk account email that `TROVE_SERVICE_TOKENS` write on behalf of. |
+| `TROVE_SERVICE_OWNER_EMAIL` | unset | Optional Clerk account email that `TROVE_SERVICE_TOKENS` write on behalf of when no `X-Trove-Space` header is sent. |
 
 ### Optional — AI, Embeddings & Search
 
-Keyword search, regex `grep`, metadata filtering, and graph traversal work with **zero AI keys**. Add any of the variables below to enable semantic search or LLM features:
+Keyword search, regex `grep`, metadata filtering, document text extraction, and graph traversal work with **zero AI keys**. Add any of the variables below to enable semantic search or LLM features:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -101,13 +206,13 @@ You do **not** need any of these for self-hosting:
 | Group | Variables | Purpose |
 |---|---|---|
 | **Billing (Dodo Payments)** | `DODO_PAYMENTS_API_KEY`, `DODO_PAYMENTS_WEBHOOK_KEY`, `DODO_PAYMENTS_ENVIRONMENT` (`test_mode`\|`live_mode`), `TROVE_PRO_PRODUCT_ID`, `TROVE_PRO_ANNUAL_PRODUCT_ID`, `TROVE_PRO_FOUNDING_PRODUCT_ID` | Optional SaaS plans & quotas (off unless API key, webhook key, and Pro product ID are all set). See [billing.md](billing.md). |
-| **Binary Media Storage (R2 / S3)** | `RAW_BLOB_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Optional object storage for PDF, image, and audio uploads (returns `501 storage_not_configured` when unset). |
+| **Binary Media Storage (R2 / S3)** | `RAW_BLOB_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Optional object storage if you want raw file downloads (`/v1/sources/:id/asset`) or the 2-step presigned upload flow (`/upload-url` + `/finalize`, which returns `501 storage_not_configured` when unset). **Not needed** for direct document uploads via `POST /v1/sources/upload`. |
 | **Lifecycle Emails, Alerts & Waitlist** | `LOOPS_API_KEY`, `TROVE_SLACK_WEBHOOK_URL`, `TROVE_WAITLIST` | Optional Loops transactional/lifecycle events, Slack alerts, and signup approval waitlist (`TROVE_WAITLIST=1`). See [lifecycle.md](lifecycle.md). |
 | **Observability & Analytics** | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `POSTHOG_PROJECT_TOKEN` | Optional Langfuse LLM tracing and runtime PostHog analytics (served via `/v1/config` and proxied through `/pulse/*`). |
 
 ---
 
-## 3. Copy-Paste AI & Embeddings Recipes
+## 4. Copy-Paste AI & Embeddings Recipes
 
 Embeddings always use `text-embedding-3-small` (1536 dimensions) to match the `pgvector` column width, and stay intentionally separate from your chat LLM provider.
 
@@ -159,7 +264,7 @@ TROVE_EMBEDDING_BASE_URL=https://api.openai.com/v1
 
 ---
 
-## 4. Running in Production
+## 5. Running in Production
 
 ### Docker Compose (Recommended)
 
@@ -203,7 +308,7 @@ TROVE_SERVICE_TOKENS='trove_<token>|agent|graph:read,graph:write,graph:export' \
 
 ---
 
-## 5. Migrations, Health Checks, Jobs & Backups
+## 6. Migrations, Health Checks, Jobs & Backups
 
 ### Automatic Database Migrations
 

@@ -38,11 +38,12 @@ Use it hosted at **[mytrove.in](https://mytrove.in)** or self-host it for free i
 ## What Trove Does
 
 - **Persistent memory graph** — Agents store raw sources (`ingest`), distill durable facts, decisions, and notes (`remember`), and link them together (`connect`). When facts change, revisions and superseded links preserve history instead of silently overwriting it.
+- **Direct document upload & extraction** — Upload `.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, and `.md` files straight to `POST /v1/sources/upload` (no S3/R2 required). Trove extracts structured page, slide, and spreadsheet text automatically and links citations back to the original filename.
 - **Hybrid search & token-budgeted recall** — `recall` combines keyword search, optional semantic search, and graph links to build a focused context pack sized to your token budget. Use `grep` for exact strings (ports, slugs, errors) and `read` for full notes or point-in-time history.
 - **JSONB metadata filtering & inline source provenance** — Tag sources and memory nodes with structured JSON `metadata` (project, team, customer, filename), filter `recall`, `grep`, and `search` by metadata, and get inline `sources` citations (titles, URIs, filenames) right in the response.
 - **Graph Chat & built-in Web UI** — Ask questions in plain English with streamed, cited answers beside an interactive graph explorer, activity heatmap, document reader, and graph health checks.
 - **MCP, REST API, CLI & Obsidian import** — Connect Claude Code, Claude Desktop, Cursor, Codex, custom HTTP clients, or the CLI — and seed your graph from an existing Obsidian markdown vault.
-- **Personal & team workspaces** — Keep private notes in `mine` and shared company knowledge in `team`, with built-in credential leak checks before anything enters a team space.
+- **Isolated orgs, graphs & team workspaces** — Self-host headless multi-org deployments with isolated graphs and pinned `trove_*` space keys via the Admin API (no Clerk required), or add Clerk for web dashboard login with personal (`mine`) and shared (`team`) spaces and built-in secret leak checks.
 - **Self-hostable & MIT licensed** — Ships as one multi-arch Docker image (`ghcr.io/anunay999/trove`) containing both the API and Web UI. Free and unlimited to self-host under the [MIT License](LICENSE).
 
 ## 60-Second Self-Host Quickstart
@@ -57,7 +58,8 @@ curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compos
 Open **http://127.0.0.1:8787** for the dashboard, or point your MCP client at **`http://127.0.0.1:8787/mcp`**.
 
 - **Turn on semantic search & Graph Chat:** uncomment `OPENAI_API_KEY` in `docker-compose.selfhost.yml` (or set `TROVE_EMBEDDING_API_KEY` for embeddings only without LLM calls).
-- **Turn on multi-tenant Clerk auth & team workspaces:** set `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, and `TROVE_ADMIN_EMAILS` as runtime environment variables — **zero Docker image rebuild required** (billing and plan limits stay off, sign-ups stay open, and teams can create organizations in-app).
+- **Company multi-org & isolated graphs (no Clerk required):** set a master `TROVE_SERVICE_TOKENS` admin token, create organizations and isolated graphs via `/v1/admin/orgs`, and issue pinned `trove_*` keys to teams and agents — see [docs/deployment.md](docs/deployment.md#2-company-self-hosting-admin-account--multi-org-workflow).
+- **Turn on multi-tenant Clerk auth & team web login:** set `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, and `TROVE_ADMIN_EMAILS` as runtime environment variables — **zero Docker image rebuild required** (billing and plan limits stay off, sign-ups stay open, and teams can create organizations in-app).
 - **Try it without Postgres (ephemeral in-memory):**
   ```bash
   docker run --rm -p 127.0.0.1:8787:8787 -e TROVE_ALLOW_UNAUTHENTICATED=1 ghcr.io/anunay999/trove
@@ -73,12 +75,16 @@ Point any MCP client at Trove so your agents share one memory across sessions:
 # Claude Code — local Docker quickstart (no key needed on localhost)
 claude mcp add trove --transport http http://127.0.0.1:8787/mcp
 
-# Claude Code — hosted (or self-hosted with bearer tokens)
+# Claude Code — hosted or self-hosted (per-user or space-pinned trove_ key)
 claude mcp add trove --transport http https://mytrove.in/mcp \
   --header "Authorization: Bearer <your trove_ key>"
+
+# Claude Code — self-hosted admin token targeting a specific org graph
+claude mcp add trove --transport http "https://trove.example.com/mcp?space=acme/eng" \
+  --header "Authorization: Bearer <your admin token>"
 ```
 
-For **claude.ai** / **Claude Desktop Connectors**, add `https://mytrove.in/mcp` and sign in with Clerk — see [docs/oauth.md](docs/oauth.md).
+Space-pinned `trove_*` keys lock the client to a single isolated graph automatically with zero extra headers or query parameters. For **claude.ai** / **Claude Desktop Connectors**, add `https://mytrove.in/mcp` and sign in with Clerk — see [docs/oauth.md](docs/oauth.md).
 
 **Optional companion skills (Claude Code):** Teach Claude to recall before re-deriving, cite evidence, and supersede outdated facts:
 
@@ -94,26 +100,26 @@ Skills are also served directly by every Trove instance at `/skills.md`, `/skill
    raw source             addressable spans        distilled memories
   ┌────────────┐  ingest  ┌───────────────┐  remember  ┌──────────────┐
   │ docs, URLs │ ───────► │  text units   │ ─────────► │ nodes + edges│
-  │ chats, PDFs│          │ (cited spans) │  (cites)   │ (+ metadata) │
+  │ PDFs, Office│         │ (cited spans) │  (cites)   │ (+ metadata) │
   └────────────┘          └───────────────┘            └──────────────┘
                                                                ▲
                                                recall / grep / read / Graph Chat
 ```
 
-1. **Ingest** raw material (`ingest`) so the original text stays immutable and searchable.
+1. **Ingest** raw material (`ingest`) or upload documents (`POST /v1/sources/upload` for `.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md`) so original text stays immutable and searchable.
 2. **Remember** small, reusable facts (`remember`) that cite the source text and link to related notes (`connect`). Facts saved without a citation are explicitly labeled `AGENT INFERENCE`.
 3. **Recall** what matters (`recall`, `grep`, `read`) with optional `metadata` filters and inline `sources` provenance.
 
-For deep internals (storage schema, hybrid scoring, HNSW pre-filtering, background outbox worker, and runtime config architecture), see **[docs/architecture.md](docs/architecture.md)**.
+For deep internals (storage schema, hybrid scoring, HNSW pre-filtering, document extractors, multi-org isolation, background outbox worker, and runtime config architecture), see **[docs/architecture.md](docs/architecture.md)**.
 
 ## Documentation Map
 
 ### User Guides
 - **[docs/quickstart.md](docs/quickstart.md)** — 60-second Docker setup, storing & querying your first memories with metadata and citations, connecting MCP and the Web UI
-- **[docs/deployment.md](docs/deployment.md)** — self-hosting & production guide: auth modes, env vars, AI/embedding recipes, migrations, backups, Docker Compose & Railway
+- **[docs/deployment.md](docs/deployment.md)** — self-hosting & production guide: company admin & multi-org setup, auth modes, env vars, AI/embedding recipes, migrations, backups, Docker Compose & Railway
 - **[docs/agent-usage.md](docs/agent-usage.md)** — how agents should use Trove effectively as working memory
-- **[docs/agent-api.md](docs/agent-api.md)** — HTTP REST API reference, metadata filtering, and inline source provenance
-- **[docs/mcp.md](docs/mcp.md)** — MCP client setup, tool cheat sheet, scopes, prompts, and resources
+- **[docs/agent-api.md](docs/agent-api.md)** — HTTP REST API reference: direct document uploads, Admin Orgs & Isolated Graphs API, metadata filtering, and inline source provenance
+- **[docs/mcp.md](docs/mcp.md)** — MCP client setup, isolated graph targeting (`?space=` & pinned keys), tool cheat sheet, scopes, prompts, and resources
 - **[docs/cli.md](docs/cli.md)** — command-line interface reference
 - **[docs/workspaces.md](docs/workspaces.md)** — personal (`mine`) vs. shared (`team`) spaces, Clerk organizations, and safety guardrails
 
@@ -125,7 +131,7 @@ For deep internals (storage schema, hybrid scoring, HNSW pre-filtering, backgrou
 
 ### Architecture & Technical Reports
 *Deep technical details, design rationale, and contributor docs.*
-- **[docs/architecture.md](docs/architecture.md)** — technical architecture, retrieval & hydration pipeline, outbox worker, and runtime config internals
+- **[docs/architecture.md](docs/architecture.md)** — technical architecture, document extraction, multi-org schema & purge internals, retrieval & hydration pipeline, outbox worker, and runtime config
 - **[docs/representation.md](docs/representation.md)** — graph representation and ontological design choices
 - **[docs/storage-decision.md](docs/storage-decision.md)** — storage ADR (Postgres + pgvector + HNSW)
 - **[docs/memory-db-design.md](docs/memory-db-design.md)** — memory database schema and retrieval benchmark design

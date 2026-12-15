@@ -2045,9 +2045,12 @@ export class PgGraphStore implements GraphStore {
     return result.rowCount === 0 ? null : String(result.rows[0].id);
   }
 
-  async spaceKind(ownerId: string): Promise<"private" | "shared" | null> {
-    const result = await this.pool.query("select kind from space where id = $1", [ownerId]);
-    return (result.rows[0]?.kind as "private" | "shared" | undefined) ?? null;
+  async spaceKind(ownerId: string): Promise<"private" | "shared" | "graph" | null> {
+    if (!UUID_PATTERN.test(ownerId)) return null;
+    const result = await this.pool.query("select kind from space where id = $1::uuid", [ownerId]);
+    const kind = result.rows[0]?.kind;
+    if (kind === "private" || kind === "shared" || kind === "graph") return kind;
+    return null;
   }
 
   async restoreNodes(ids: string[], context?: GraphOperationContext): Promise<{ restored: string[]; edgeIds: string[] }> {
@@ -4150,6 +4153,128 @@ export class PgGraphStore implements GraphStore {
       await this.enqueueRequests(client, maintenanceRequests({ lint: true }, ownerScope(context)), context, actorUuid);
       await client.query("commit");
       return { deleted: deleted.rows.length, freedBytes };
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async purgeSpace(spaceId: string): Promise<{ storageUris: string[] }> {
+    if (!UUID_PATTERN.test(spaceId)) {
+      return { storageUris: [] };
+    }
+    await this.flushActivation();
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+
+      const storageResult = await client.query(
+        "select distinct storage_uri from source where owner_id = $1::uuid and storage_uri is not null",
+        [spaceId],
+      );
+      const storageUris = storageResult.rows
+        .map((row) => row.storage_uri)
+        .filter((uri): uri is string => typeof uri === "string" && uri.length > 0);
+
+      // Break circular & self-referencing FKs before deleting rows.
+      await client.query("update node set current_revision_id = null where owner_id = $1::uuid", [spaceId]);
+      await client.query(
+        `update graph_view set root_node_id = null
+         where owner_id = $1::uuid
+            or root_node_id in (select id from node where owner_id = $1::uuid)`,
+        [spaceId],
+      );
+      await client.query(
+        `update edge set invalidated_by = null
+         where owner_id = $1::uuid
+            or from_node_id in (select id from node where owner_id = $1::uuid)
+            or to_node_id in (select id from node where owner_id = $1::uuid)
+            or invalidated_by in (select id from edge where owner_id = $1::uuid)`,
+        [spaceId],
+      );
+      await client.query(
+        "update edge set source_id = null where source_id in (select id from source where owner_id = $1::uuid)",
+        [spaceId],
+      );
+      await client.query(
+        "update node_revision set source_id = null where source_id in (select id from source where owner_id = $1::uuid)",
+        [spaceId],
+      );
+      await client.query(
+        `update text_unit set parent_text_unit_id = null
+         where owner_id = $1::uuid
+            or source_id in (select id from source where owner_id = $1::uuid)`,
+        [spaceId],
+      );
+
+      // Strict FK deletion order across all graph and auxiliary tables.
+      await client.query(
+        `delete from annotation
+         where owner_id = $1::uuid
+            or node_id in (select id from node where owner_id = $1::uuid)
+            or source_id in (select id from source where owner_id = $1::uuid)
+            or text_unit_id in (
+              select id from text_unit
+              where owner_id = $1::uuid
+                 or source_id in (select id from source where owner_id = $1::uuid)
+            )`,
+        [spaceId],
+      );
+      await client.query(
+        `delete from edge
+         where owner_id = $1::uuid
+            or from_node_id in (select id from node where owner_id = $1::uuid)
+            or to_node_id in (select id from node where owner_id = $1::uuid)`,
+        [spaceId],
+      );
+      await client.query(
+        `delete from reconcile_flag
+         where owner_id = $1::uuid
+            or node_id in (select id from node where owner_id = $1::uuid)
+            or other_node_id in (select id from node where owner_id = $1::uuid)`,
+        [spaceId],
+      );
+      await client.query(
+        `delete from topic_brief_cache
+         where owner_id = $1::text
+            or node_id in (select id from node where owner_id = $1::uuid)`,
+        [spaceId],
+      );
+      await client.query("delete from graph_view where owner_id = $1::uuid", [spaceId]);
+      await client.query(
+        "delete from node_revision where node_id in (select id from node where owner_id = $1::uuid)",
+        [spaceId],
+      );
+      await client.query(
+        `delete from text_chunk
+         where owner_id = $1::uuid
+            or source_id in (select id from source where owner_id = $1::uuid)`,
+        [spaceId],
+      );
+      await client.query(
+        `delete from text_unit
+         where owner_id = $1::uuid
+            or source_id in (select id from source where owner_id = $1::uuid)`,
+        [spaceId],
+      );
+      await client.query("delete from node where owner_id = $1::uuid", [spaceId]);
+      await client.query("delete from source where owner_id = $1::uuid", [spaceId]);
+      await client.query("delete from graph_event where owner_id = $1::uuid", [spaceId]);
+      await client.query("delete from graph_job where owner_id = $1::uuid", [spaceId]);
+      await client.query("delete from embedding where tenant_id = $1::uuid", [spaceId]);
+      await client.query("delete from mcp_task where owner_id = $1::uuid", [spaceId]);
+      await client.query("delete from billing_monthly_usage where owner_id = $1::uuid", [spaceId]);
+      await client.query("delete from space_policy where owner_id = $1::text", [spaceId]);
+      await client.query("delete from recall_outcome where owner_id = $1::text", [spaceId]);
+      await client.query("delete from recall_receipt where owner_id = $1::text", [spaceId]);
+      await client.query("delete from write_idempotency where owner_id = $1::text", [spaceId]);
+      await client.query("delete from graduated_skill where owner_id = $1::text", [spaceId]);
+
+      await client.query("commit");
+      return { storageUris };
     } catch (error) {
       await client.query("rollback");
       throw error;

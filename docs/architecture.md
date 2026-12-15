@@ -98,6 +98,26 @@ Explicit agent `read` calls strengthen the returned node by incrementing `node.a
 - The buffer drains early at `1000` distinct nodes, drops oldest-first only if the database refuses writes across multiple windows, and flushes cleanly on `close()`, `SIGTERM`, and `SIGINT`.
 - Callers remain read-your-own-writes consistent because `read` folds the process's un-flushed delta onto the returned row. Internal reads and projections pass `trackAccess: false` so they never inflate activation.
 
+### Pure-JS Document Ingestion & Text Extraction (`src/documentExtract.ts`, `src/multimodal.ts`)
+
+Trove extracts structured Markdown text from `.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, and `.md` uploads directly in Node.js with **zero native build dependencies** and **zero external object storage required**:
+
+| Format | Extractor (`method`) | Structural Output & Details |
+|---|---|---|
+| `.pdf` | `unpdf` (`pdf`) | Serverless PDF.js per-page extraction (`mergePages: false`) emitted as `## Page N` sections with `pageCount`. |
+| `.docx` | `fflate` OOXML (`docx_ooxml`) | Parses WordprocessingML paragraphs, heading styles (`#`/`##`), lists, XML entities, and Markdown tables while skipping tracked deletions. |
+| `.pptx` | `fflate` OOXML (`pptx_ooxml`) | Numeric slide order (`## Slide N`) plus speaker notes resolved via direct slide paths and `.rels` relationships, recording `slideCount`. |
+| `.ppt` | `cfb` OLE2 (`ppt_ole2`) | Reads Compound Binary `PowerPoint Document` stream records (`TextCharsAtom` / `TextBytesAtom`), enforces `MAX_PPT_RECORD_DEPTH = 64`, skips master-slide boilerplate, and deduplicates text runs. |
+| `.xlsx` | `fflate` OOXML (`xlsx_ooxml`) | Follows workbook sheet order (`## Sheet: <Name>`), handles shared/inline/formula/boolean/numeric cells and sparse columns (capped at `MAX_XLSX_COLUMNS = 200`), rendered as Markdown tables with `sheetCount`. |
+| `.txt`, `.md` | UTF-8 decoder (`utf8`) | Strips UTF-8 BOM and NUL bytes and normalizes `CRLF`/`CR` line endings. |
+
+- **Section-aware chunking alignment**: Emitting clean Markdown headings (`#`/`##`, `## Page N`, `## Slide N`, `## Sheet: <Name>`) and tables lets `splitTextUnits` and `buildTextChunks` preserve page, slide, and sheet boundaries automatically as `section_path` metadata on `text_unit` and `text_chunk`.
+- **Format detection & MIME normalization**: `detectDocumentFormat` and `normalizeUploadMime` prefer explicit MIME types (with `text/plain` + `.md`/`.markdown` promoted to `text/markdown`) and fall back to filename extensions when clients send generic types (`application/octet-stream`, `application/zip`, `application/vnd.ms-office`, etc.). `sourceKindForMime` maps `.md` → `markdown_page`, `.pdf` → `pdf`, and `.docx`/`.pptx`/`.ppt`/`.xlsx`/`.txt` → `file`.
+- **Bounded extraction & zip-bomb defenses**:
+  - Direct multipart uploads (`POST /v1/sources/upload`) cap files at **15 MB** (within a 20 MB route framing limit) and do not require R2; the optional R2 2-step flow (`/upload-url` + `/finalize`) also runs automatic document extraction by reading uploaded bytes from `blobStore` whenever `contentText` is omitted.
+  - `extractDocumentText` enforces `DEFAULT_MAX_EXTRACTED_CHARS = 500_000`, `DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES = 50 MB`, and `MAX_ZIP_SELECTED_ENTRIES = 2_000`. Before inflating any OOXML archive, `fflate`'s Central Directory filter skips embedded media/binary entries and rejects excessive entry counts or uncompressed byte totals with a typed `DocumentExtractionError` (`unsupported_format`, `corrupt_file`, `zip_limit_exceeded`, `extraction_failed`).
+- **Extraction precedence (`extractMediaText` in `src/multimodal.ts`)**: `caller` (`contentText`) → `document` (`extractDocumentText`) → `vision` (optional LLM OCR for `image/*`) → `caption` → `metadata` summary. Extracted document metadata is persisted under `source.metadata.filename`, `source.metadata.mediaExtraction`, and `source.metadata.documentExtraction`.
+
 ---
 
 ## 2. Retrieval, Metadata Filtering & Provenance Hydration Pipeline
@@ -288,13 +308,13 @@ This decouples the compiled Vite bundle (`web/dist`) from deployment secrets so 
 
 | Mode | Trigger | Behavior |
 |---|---|---|
-| `"token"` | Valid `TROVE_SERVICE_TOKENS` entries | Static bearer tokens (`token\|actor_id\|scope,scope`), constant-time matched; scoped to owner resolved via `TROVE_SERVICE_OWNER_EMAIL` → oldest admin |
-| `"clerk"` | `CLERK_SECRET_KEY` / `CLERK_PUBLISHABLE_KEY` (or Clerk resolvers) | Multi-tenant Clerk JWTs, Clerk `oat_*` OAuth access tokens (MCP browser connectors), and DB-backed `trove_*` per-user API keys |
+| `"token"` | Valid `TROVE_SERVICE_TOKENS` entries | Static bearer tokens (`token\|actor_id\|scope,scope`), constant-time matched, plus DB-backed space-pinned `trove_*` keys (`OrgStore.resolvePinnedKey`). Un-targeted service tokens scope to the owner resolved via `TROVE_SERVICE_OWNER_EMAIL` → oldest admin. |
+| `"clerk"` | `CLERK_SECRET_KEY` / `CLERK_PUBLISHABLE_KEY` (or Clerk resolvers) | Multi-tenant Clerk JWTs, Clerk `oat_*` OAuth access tokens (MCP browser connectors), space-pinned `trove_*` keys, and DB-backed `trove_*` per-user API keys |
 | `"disabled"` | Neither configured | Single local operator (`local-dev`, `superuser: true`, all scopes) |
 
 - **Strict production guard (`assertStrictProductionConfig`)**: Under `NODE_ENV=production`, Trove **refuses to boot** in `"disabled"` mode unless the operator explicitly sets `TROVE_ALLOW_UNAUTHENTICATED=1` (safe only when bound to `127.0.0.1`).
-- **Cheapest-first Bearer resolution**: (1) env service tokens → (2) `oat_*` Clerk OAuth tokens → (3) `trove_*` DB API keys → (4) Clerk session JWTs.
-- **Scopes & Impersonation**: enforces `graph:admin`, `graph:read`, `graph:write`, `graph:write:capture`, `graph:write:update`, `graph:write:link`, `graph:write:ingest`, and `graph:export`. Admins can inspect/act as another account via `X-Trove-Impersonate`.
+- **Cheapest-first Bearer resolution**: (1) env service tokens → (2) `oat_*` Clerk OAuth tokens → (3) `trove_*` space-pinned keys (`OrgStore.resolvePinnedKey`, works in both `"token"` and `"clerk"` modes with zero Clerk dependency) → (4) `trove_*` per-user DB API keys (`UserStore.resolveApiKey`, explicitly guarded by `user_id IS NOT NULL AND space_id IS NULL`) → (5) Clerk session JWTs.
+- **Scopes, Admin Gate & Impersonation**: enforces `graph:admin`, `graph:read`, `graph:write`, `graph:write:capture`, `graph:write:update`, `graph:write:link`, `graph:write:ingest`, and `graph:export`. `requireAdminCaller` permits `graph:admin` service tokens, active Clerk admins, or local `disabled` superusers (never returning `clerk_required` on `/v1/admin/orgs/*`). Admins can inspect/act as another Clerk account via `X-Trove-Impersonate`.
 
 ### Owner & Space Isolation (`ownerScope`, `src/graphCore.ts`, `src/spaces.ts`)
 
@@ -305,6 +325,27 @@ This decouples the compiled Vite bundle (`web/dist`) from deployment secrets so 
   - `scoped: false` is reachable only by local unauthenticated superuser mode or trusted internal maintenance paths.
 - **Explicit space selection (`contextForSpace`)**: whenever a caller has an active team (`sharedOwnerIds`), writes must explicitly pass `space: "mine"` or `space: "team"` (omitting `space` throws `space_required`). Team writes switch `ownerId` to the shared team space ID.
 - **Row-Level Security (RLS)**: `db/migrations/040_enable_rls.sql` and `047_recall_receipts_and_outcomes.sql` enable Postgres RLS and revoke privileges from `anon`/`authenticated` roles as defense-in-depth on managed Postgres hosts.
+
+### Admin-Managed Orgs, Isolated Graph Spaces & Transactional Purge (`050`, `src/orgStore.ts`, `src/routes/adminOrgs.ts`)
+
+Headless multi-org provisioning extends the existing tenancy tables additively so Clerk personal/team workspaces and admin-managed `org → isolated graph` hierarchies coexist cleanly in the same database:
+
+- **Additive Migration (`db/migrations/050_admin_orgs_and_graph_spaces.sql`)**: Idempotent and boot-safe (`lock_timeout = '5s'`), creating **zero new tables** (reusing RLS-protected `tenant`, `space`, and `user_api_key`):
+  - `tenant`: adds `slug`, `metadata jsonb`, `status` (`'active' | 'suspended'`, `tenant_status_check`), and partial unique index `tenant_slug_key (slug) WHERE slug IS NOT NULL`.
+  - `space`: dynamically widens the `kind` check via `pg_constraint`/`pg_attribute` to `('private', 'shared', 'graph')`; adds `slug`, `name`, `metadata`, `status` (`space_status_check`), unique partial index `space_tenant_slug_key (tenant_id, slug) WHERE slug IS NOT NULL`, and `space_tenant_kind_idx (tenant_id, kind)`.
+  - `user_api_key`: drops `NOT NULL` on `user_id`, adds `tenant_id` and `space_id` FKs (`ON DELETE CASCADE`), `user_api_key_owner_check (user_id IS NOT NULL OR space_id IS NOT NULL)`, and partial indexes `user_api_key_space_idx` and `user_api_key_tenant_idx`.
+- **`OrgStore` (`PgOrgStore` & `InMemoryOrgStore` in `src/orgStore.ts`)**:
+  - Enforces `SLUG_PATTERN` (`^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$`) and rejects `RESERVED_SLUGS` (`all`, `mine`, `team`, `personal`, `shared`, `default`, `admin`).
+  - Mints show-once `trove_<24b base64url>` space-pinned keys stored as SHA-256 hashes only (`secret = null`, `user_id = null`, `SPACE_KEY_ALLOWED_SCOPES = ["graph:read", "graph:write", "graph:export"]`, default `["graph:read", "graph:write"]`).
+  - Maintains an in-process resolution cache with immediate eviction on key revocation, org/graph status update, or deletion, and maps errors deterministically (`OrgValidationError` → 400, `SpaceSuspendedError` → 403, `OrgNotFoundError` → 404, `OrgConflictError` → 409).
+- **Fail-Closed Runtime Space Targeting (`applySpaceTargeting` in `src/server.ts`)**:
+  - **Pinned keys**: resolve to `{ ownerId: spaceId, sharedOwnerIds: [], tenantId, pinnedSpaceId: spaceId, spaceSlug: "<org>/<graph>", superuser: false }`. If `status !== "active"` or `orgStatus !== "active"`, auth fails with `403 space_suspended`. Any attempt to override the space via `X-Trove-Space` or `/mcp?space=` to a different graph returns `403 space_forbidden`.
+  - **Admin targeting**: `X-Trove-Space` (`<org>/<graph>`, `<graph>` + `X-Trove-Org`, or `<spaceUuid>`) and `/mcp?space=` require admin privileges (`403 space_forbidden` for non-admins), reject combining with `X-Trove-Impersonate` (`400 invalid_header_combination`), fail closed on missing (`404 space_not_found`) or suspended (`403 space_suspended`) spaces, and re-bind `AuthContext` with `ownerId: resolved.spaceId`, `sharedOwnerIds: []`, `superuser: false` so `ownerScope()` strictly isolates every query and write.
+  - **In-memory parity (`src/store.ts`)**: `InMemoryGraphStore` maintains per-owner tracking maps (`nodeOwnerIds`, `edgeOwnerIds`, `annotationOwnerIds`, `viewOwnerIds`, `eventOwnerIds`) and per-owner slug indexes (`slugIndex`, `viewSlugIndex`), stamping demo `seed()` rows with an internal `SEED_OWNER` so scoped spaces start empty and stay completely isolated.
+- **Transactional `purgeSpace(spaceId)` (`PgGraphStore.purgeSpace` in `src/pgStore.ts`, `InMemoryGraphStore.purgeSpace` in `src/store.ts`)**:
+  - Used by both `POST .../wipe` (clears data while preserving the graph and its pinned keys) and `DELETE` on graphs/orgs (clears data, revokes keys via `ON DELETE CASCADE`, and removes the space/tenant).
+  - Flushes buffered read activations first, then inside **one ACID transaction** collects distinct `source.storage_uri` values, breaks circular/self-referencing FKs (`node.current_revision_id`, `graph_view.root_node_id`, `edge.invalidated_by`, `edge.source_id`, `node_revision.source_id`, `text_unit.parent_text_unit_id`), and deletes in strict FK order across `annotation`, `edge`, `reconcile_flag`, `topic_brief_cache`, `graph_view`, `node_revision`, `text_chunk`, `text_unit`, `node`, `source`, `graph_event`, `graph_job`, `embedding` (`tenant_id`), `mcp_task`, `billing_monthly_usage`, `space_policy`, `recall_outcome`, `recall_receipt`, `write_idempotency`, and `graduated_skill` — leaving zero orphaned unscoped `NULL` rows.
+  - Returns `{ storageUris }` so the route handler can perform best-effort R2 blob cleanup after commit.
 
 ### Reserved Node Metadata Keys (`src/graphCore.ts`)
 
