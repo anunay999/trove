@@ -24,12 +24,13 @@ Trove exposes a clean HTTP JSON API alongside MCP — both share the same graph 
 
 ### Authentication Modes
 
-Send credentials via `Authorization: Bearer <token>`. Trove resolves bearer tokens in four ways:
+Send credentials via `Authorization: Bearer <token>`. Trove resolves bearer tokens in five ways:
 
-1. **Service tokens** (`TROVE_SERVICE_TOKENS` env var) — format `token|actor_id|scope,scope` (semicolon-separated). Ideal for self-hosting, CI, and server-to-server agents.
-2. **Per-user API keys (`trove_…`)** — minted in the dashboard (`/v1/keys`).
-3. **Clerk OAuth access tokens (`oat_…` or JWT)** — used by claude.ai / Claude Desktop connectors (see [oauth.md](oauth.md)).
-4. **Clerk session JWTs** — used by the web dashboard.
+1. **Service tokens** (`TROVE_SERVICE_TOKENS` env var) — format `token|actor_id|scope,scope` (semicolon-separated). Ideal for self-hosting, CI, backend pipelines, and headless admin management (`graph:admin`).
+2. **Space-pinned API keys (`trove_…`)** — minted via `POST /v1/admin/orgs/:org/graphs/:graph/keys` for one isolated graph. Works in **both** `token` and `clerk` modes with **no Clerk required**; permanently locked to that graph.
+3. **Per-user API keys (`trove_…`)** — minted in the dashboard (`/v1/keys`) in Clerk deployments.
+4. **Clerk OAuth access tokens (`oat_…` or JWT)** — used by claude.ai / Claude Desktop connectors (see [oauth.md](oauth.md)).
+5. **Clerk session JWTs** — used by the web dashboard.
 
 *(Local dev runs with auth disabled when neither `TROVE_SERVICE_TOKENS` nor Clerk is configured, or when `TROVE_ALLOW_UNAUTHENTICATED=1` is set on localhost.)*
 
@@ -38,21 +39,23 @@ Send credentials via `Authorization: Bearer <token>`. Trove resolves bearer toke
 | Scope | Grants access to |
 |---|---|
 | `graph:read` | `recall`, `search`, `grep`, `read`, `neighborhood`, `graph-chat`, `project`, briefs, index, stats |
-| `graph:write` | All write scopes below (`capture`, `update`, `link`, `ingest`) |
+| `graph:write` | All write scopes below (`capture`, `update`, `link`, `ingest`) and direct `POST /v1/sources/upload` |
 | `graph:write:capture` | Creating new notes (`remember` create path, `capture`) |
 | `graph:write:update` | Revising notes (`remember` update path, `update`), annotations, views |
 | `graph:write:link` | `link`, `invalidate-edge`, `forget` |
-| `graph:write:ingest` | `ingest`, binary source uploads (`/v1/sources/upload-url`, `/finalize`) |
+| `graph:write:ingest` | `ingest`, source uploads (`/v1/sources/upload`, `/v1/sources/upload-url`, `/v1/sources/finalize`) |
 | `graph:export` | `GET /v1/export/obsidian` |
-| `graph:admin` | Full access: `events`, `lint`, `jobs`, `cleanup`, admin user/billing routes, and impersonation |
+| `graph:admin` | Full access: `/v1/admin/orgs/*`, `X-Trove-Space` graph targeting, `events`, `lint`, `jobs`, `cleanup`, admin user/billing routes, and impersonation |
 
 ### Optional Request Headers
 
 | Header | Purpose |
 |---|---|
+| `X-Trove-Space` | Target an isolated org graph: `<org>/<graph>`, `<graph>` (when paired with `X-Trove-Org`), or `<spaceUuid>`. Requires `graph:admin` (or a matching pinned `trove_*` key). Fail-closed: `404 space_not_found`, `403 space_forbidden`, `403 space_suspended`. Cannot be combined with `X-Trove-Impersonate` (`400 invalid_header_combination`). |
+| `X-Trove-Org` | Optional companion org slug header when `X-Trove-Space` passes only `<graph>`. |
 | `X-Trove-Interface` | Overrides audit attribution on `graph_event.interface_id` (defaults to `http`, `mcp`, or `cli`) |
 | `X-Request-Id` | Preserved on `graph_event.request_id` for end-to-end request tracing |
-| `X-Trove-Impersonate` | **Admin-only (`/v1` only, never `/mcp`):** Pass a `<clerkUserId>` to read/write that user's graph while keeping your own `actor_id` in the audit log. Does not expose or manage the target's API keys or `/v1/admin/*`. Rejects non-admins (`403 insufficient_scope`), unknown targets (`403 unknown_user`), and waitlisted/suspended targets (`403 inactive_user`). |
+| `X-Trove-Impersonate` | **Admin-only (`/v1` only, never `/mcp`):** Pass a `<clerkUserId>` to read/write that user's graph while keeping your own `actor_id` in the audit log. Does not expose or manage the target's API keys or `/v1/admin/*`. Rejects non-admins (`403 insufficient_scope`), unknown targets (`403 unknown_user`), waitlisted/suspended targets (`403 inactive_user`), and combining with `X-Trove-Space`/`X-Trove-Org` (`400 invalid_header_combination`). |
 
 ---
 
@@ -67,14 +70,44 @@ Stores raw text (meeting transcript, doc, email, log paste) as an immutable Laye
 - **Key fields:** `kind`, `title`, `contentText`, optional `uri`, `metadata` (JSON object), `space` (`"mine"` | `"team"`), `idempotencyKey`.
 - **Returns:** `{ source, textUnits }`. Raw sources are evidence — follow up with `POST /v1/remember` to save distilled, recallable notes citing those spans.
 
-#### Binary & Media Uploads (`graph:write:ingest`)
+#### `POST /v1/sources/upload` — Direct Document & Media Upload (No R2 Required) (`graph:write`)
 
-When Cloudflare R2 object storage is configured, upload images (PNG/JPEG/WebP/GIF), PDFs, audio, or text/JSON/CSV files in two steps:
+Upload documents directly via `multipart/form-data` with **no external object storage (R2/S3) required**. Trove extracts structured Markdown text automatically and ingests it straight into the caller's graph (or the graph selected via `X-Trove-Space`).
 
-1. **`POST /v1/sources/upload-url`** — Send `{ filename, mimeType, byteSize, space? }`. Returns a short-lived SigV4 `uploadUrl`, `objectKey`, `storageUri`, and `requiredHeaders` (`Content-Type`, `Content-Length`).
+- **Supported document formats (auto-extracted):**
+  - **`.pdf`** (`application/pdf`) — page-by-page extraction (`## Page N`)
+  - **`.docx`** — headings, paragraphs, lists, and Markdown tables
+  - **`.pptx`** — slides in order (`## Slide N`) plus speaker notes
+  - **`.ppt`** — legacy binary PowerPoint decks
+  - **`.xlsx`** — sheets in workbook order (`## Sheet: <Name>`) rendered as Markdown tables
+  - **`.txt`**, **`.md`** — UTF-8 plain text and Markdown
+  - Plus images (`image/png`, `image/jpeg`, `image/webp`, `image/gif`) and audio (`audio/*`).
+- **Form fields:**
+  - `file` *(required)* — binary file, non-empty, **15 MB max**. Generic MIME types (such as `application/octet-stream` or `application/zip`) are normalized automatically from the filename extension.
+  - `title` *(optional)* — source title (defaults to the filename).
+  - `uri` *(optional)* — canonical link or reference URL.
+  - `caption` *(optional)* — short description or caption (useful for images/audio).
+  - `metadata` *(optional)* — JSON object string merged onto `source.metadata`.
+  - `space` *(optional)* — `"mine"` or `"team"` (only when in a Clerk team workspace).
+- **Automatic provenance metadata:** Records `source.metadata.filename`, `source.metadata.mediaExtraction`, and `source.metadata.documentExtraction` (`format`, `mimeType`, `method`, plus `pageCount` / `slideCount` / `sheetCount` when applicable) — returned inline in `recall`, `read`, and `search` `sources` maps.
+- **Returns:** `201 { source, textUnits, extraction, document }`. Unsupported formats return `400 unsupported_media_type`; corrupt or oversized archives return `422` (`corrupt_file`, `zip_limit_exceeded`, or `extraction_failed`).
+
+```bash
+curl -fsS -X POST "https://trove.acme.com/v1/sources/upload" \
+  -H "Authorization: Bearer <token-or-pinned-key>" \
+  -F "file=@./q3-roadmap.pptx" \
+  -F "title=Q3 Product Roadmap" \
+  -F 'metadata={"project":"roadmap","quarter":"Q3"}'
+```
+
+#### Optional 2-Step Binary Uploads (R2 / S3) (`graph:write:ingest`)
+
+When Cloudflare R2 / S3 object storage is configured (useful if you also want raw file downloads via `GET /v1/sources/:id/asset`), you can upload all supported documents (`.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md`), images, audio, and text/JSON/CSV files in two steps:
+
+1. **`POST /v1/sources/upload-url`** — Send `{ title, filename, mimeType, byteSize, space? }`. Normalizes generic MIME types from `filename` and returns a short-lived SigV4 `uploadUrl`, `objectKey`, `storageUri`, and `requiredHeaders` (`Content-Type`, `Content-Length`).
 2. **`PUT <uploadUrl>`** — Upload the raw bytes directly to object storage with the required headers.
-3. **`POST /v1/sources/finalize`** — Send `{ objectKey, title, mimeType, filename?, uri?, caption?, contentText?, metadata?, space? }`. Trove verifies the uploaded object, extracts searchable text, scans team writes for secrets, and creates the source + text units.
-   - **Automatic `metadata.filename`:** Trove automatically records `metadata.filename` from the explicit `filename` field (or falls back to the trailing segment of `objectKey`), without overwriting a caller-supplied `metadata.filename`.
+3. **`POST /v1/sources/finalize`** — Send `{ objectKey, title, mimeType, filename?, uri?, caption?, contentText?, metadata?, space? }`. When `contentText` is omitted on a supported document format, Trove fetches the uploaded object from R2, runs automatic structured text extraction, scans team writes for secrets, and creates the source + text units.
+   - **Automatic `metadata.filename` & `metadata.documentExtraction`:** Trove automatically records `metadata.filename` from the explicit `filename` field (or falls back to the trailing segment of `objectKey`) without overwriting a caller-supplied `metadata.filename`, plus `metadata.documentExtraction` when document extraction ran.
 4. **`GET /v1/sources/:id/asset`** (`graph:read`) — Serves or redirects to the stored binary asset for a source.
 
 *(Low-level source inspection: `POST /v1/source` reads a source by id; `POST /v1/document` reads a full document view.)*
@@ -185,12 +218,12 @@ Human-facing SSE endpoint (no MCP twin) that streams every stage of `recall` liv
 
 Trove lets you tag both **sources** and **memory nodes** with arbitrary JSON metadata, filter retrieval with Postgres JSONB containment (`@>`), and receive hydrated source provenance inline on every read/recall response — eliminating N+1 follow-up calls.
 
-### Writing Metadata (`remember`, `capture`, `update`, `ingest`, `finalize`)
+### Writing Metadata (`remember`, `capture`, `update`, `ingest`, `upload`, `finalize`)
 
-- Pass any JSON object in `metadata` on `POST /v1/remember`, `POST /v1/capture`, `POST /v1/update`, `POST /v1/ingest`, or `POST /v1/sources/finalize`.
+- Pass any JSON object in `metadata` on `POST /v1/remember`, `POST /v1/capture`, `POST /v1/update`, `POST /v1/ingest`, `POST /v1/sources/upload` (as a JSON string form field), or `POST /v1/sources/finalize`.
 - **Merge behavior on node updates:** Caller `metadata` is merged onto existing `node.metadata`, preserving untouched fields such as `kind`.
 - **Reserved internal keys:** `keptPrivateAt`, `sharedFrom`, and `sharedAt` are managed exclusively by Trove's workspace sharing layer. If a caller passes them in `metadata`, they are silently stripped while any existing server-managed values remain intact.
-- **Automatic `filename` on binary uploads:** `POST /v1/sources/finalize` populates `source.metadata.filename` from `filename` (or the trailing `objectKey` segment) if you didn't already set `metadata.filename`.
+- **Automatic `filename` & `documentExtraction` on file uploads:** `POST /v1/sources/upload` and `POST /v1/sources/finalize` populate `source.metadata.filename` (without overwriting a caller-supplied `metadata.filename`) and `source.metadata.documentExtraction` whenever document text extraction runs.
 
 ```json
 // POST /v1/remember
@@ -256,7 +289,7 @@ Pass `metadata` to `POST /v1/recall`, `POST /v1/search`, `POST /v1/grep`, or `PO
   "sources": {
     "8f2b1c40-...": {
       "id": "8f2b1c40-...",
-      "kind": "doc",
+      "kind": "pdf",
       "title": "Q2 Billing Policy",
       "uri": "https://docs.acme.test/billing/refunds",
       "mimeType": "application/pdf",
@@ -264,7 +297,13 @@ Pass `metadata` to `POST /v1/recall`, `POST /v1/search`, `POST /v1/grep`, or `PO
       "storageUri": "r2://trove-media/...",
       "metadata": {
         "project": "billing",
-        "filename": "q2-billing-policy.pdf"
+        "filename": "q2-billing-policy.pdf",
+        "documentExtraction": {
+          "format": "pdf",
+          "mimeType": "application/pdf",
+          "method": "pdf",
+          "pageCount": 4
+        }
       }
     }
   },
@@ -278,7 +317,65 @@ Pass `metadata` to `POST /v1/recall`, `POST /v1/search`, `POST /v1/grep`, or `PO
 
 ---
 
-## 5. Workspaces, Policy, Briefs, Receipts & Ops
+## 5. Admin Orgs, Isolated Graphs & Pinned Keys
+
+Provision and manage organizations, **100% isolated graphs**, and space-pinned `trove_*` API keys over HTTP. Every route below works with a `graph:admin` `TROVE_SERVICE_TOKENS` token, an active Clerk admin, or local unauthenticated mode — **no Clerk setup required**. Non-admin callers receive `403 admin_required`.
+
+For a complete self-hosting walkthrough with copy-paste commands, see [docs/deployment.md](deployment.md#2-company-self-hosting-admin-account--multi-org-workflow).
+
+### Organizations (`/v1/admin/orgs`)
+
+| Method & Path | Body | Response | Notes |
+|---|---|---|---|
+| `POST /v1/admin/orgs` | `{ slug, name, metadata? }` | `201 { org }` | Creates an org (`409 conflict` if slug already exists) |
+| `PUT /v1/admin/orgs/:org` | `{ name, metadata? }` | `201`/`200 { org, created }` | Idempotent create-or-update by org slug |
+| `GET /v1/admin/orgs` | — | `200 { orgs }` | Lists all admin-managed organizations (with `graphCount`) |
+| `GET /v1/admin/orgs/:org` | — | `200 { org, graphs }` | Fetches org details and all graphs belonging to it |
+| `PATCH /v1/admin/orgs/:org` | `{ name?, metadata?, status? }` | `200 { org }` | Updates name, metadata, or `status` (`"active"` \| `"suspended"`) |
+| `DELETE /v1/admin/orgs/:org` | — | `200 { deleted, purgedSpaces, deletedBlobs }` | Purges all graph data and best-effort R2 blobs, revokes keys, and deletes the org |
+
+### Isolated Graphs (`/v1/admin/orgs/:org/graphs`)
+
+| Method & Path | Body | Response | Notes |
+|---|---|---|---|
+| `POST /v1/admin/orgs/:org/graphs` | `{ slug, name?, metadata? }` | `201 { graph }` | Creates an isolated graph inside `:org` (`409` on duplicate slug) |
+| `PUT /v1/admin/orgs/:org/graphs/:graph` | `{ name?, metadata? }` | `201`/`200 { graph, created }` | Idempotent create-or-update by graph slug |
+| `GET /v1/admin/orgs/:org/graphs` | — | `200 { graphs }` | Lists graphs in `:org` |
+| `GET /v1/admin/orgs/:org/graphs/:graph` | — | `200 { graph }` | Fetches one graph's details and counts |
+| `PATCH /v1/admin/orgs/:org/graphs/:graph` | `{ name?, metadata?, status? }` | `200 { graph }` | Updates name, metadata, or `status` (`"active"` \| `"suspended"`) |
+| `POST /v1/admin/orgs/:org/graphs/:graph/wipe` | — | `200 { wiped, deletedBlobs }` | Purges all nodes, sources, edges, embeddings, and blobs while **keeping the graph and its pinned keys active** |
+| `DELETE /v1/admin/orgs/:org/graphs/:graph` | — | `200 { deleted, deletedBlobs }` | Purges all graph data + blobs, revokes keys, and deletes the graph |
+
+### Space-Pinned API Keys (`/v1/admin/orgs/:org/graphs/:graph/keys`)
+
+| Method & Path | Body | Response | Notes |
+|---|---|---|---|
+| `POST /v1/admin/orgs/:org/graphs/:graph/keys` | `{ name, scopes? }` | `201 { key, record }` | Mints a **show-once** `trove_…` key pinned permanently to `:org/:graph`. Default scopes: `["graph:read", "graph:write"]`; allowed: `graph:read`, `graph:write`, `graph:export`. |
+| `GET /v1/admin/orgs/:org/graphs/:graph/keys` | — | `200 { keys }` | Lists key metadata (`id`, `name`, `keyPrefix`, `scopes`, `lastUsedAt`, `revokedAt`) — secrets are never stored or returned again |
+| `DELETE /v1/admin/orgs/:org/graphs/:graph/keys/:keyId` | — | `200 { revoked: true }` | Immediately revokes the key (with instant cache eviction) |
+
+**Slug rules:** Org and graph slugs must be 1–64 lowercase alphanumeric characters (`a-z`, `0-9`, with `.`, `_`, `-` allowed in the middle). Reserved slugs (`all`, `mine`, `team`, `personal`, `shared`, `default`, `admin`) return `400 invalid_input`.
+
+### Runtime Graph Targeting & Isolation Guarantees
+
+Once created, target an isolated graph in either of two ways:
+
+1. **Pinned `trove_*` space key (recommended for teams & agents):** Send `Authorization: Bearer <pinned-key>` to `/v1/*` or `/mcp` with **zero extra headers or URL parameters**. The key is permanently scoped to that graph and cannot hop to another graph (`X-Trove-Space` pointing elsewhere returns `403 space_forbidden`).
+2. **Admin targeting headers (for backend pipelines & ops):** Send your `graph:admin` bearer token plus:
+   - `X-Trove-Space: <org>/<graph>`, **or**
+   - `X-Trove-Org: <org>` + `X-Trove-Space: <graph>`, **or**
+   - `X-Trove-Space: <spaceUuid>`
+   *(On MCP, `?space=<org>/<graph>` is also supported.)*
+
+All isolation checks **fail closed**:
+- Unknown org or graph → `404 space_not_found`
+- Suspended org or graph (for both pinned keys and admin headers) → `403 space_suspended`
+- Non-admin caller setting `X-Trove-Space`, or pinned key trying to address another graph → `403 space_forbidden`
+- Combining `X-Trove-Impersonate` with `X-Trove-Space`, `X-Trove-Org`, or `?space=` → `400 invalid_header_combination`
+
+---
+
+## 6. Workspaces, Policy, Briefs, Receipts & Ops
 
 ### Team Spaces (Sharing)
 

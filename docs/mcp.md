@@ -105,16 +105,51 @@ DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run mcp
 npm run mcp
 ```
 
+### Targeting an Isolated Org Graph (Multi-Org Self-Hosting)
+
+When self-hosting multiple organizations and isolated graphs (see [docs/deployment.md](deployment.md#2-company-self-hosting-admin-account--multi-org-workflow)), you have two ways to connect MCP clients to a specific graph:
+
+1. **Recommended for teams & agents — Pinned `trove_*` Space Key:** Mint a space-pinned key via `POST /v1/admin/orgs/:org/graphs/:graph/keys` and pass it as `Authorization: Bearer <pinned-key>` to `/mcp`. **Zero extra headers or URL parameters required**, and the client is permanently locked to that graph.
+2. **For admin / ops tooling — `?space=` query param or `X-Trove-Space` header:** With a `graph:admin` token, select any graph via `/mcp?space=<org>/<graph>` or header `X-Trove-Space: <org>/<graph>` (or `X-Trove-Org: <org>` + `X-Trove-Space: <graph>`).
+
+```bash
+# Team agent with a space-pinned key (recommended — cannot access other graphs)
+claude mcp add trove --transport http https://trove.acme.com/mcp \
+  --header "Authorization: Bearer <pinned-trove-key>"
+
+# Ops / admin client targeting a specific graph via query param
+claude mcp add trove-eng --transport http "https://trove.acme.com/mcp?space=acme/eng" \
+  --header "Authorization: Bearer <admin-token>"
+```
+
+**Cursor (`.cursor/mcp.json`) with a pinned key or admin header:**
+
+```json
+{
+  "mcpServers": {
+    "trove": {
+      "url": "https://trove.acme.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <pinned-trove-key>"
+      }
+    }
+  }
+}
+```
+
+**Fail-closed isolation:** Unknown graphs return `404 space_not_found`, suspended orgs or graphs return `403 space_suspended`, non-admins attempting to set `?space=` or `X-Trove-Space` return `403 space_forbidden`, and pinned keys attempting to target a different graph return `403 space_forbidden`.
+
 ---
 
 ## 2. Authentication & Scopes
 
-Trove resolves `Authorization: Bearer <token>` automatically across four credential types:
+Trove resolves `Authorization: Bearer <token>` automatically across five credential types:
 
 | Credential type | Where it comes from | Best for |
 |---|---|---|
-| **Per-user API key (`trove_…`)** | Dashboard → API Keys | Claude Code, Cursor, Codex, scripts |
-| **Service token** | `TROVE_SERVICE_TOKENS` env var | Self-hosted Docker, CI, ops agents |
+| **Space-pinned API key (`trove_…`)** | `POST /v1/admin/orgs/:org/graphs/:graph/keys` | Self-hosted teams, per-org/per-project agents (works with or without Clerk; locked to one graph) |
+| **Service token** | `TROVE_SERVICE_TOKENS` env var | Self-hosted Docker, CI, ops agents, headless admin provisioning |
+| **Per-user API key (`trove_…`)** | Dashboard → API Keys (Clerk mode) | Claude Code, Cursor, Codex, personal scripts |
 | **Clerk OAuth token (`oat_…` / JWT)** | OAuth flow ([docs/oauth.md](oauth.md)) | claude.ai & Claude Desktop Connectors |
 | **Clerk session JWT** | Dashboard login | Web UI |
 
@@ -135,9 +170,9 @@ TROVE_SERVICE_TOKENS='read-token|reader|graph:read;agent-token|agent|graph:read,
 | `graph:write:link` | `connect`, `forget` |
 | `graph:write:ingest` | `ingest` |
 | `graph:export` | `export_obsidian` |
-| `graph:admin` | Everything, including `events`, `lint`, `jobs`, `enqueue_job`, `run_job` |
+| `graph:admin` | Everything, including `/mcp?space=` / `X-Trove-Space` targeting, `events`, `lint`, `jobs`, `enqueue_job`, `run_job` |
 
-Optional attribution headers (`X-Trove-Interface`, `X-Request-Id`) are recorded on `graph_event`. MCP HTTP defaults to `interface_id = "mcp"`; local stdio defaults to `"stdio-mcp"`.
+Optional headers: `X-Trove-Space` / `X-Trove-Org` select an isolated graph for `graph:admin` tokens (matching `/mcp?space=<org>/<graph>`), while `X-Trove-Interface` and `X-Request-Id` are recorded on `graph_event`. MCP HTTP defaults to `interface_id = "mcp"`; local stdio defaults to `"stdio-mcp"`.
 
 ---
 
@@ -162,7 +197,7 @@ Tool visibility is automatically tiered by your credential's scopes (**core** fo
 
 | Tool | What it does |
 |---|---|
-| `ingest` | Store raw long-form material as addressable `text_unit` spans (then `remember` short facts citing them). Supports `metadata`, `space`, and `idempotencyKey`. |
+| `ingest` | Store raw long-form text as addressable `text_unit` spans (then `remember` short facts citing them). Supports `metadata`, `space`, and `idempotencyKey`. *(For binary files — `.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md` — upload via HTTP [`POST /v1/sources/upload`](agent-api.md#post-v1sourcesupload--direct-document--media-upload-no-r2-required-graphwrite); extracted text and `metadata.filename` are immediately searchable from MCP `recall`, `grep`, and `read`.)* |
 | `annotate` | Tag a source span (`supports`, `contradicts`, `mentions`, `todo`, `important_quote`) without creating a note. |
 | `neighborhood` | Expand a bounded graph neighborhood (`depth`, `maxNodes`, `asOf`, `validAt`, `includeExpired`). |
 | `project` | Render a node as markdown, a mind map, or an agent context pack. |

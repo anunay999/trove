@@ -343,19 +343,22 @@ export function presignGetUrl(
 
 function signedRequestHeaders(
   config: BlobStoreConfig,
-  method: "HEAD" | "DELETE",
+  method: "GET" | "HEAD" | "PUT" | "DELETE",
   key: string,
   now: Date = new Date(),
+  options: { payloadSha256?: string; contentType?: string } = {},
 ): { url: string; headers: Record<string, string> } {
   const endpointUrl = new URL(config.endpoint);
   const { amzDate, dateStamp } = formatAmzDates(now);
   const credentialScope = `${dateStamp}/${config.region}/${SERVICE}/aws4_request`;
   const canonicalUri = buildCanonicalPath(endpointUrl, config.bucket, key);
+  const payloadHash = options.payloadSha256 ?? EMPTY_PAYLOAD_SHA256;
 
   const headersToSign: Record<string, string> = {
     host: endpointUrl.host,
-    "x-amz-content-sha256": EMPTY_PAYLOAD_SHA256,
+    "x-amz-content-sha256": payloadHash,
     "x-amz-date": amzDate,
+    ...(options.contentType ? { "content-type": options.contentType } : {}),
   };
   const { canonical: canonHeaders, signed: signedHeaders } = canonicalHeaders(headersToSign);
 
@@ -365,7 +368,7 @@ function signedRequestHeaders(
     "",
     canonHeaders,
     signedHeaders,
-    EMPTY_PAYLOAD_SHA256,
+    payloadHash,
   ].join("\n");
 
   const stringToSign = [
@@ -382,7 +385,8 @@ function signedRequestHeaders(
     url: `${endpointUrl.origin}${canonicalUri}`,
     headers: {
       "x-amz-date": amzDate,
-      "x-amz-content-sha256": EMPTY_PAYLOAD_SHA256,
+      "x-amz-content-sha256": payloadHash,
+      ...(options.contentType ? { "content-type": options.contentType } : {}),
       Authorization: authorization,
     },
   };
@@ -420,6 +424,63 @@ export async function headObject(
     contentLength: Number.isFinite(parsedLength) && parsedLength >= 0 ? Math.floor(parsedLength) : null,
     contentType: response.headers.get("content-type"),
   };
+}
+
+/** Issue a SigV4-signed `GET` request and return raw object bytes (or `null` on 404). */
+export async function getObjectBytes(
+  config: BlobStoreConfig,
+  key: string,
+  options: { fetchImpl?: typeof fetch; now?: Date; maxBytes?: number } = {},
+): Promise<Uint8Array | null> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const { url, headers } = signedRequestHeaders(config, "GET", key, options.now);
+  const response = await fetchImpl(url, {
+    method: "GET",
+    headers,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error(`Object storage GET failed (${response.status})`);
+  }
+  if (options.maxBytes !== undefined) {
+    const rawLength = response.headers.get("content-length");
+    const parsedLength = rawLength !== null ? Number(rawLength) : NaN;
+    if (Number.isFinite(parsedLength) && parsedLength > options.maxBytes) {
+      throw new Error(`Object storage GET exceeds maxBytes (${options.maxBytes}).`);
+    }
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (options.maxBytes !== undefined && bytes.byteLength > options.maxBytes) {
+    throw new Error(`Object storage GET exceeds maxBytes (${options.maxBytes}).`);
+  }
+  return bytes;
+}
+
+/** Issue a SigV4-signed `PUT` request to upload raw bytes directly to object storage. */
+export async function putObject(
+  config: BlobStoreConfig,
+  input: { key: string; bytes: Uint8Array; contentType: string },
+  options: { fetchImpl?: typeof fetch; now?: Date } = {},
+): Promise<void> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const bodyBuf = Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength);
+  const payloadSha256 = sha256Hex(bodyBuf);
+  const { url, headers } = signedRequestHeaders(config, "PUT", input.key, options.now, {
+    payloadSha256,
+    contentType: input.contentType,
+  });
+  const response = await fetchImpl(url, {
+    method: "PUT",
+    headers,
+    body: bodyBuf,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`Object storage PUT failed (${response.status})`);
+  }
 }
 
 /** Issue a SigV4-signed `DELETE` request (idempotent on 404). */

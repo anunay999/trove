@@ -639,8 +639,8 @@ export type GraphStore = {
   restoreNodes(ids: string[], context?: GraphOperationContext): MaybePromise<{ restored: string[]; edgeIds: string[] }>;
   /** The live note that superseded the retired note with this slug, if any: where a merged-away slug now lives. */
   successorOfRetired?(slug: string, context?: GraphOperationContext): MaybePromise<string | null>;
-  /** Whether an owner id is a person's private space or a team's shared one; null when unknown. */
-  spaceKind?(ownerId: string): Promise<"private" | "shared" | null>;
+  /** Whether an owner id is a person's private space, a team's shared space, or an isolated graph space; null when unknown. */
+  spaceKind?(ownerId: string): Promise<"private" | "shared" | "graph" | null>;
   /**
    * Trigram/Jaccard title similarity over ACTIVE nodes. Scores are > 0.25;
    * an exact normalized-title match scores 1.0.
@@ -748,6 +748,13 @@ export type GraphStore = {
   cleanupCandidates(context?: GraphOperationContext): MaybePromise<CleanupCandidatesResult>;
   /** Hard-delete imported sources (and their chunks, units, and annotations) in the caller's personal space. */
   deleteSources(sourceIds: string[], context?: GraphOperationContext): MaybePromise<DeleteSourcesResult>;
+  /**
+   * Transactionally hard-delete every graph row, embedding, policy, receipt,
+   * skill, task, and job belonging to `spaceId` before deleting or wiping a
+   * space, preventing ON DELETE SET NULL leaks. Returns any R2/blob
+   * `storageUris` that callers should remove from object storage.
+   */
+  purgeSpace(spaceId: string): Promise<{ storageUris: string[] }>;
   health(): MaybePromise<{ ok: true }>;
 };
 

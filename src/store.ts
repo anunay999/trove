@@ -178,7 +178,7 @@ type Revision = {
 
 export class InMemoryGraphStore implements GraphStore {
   private sourceRows = new Map<string, GraphSource & { contentText: string; metadata: Record<string, unknown> }>();
-  /** Owner scope is internal metadata, mirroring source.owner_id in Postgres. */
+  /** Owner scope is internal metadata, mirroring owner_id columns in Postgres. */
   private sourceOwnerIds = new Map<string, string | null>();
   private textUnits = new Map<string, TextUnit>();
   /**
@@ -188,13 +188,20 @@ export class InMemoryGraphStore implements GraphStore {
    */
   private textChunks = new Map<string, TextChunk>();
   private nodes = new Map<string, GraphNode>();
+  private nodeOwnerIds = new Map<string, string | null>();
+  /** Per-owner slug index keyed by `${ownerId ?? ""}\0${slug}`. */
   private slugIndex = new Map<string, string>();
   private revisions = new Map<string, Revision>();
   private edges = new Map<string, GraphEdge>();
+  private edgeOwnerIds = new Map<string, string | null>();
   private annotations = new Map<string, GraphAnnotation>();
+  private annotationOwnerIds = new Map<string, string | null>();
   private eventLog: GraphEvent[] = [];
+  private eventOwnerIds = new Map<string, string | null>();
   private graphJobs = new Map<string, GraphJob>();
   private graphViews = new Map<string, GraphView>();
+  private viewOwnerIds = new Map<string, string | null>();
+  /** Per-owner view slug index keyed by `${ownerId ?? ""}\0${slug}`. */
   private viewSlugIndex = new Map<string, string>();
   /** Tombstoned nodes stay in `nodes` (slugs stay taken) but every read path excludes them. */
   private deletedNodeIds = new Set<string>();
@@ -232,6 +239,45 @@ export class InMemoryGraphStore implements GraphStore {
     this.embeddings = options.embeddings === undefined ? createEmbeddingProviderFromEnv() : options.embeddings;
     this.dreamModel = options.dreamModel ?? null;
     this.seed();
+  }
+
+  private isReadableOwner(itemOwnerId: string | null | undefined, context?: GraphOperationContext): boolean {
+    const scope = ownerScope(context);
+    if (!scope.scoped) return true;
+    if (itemOwnerId == null) return true;
+    return scope.readOwnerIds.includes(itemOwnerId);
+  }
+
+  private isWritableOwner(itemOwnerId: string | null | undefined, context?: GraphOperationContext): boolean {
+    const scope = ownerScope(context);
+    if (!scope.scoped) return true;
+    if (itemOwnerId == null) return true;
+    return itemOwnerId === scope.ownerId;
+  }
+
+  private resolveSlugEntry(
+    index: Map<string, string>,
+    slug: string | undefined,
+    context: GraphOperationContext | undefined,
+    mode: "read" | "write",
+  ): string | undefined {
+    if (!slug) return undefined;
+    const scope = ownerScope(context);
+    if (scope.scoped) {
+      const owners = mode === "read" ? scope.readOwnerIds : scope.ownerId ? [scope.ownerId] : [];
+      for (const owner of owners) {
+        const found = index.get(ownerSlugKey(owner, slug));
+        if (found) return found;
+      }
+      return index.get(ownerSlugKey(null, slug));
+    }
+    const unscoped = index.get(ownerSlugKey(null, slug));
+    if (unscoped) return unscoped;
+    const suffix = `\0${slug}`;
+    for (const [key, id] of index) {
+      if (key.endsWith(suffix)) return id;
+    }
+    return undefined;
   }
 
   ingest(input: IngestInput, context?: GraphOperationContext): { source: GraphSource; textUnits: TextUnit[] } {
@@ -292,15 +338,25 @@ export class InMemoryGraphStore implements GraphStore {
     return { source: { ...publicSource, metadata: { ...publicSource.metadata } }, textUnits: units };
   }
 
-  sources(input: { limit?: number } = {}): Array<GraphSource & { metadata: Record<string, unknown> }> {
+  sources(
+    input: { limit?: number } = {},
+    context?: GraphOperationContext,
+  ): Array<GraphSource & { metadata: Record<string, unknown> }> {
     return [...this.sourceRows.values()]
+      .filter((row) => this.isWritableOwner(this.sourceOwnerIds.get(row.id), context))
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
       .slice(0, input.limit ?? 1000)
       .map(({ contentText: _contentText, ...row }) => row);
   }
 
-  readSource(input: { sourceId: string }): (GraphSource & { metadata: Record<string, unknown>; contentText: string }) | null {
-    return this.sourceRows.get(input.sourceId) ?? null;
+  readSource(
+    input: { sourceId: string },
+    context?: GraphOperationContext,
+  ): (GraphSource & { metadata: Record<string, unknown>; contentText: string }) | null {
+    const row = this.sourceRows.get(input.sourceId);
+    if (!row) return null;
+    if (!this.isReadableOwner(this.sourceOwnerIds.get(row.id), context)) return null;
+    return row;
   }
 
   private readSourcesByIdsSync(ids: string[], context?: GraphOperationContext): Record<string, SourceSummary> {
@@ -339,13 +395,13 @@ export class InMemoryGraphStore implements GraphStore {
     filter: Record<string, unknown> | undefined,
     allowedOwners: Set<string> | null = null,
   ): boolean {
-    if (!filter || Object.entries(filter).every(([, value]) => value === undefined)) return true;
     const source = this.sourceRows.get(sourceId);
     if (!source) return false;
     if (allowedOwners) {
       const sourceOwner = this.sourceOwnerIds.get(sourceId) ?? null;
-      if (!sourceOwner || !allowedOwners.has(sourceOwner)) return false;
+      if (sourceOwner !== null && !allowedOwners.has(sourceOwner)) return false;
     }
+    if (!filter || Object.entries(filter).every(([, value]) => value === undefined)) return true;
     return matchesMetadataFilter(source.metadata, filter);
   }
 
@@ -371,8 +427,14 @@ export class InMemoryGraphStore implements GraphStore {
     return false;
   }
 
-  readDocument(input: { uri: string }): { uri: string; title: string; contentText: string; segmentCount: number } | null {
-    const episodes = [...this.sourceRows.values()]
+  readDocument(
+    input: { uri: string },
+    context?: GraphOperationContext,
+  ): { uri: string; title: string; contentText: string; segmentCount: number } | null {
+    const visibleSources = [...this.sourceRows.values()].filter((row) =>
+      this.isReadableOwner(this.sourceOwnerIds.get(row.id), context),
+    );
+    const episodes = visibleSources
       .filter((row) => row.metadata.episodeOf === input.uri)
       .sort((left, right) => Number(left.metadata.episodeOrdinal ?? 0) - Number(right.metadata.episodeOrdinal ?? 0));
     if (episodes.length > 0) {
@@ -383,7 +445,7 @@ export class InMemoryGraphStore implements GraphStore {
         segmentCount: episodes.length,
       };
     }
-    const whole = [...this.sourceRows.values()]
+    const whole = visibleSources
       .filter((row) => row.uri === input.uri)
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
     return whole
@@ -449,6 +511,7 @@ export class InMemoryGraphStore implements GraphStore {
     for (const node of this.nodes.values()) {
       sequence += 1;
       if (this.deletedNodeIds.has(node.id)) continue;
+      if (!this.isReadableOwner(this.nodeOwnerIds.get(node.id), context)) continue;
       if (types.size > 0 && !types.has(node.type)) continue;
       if (!this.nodeMatchesMetadata(node, input.metadata, allowedOwners)) continue;
       const title = node.title.toLowerCase();
@@ -515,6 +578,7 @@ export class InMemoryGraphStore implements GraphStore {
     const scoredNodes: Array<{ node: GraphNode; distance: number }> = [];
     for (const node of this.nodes.values()) {
       if (this.deletedNodeIds.has(node.id)) continue;
+      if (!this.isReadableOwner(this.nodeOwnerIds.get(node.id), context)) continue;
       if (types.size > 0 && !types.has(node.type)) continue;
       if (!this.nodeMatchesMetadata(node, input.metadata, allowedOwners)) continue;
       if (
@@ -594,6 +658,7 @@ export class InMemoryGraphStore implements GraphStore {
     if (scope === "nodes" || scope === "all") {
       for (const node of this.nodes.values()) {
         if (this.deletedNodeIds.has(node.id)) continue;
+        if (!this.isReadableOwner(this.nodeOwnerIds.get(node.id), context)) continue;
         if (!this.nodeMatchesMetadata(node, input.metadata, allowedOwners)) continue;
         const fields: Array<["title" | "summary" | "content", string | null]> = [
           ["title", node.title],
@@ -640,9 +705,10 @@ export class InMemoryGraphStore implements GraphStore {
   }
 
   read(input: ReadInput, context?: GraphOperationContext, opts?: { trackAccess?: boolean }): ReadResult | null {
-    const nodeId = input.nodeId ?? this.slugIndex.get(input.slug ?? "");
+    const nodeId = input.nodeId ?? this.resolveSlugEntry(this.slugIndex, input.slug, context, "read");
     if (!nodeId) return null;
     if (this.deletedNodeIds.has(nodeId)) return null;
+    if (!this.isReadableOwner(this.nodeOwnerIds.get(nodeId), context)) return null;
     const stored = this.nodes.get(nodeId);
     if (!stored) return null;
 
@@ -687,7 +753,7 @@ export class InMemoryGraphStore implements GraphStore {
     // reads; only title/summary/content are revision-scoped in backlog #18.
     const annotations = [...this.annotations.values()].filter((annotation) => annotation.nodeId === node.id);
     const unitsById = new Map(
-      (this.getEvidenceForNodes([node.id]).get(node.id) ?? []).map((unit) => [unit.id, unit] as const),
+      (this.getEvidenceForNodes([node.id], context).get(node.id) ?? []).map((unit) => [unit.id, unit] as const),
     );
     const evidence: Array<TextUnit | GraphSource> = [];
     const referencedSourceIds = new Set<string>();
@@ -800,11 +866,16 @@ export class InMemoryGraphStore implements GraphStore {
     return new Map([...byNode.entries()].map(([nodeId, ids]) => [nodeId, [...ids]]));
   }
 
-  resolveTextQuote(input: { quote: string; sourceId?: string; textUnitId?: string; limit?: number }): TextQuoteMatch[] {
+  resolveTextQuote(
+    input: { quote: string; sourceId?: string; textUnitId?: string; limit?: number },
+    context?: GraphOperationContext,
+  ): TextQuoteMatch[] {
     const limit = Math.max(1, Math.min(25, Math.trunc(input.limit ?? 8)));
     const needle = input.quote.toLowerCase();
     const inScope = (unit: TextUnit): boolean =>
-      (!input.sourceId || unit.sourceId === input.sourceId) && (!input.textUnitId || unit.id === input.textUnitId);
+      this.isReadableOwner(this.sourceOwnerIds.get(unit.sourceId), context)
+      && (!input.sourceId || unit.sourceId === input.sourceId)
+      && (!input.textUnitId || unit.id === input.textUnitId);
     const exact = [...this.textUnits.values()]
       .filter((unit) => inScope(unit) && unit.text.toLowerCase().includes(needle))
       .sort((left, right) => left.sourceId.localeCompare(right.sourceId) || left.ordinal - right.ordinal)
@@ -837,12 +908,17 @@ export class InMemoryGraphStore implements GraphStore {
     return this.servedUnits.wasServed(input.textUnitId, context);
   }
 
-  findSimilarTitles(title: string, limit: number): Array<{ node: GraphNode; score: number }> {
+  findSimilarTitles(
+    title: string,
+    limit: number,
+    context?: GraphOperationContext,
+  ): Array<{ node: GraphNode; score: number }> {
     const queryTokens = tokenSet(normalizeTitleForSimilarity(title));
     const normalizedQuery = normalizeTitleForSimilarity(title);
     const scored: Array<{ node: GraphNode; score: number }> = [];
     for (const node of this.nodes.values()) {
       if (this.deletedNodeIds.has(node.id)) continue;
+      if (!this.isReadableOwner(this.nodeOwnerIds.get(node.id), context)) continue;
       const exact = normalizeTitleForSimilarity(node.title) === normalizedQuery;
       const score = exact ? 1 : jaccardSimilarity(queryTokens, tokenSet(normalizeTitleForSimilarity(node.title)));
       if (exact || score > 0.25) scored.push({ node, score });
@@ -855,6 +931,7 @@ export class InMemoryGraphStore implements GraphStore {
     const tombstoned: string[] = [];
     for (const id of ids) {
       if (!this.nodes.has(id) || this.deletedNodeIds.has(id)) continue;
+      if (!this.isWritableOwner(this.nodeOwnerIds.get(id), context)) continue;
       const now = new Date().toISOString();
       this.deletedNodeIds.add(id);
       // Close validity as well as belief, so the triple is free for a
@@ -862,6 +939,7 @@ export class InMemoryGraphStore implements GraphStore {
       for (const edge of this.edges.values()) {
         if (edge.expiredAt !== null) continue;
         if (edge.fromNodeId !== id && edge.toNodeId !== id) continue;
+        if (!this.isWritableOwner(this.edgeOwnerIds.get(edge.id), context)) continue;
         this.edges.set(edge.id, { ...edge, expiredAt: now, validUntil: closeAt(edge, now), invalidationReason: "tombstoned" });
       }
       this.recordEvent("tombstone", id, context, now);
@@ -871,12 +949,19 @@ export class InMemoryGraphStore implements GraphStore {
     return { tombstoned };
   }
 
-  successorOfRetired(slug: string): string | null {
-    const retired = this.slugIndex.get(slug);
+  successorOfRetired(slug: string, context?: GraphOperationContext): string | null {
+    const retired = this.resolveSlugEntry(this.slugIndex, slug, context, "read");
     if (!retired || !this.deletedNodeIds.has(retired)) return null;
     let found: GraphEdge | null = null;
     for (const edge of this.edges.values()) {
-      if (edge.predicate === "supersedes" && edge.toNodeId === retired && !this.deletedNodeIds.has(edge.fromNodeId)) found = edge;
+      if (
+        edge.predicate === "supersedes"
+        && edge.toNodeId === retired
+        && !this.deletedNodeIds.has(edge.fromNodeId)
+        && this.isReadableOwner(this.nodeOwnerIds.get(edge.fromNodeId), context)
+      ) {
+        found = edge;
+      }
     }
     return found?.fromNodeId ?? null;
   }
@@ -886,19 +971,23 @@ export class InMemoryGraphStore implements GraphStore {
     const edgeIds: string[] = [];
     for (const id of ids) {
       if (!this.deletedNodeIds.has(id)) continue;
+      if (!this.isWritableOwner(this.nodeOwnerIds.get(id), context)) continue;
       this.deletedNodeIds.delete(id);
       const now = new Date().toISOString();
       // Latest version per triple, as in Postgres; insertion order is creation order.
       const latest = new Map<string, GraphEdge>();
       for (const edge of this.edges.values()) {
+        if (!this.isWritableOwner(this.edgeOwnerIds.get(edge.id), context)) continue;
         if (edge.fromNodeId === id || edge.toNodeId === id) latest.set(`${edge.fromNodeId} ${edge.toNodeId} ${edge.predicate}`, edge);
       }
+      const ownerId = ownerScope(context).ownerId;
       for (const edge of latest.values()) {
         if (edge.invalidationReason !== "tombstoned") continue;
         if (this.deletedNodeIds.has(edge.fromNodeId) || this.deletedNodeIds.has(edge.toNodeId)) continue;
         const validFrom = edge.validUntil && edge.validUntil > now ? edge.validUntil : now;
         const revived: GraphEdge = { ...edge, id: randomUUID(), recordedAt: now, validFrom, validUntil: null, expiredAt: null, invalidatedBy: null, invalidationReason: null };
         this.edges.set(revived.id, revived);
+        this.edgeOwnerIds.set(revived.id, this.edgeOwnerIds.get(edge.id) ?? ownerId);
         edgeIds.push(revived.id);
       }
       this.recordEvent("restore", id, context, now);
@@ -915,14 +1004,16 @@ export class InMemoryGraphStore implements GraphStore {
     return this.revisions.get(node.revisionId)?.createdAt ?? null;
   }
 
-  supersededBy(nodeIds: string[], _context?: GraphOperationContext): Map<string, { byNodeId: string; byTitle: string }> {
+  supersededBy(nodeIds: string[], context?: GraphOperationContext): Map<string, { byNodeId: string; byTitle: string }> {
     const map = new Map<string, { byNodeId: string; byTitle: string }>();
     const wanted = new Set(nodeIds);
     for (const edge of this.edges.values()) {
       if (edge.predicate !== "supersedes" || edge.expiredAt !== null) continue;
       if (!wanted.has(edge.toNodeId)) continue;
+      if (!this.isReadableOwner(this.edgeOwnerIds.get(edge.id), context)) continue;
       const by = this.nodes.get(edge.fromNodeId);
       if (!by || this.deletedNodeIds.has(by.id)) continue;
+      if (!this.isReadableOwner(this.nodeOwnerIds.get(by.id), context)) continue;
       // A fact revision recorded after the edge re-asserts the target: the
       // edge judged an older belief, so it no longer marks the current one.
       if (supersessionRevivedBy(this.currentRevisionCreatedAt(edge.toNodeId), edge.recordedAt)) continue;
@@ -931,11 +1022,15 @@ export class InMemoryGraphStore implements GraphStore {
     return map;
   }
 
-  neighborhood(input: NeighborhoodInput): NeighborhoodResult {
+  neighborhood(input: NeighborhoodInput, context?: GraphOperationContext): NeighborhoodResult {
     const allowedPredicates = new Set(input.predicates ?? []);
     const maxNodes = Math.max(1, Math.min(500, Math.trunc(input.maxNodes ?? 100)));
     const validAt = input.validAt;
-    if (this.deletedNodeIds.has(input.nodeId) || !this.nodes.has(input.nodeId)) {
+    if (
+      this.deletedNodeIds.has(input.nodeId)
+      || !this.nodes.has(input.nodeId)
+      || !this.isReadableOwner(this.nodeOwnerIds.get(input.nodeId), context)
+    ) {
       return { nodes: [], edges: [] };
     }
     const levelByNode = new Map<string, number>([[input.nodeId, 0]]);
@@ -947,6 +1042,7 @@ export class InMemoryGraphStore implements GraphStore {
       const next = new Set<string>();
       const sortedEdges = [...this.edges.values()].sort((left, right) => left.id.localeCompare(right.id));
       for (const edge of sortedEdges) {
+        if (!this.isReadableOwner(this.edgeOwnerIds.get(edge.id), context)) continue;
         if (!edgeVisible(edge, input.asOf, input.includeExpired ?? false)) continue;
         if (validAt && !edgeValidAt(edge, validAt)) continue;
         if (allowedPredicates.size > 0 && !allowedPredicates.has(edge.predicate)) continue;
@@ -955,7 +1051,12 @@ export class InMemoryGraphStore implements GraphStore {
 
         edgeResults.set(edge.id, edge);
         for (const nodeId of [edge.fromNodeId, edge.toNodeId]) {
-          if (!levelByNode.has(nodeId) && !this.deletedNodeIds.has(nodeId) && this.nodes.has(nodeId)) {
+          if (
+            !levelByNode.has(nodeId)
+            && !this.deletedNodeIds.has(nodeId)
+            && this.nodes.has(nodeId)
+            && this.isReadableOwner(this.nodeOwnerIds.get(nodeId), context)
+          ) {
             levelByNode.set(nodeId, depth);
             next.add(nodeId);
           }
@@ -1002,9 +1103,19 @@ export class InMemoryGraphStore implements GraphStore {
   }
 
   link(input: LinkInput, context?: GraphOperationContext): GraphEdge | null {
-    const fromNodeId = input.fromNodeId ?? this.nodeIdForSlug(input.fromSlug);
-    const toNodeId = input.toNodeId ?? this.nodeIdForSlug(input.toSlug);
+    const fromNodeId = input.fromNodeId ?? this.nodeIdForSlug(input.fromSlug, context);
+    const toNodeId = input.toNodeId ?? this.nodeIdForSlug(input.toSlug, context);
     if (!fromNodeId || !toNodeId) return null;
+    if (
+      !this.nodes.has(fromNodeId)
+      || !this.nodes.has(toNodeId)
+      || this.deletedNodeIds.has(fromNodeId)
+      || this.deletedNodeIds.has(toNodeId)
+      || !this.isReadableOwner(this.nodeOwnerIds.get(fromNodeId), context)
+      || !this.isReadableOwner(this.nodeOwnerIds.get(toNodeId), context)
+    ) {
+      return null;
+    }
 
     const now = new Date().toISOString();
     const sameTriple = (edge: GraphEdge) =>
@@ -1047,6 +1158,7 @@ export class InMemoryGraphStore implements GraphStore {
 
     if (!existing) {
       this.edges.set(edge.id, edge);
+      this.edgeOwnerIds.set(edge.id, ownerScope(context).ownerId);
       this.recordEvent("link", edge.id, context, now);
       this.enqueueRequests(maintenanceRequests({ lint: true }, ownerScope(context)), context);
     }
@@ -1065,6 +1177,7 @@ export class InMemoryGraphStore implements GraphStore {
   invalidateEdge(input: InvalidateEdgeInput, context?: GraphOperationContext): GraphEdge | null {
     const edge = this.edges.get(input.edgeId);
     if (!edge) return null;
+    if (!this.isWritableOwner(this.edgeOwnerIds.get(edge.id), context)) return null;
     if (edge.expiredAt !== null) return edge;
     const now = new Date().toISOString();
     const validUntil = input.validUntil ? new Date(input.validUntil).toISOString() : null;
@@ -1117,11 +1230,12 @@ export class InMemoryGraphStore implements GraphStore {
     // before the first mutation.
     for (const evidence of input.evidence) this.assertEvidenceRefs(evidence, context);
 
+    const ownerId = ownerScope(context).ownerId;
     const now = new Date().toISOString();
     const id = randomUUID();
     const revisionId = randomUUID();
     const baseSlug = slugify(input.title);
-    const slug = this.uniqueSlug(baseSlug);
+    const slug = this.uniqueSlug(baseSlug, ownerId);
     const node: GraphNode = {
       id,
       type: input.type,
@@ -1137,7 +1251,8 @@ export class InMemoryGraphStore implements GraphStore {
     };
 
     this.nodes.set(id, node);
-    this.slugIndex.set(slug, id);
+    this.nodeOwnerIds.set(id, ownerId);
+    this.slugIndex.set(ownerSlugKey(ownerId, slug), id);
     this.revisions.set(revisionId, {
       id: revisionId,
       nodeId: id,
@@ -1192,6 +1307,9 @@ export class InMemoryGraphStore implements GraphStore {
     // error as citing a nonexistent one, so existence never leaks.
     const scope = ownerScope(context);
     if (scope.scoped) {
+      if (input.nodeId != null && !this.isReadableOwner(this.nodeOwnerIds.get(input.nodeId), context)) {
+        throw new UnknownEvidenceReferenceError(`annotation references an unknown node: ${input.nodeId}`);
+      }
       const cited = [input.sourceId, input.textUnitId != null ? this.textUnits.get(input.textUnitId)?.sourceId : undefined];
       if (cited.some((sourceId) => sourceId != null && this.sourceOwnerIds.get(sourceId) !== scope.ownerId)) {
         throw new UnknownEvidenceReferenceError(
@@ -1215,6 +1333,7 @@ export class InMemoryGraphStore implements GraphStore {
       createdAt: now,
     };
     this.annotations.set(annotation.id, annotation);
+    this.annotationOwnerIds.set(annotation.id, ownerScope(context).ownerId);
     this.recordEvent("annotate", annotation.id, context, now);
     this.enqueueRequests(maintenanceRequests({ lint: true }, ownerScope(context)), context);
     return annotation;
@@ -1226,6 +1345,7 @@ export class InMemoryGraphStore implements GraphStore {
   ): GraphNode | { conflict: true; currentRevisionId: string } | null {
     const existing = this.nodes.get(input.nodeId);
     if (!existing || this.deletedNodeIds.has(input.nodeId)) return null;
+    if (!this.isWritableOwner(this.nodeOwnerIds.get(existing.id), context)) return null;
     if (existing.revisionId !== input.baseRevisionId) {
       return { conflict: true, currentRevisionId: existing.revisionId };
     }
@@ -1234,13 +1354,14 @@ export class InMemoryGraphStore implements GraphStore {
     // Postgres rolls the revision back when a link's validity conflicts; here
     // the check has to run before the first mutation to give the same result.
     for (const link of input.links ?? []) {
-      const toNodeId = this.nodeIdForSlug(link.toSlug);
+      const toNodeId = this.nodeIdForSlug(link.toSlug, context);
       if (!toNodeId) continue;
       const active = [...this.edges.values()].some((edge) =>
         edge.expiredAt === null && edge.fromNodeId === existing.id && edge.toNodeId === toNodeId && edge.predicate === link.predicate);
       if (!active) this.assertNoOverlappingVersion(existing.id, toNodeId, link.predicate, new Date().toISOString());
     }
 
+    const nodeOwnerId = this.nodeOwnerIds.get(existing.id) ?? null;
     const now = new Date().toISOString();
     const titleChanged = input.title !== undefined && input.title !== existing.title;
     const summaryChanged = input.summary !== undefined && input.summary !== existing.summary;
@@ -1250,8 +1371,8 @@ export class InMemoryGraphStore implements GraphStore {
     let slug = existing.slug;
     if (input.slug) {
       const base = slugify(input.slug);
-      const owner = this.slugIndex.get(base);
-      slug = !owner || owner === existing.id ? base : this.uniqueSlug(base);
+      const owner = this.slugIndex.get(ownerSlugKey(nodeOwnerId, base));
+      slug = !owner || owner === existing.id ? base : this.uniqueSlug(base, nodeOwnerId);
     }
     const updated: GraphNode = {
       ...existing,
@@ -1265,8 +1386,8 @@ export class InMemoryGraphStore implements GraphStore {
     };
     this.nodes.set(updated.id, updated);
     if (slug !== existing.slug) {
-      this.slugIndex.delete(existing.slug);
-      this.slugIndex.set(slug, updated.id);
+      this.slugIndex.delete(ownerSlugKey(nodeOwnerId, existing.slug));
+      this.slugIndex.set(ownerSlugKey(nodeOwnerId, slug), updated.id);
     }
     if (factChanged) {
       const revisionNumber = 1 + Math.max(
@@ -1309,9 +1430,10 @@ export class InMemoryGraphStore implements GraphStore {
   project(input: ProjectInput, context?: GraphOperationContext): ProjectResult | null {
     const node = this.nodes.get(input.nodeId);
     if (!node || this.deletedNodeIds.has(node.id)) return null;
-    const neighborhood = this.neighborhood({ nodeId: node.id, depth: input.depth });
+    if (!this.isReadableOwner(this.nodeOwnerIds.get(node.id), context)) return null;
+    const neighborhood = this.neighborhood({ nodeId: node.id, depth: input.depth }, context);
     // Projection is a system read; it must not inflate access activation.
-    const evidence = this.read({ nodeId: node.id }, undefined, { trackAccess: false })?.evidence.filter(isTextUnit) ?? [];
+    const evidence = this.read({ nodeId: node.id }, context, { trackAccess: false })?.evidence.filter(isTextUnit) ?? [];
 
     if (input.format === "mind_map") {
       return { format: "mind_map", ...neighborhood };
@@ -1334,14 +1456,18 @@ export class InMemoryGraphStore implements GraphStore {
     };
   }
 
-  timeline(): GraphEvent[] {
-    return [...this.eventLog].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  timeline(context?: GraphOperationContext): GraphEvent[] {
+    return this.eventLog
+      .filter((event) => this.isWritableOwner(this.eventOwnerIds.get(event.id), context))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  events(input: EventFeedInput = { limit: 100 }): GraphEventFeed {
+  events(input: EventFeedInput = { limit: 100 }, context?: GraphOperationContext): GraphEventFeed {
     const after = input.afterCursor ? decodeEventCursor(input.afterCursor) : null;
     const descending = input.order === "desc";
-    let sorted = [...this.eventLog].sort(compareEventsAsc);
+    let sorted = this.eventLog
+      .filter((event) => this.isWritableOwner(this.eventOwnerIds.get(event.id), context))
+      .sort(compareEventsAsc);
     if (descending) sorted = sorted.reverse();
     const filtered = after
       ? sorted.filter((event) => (descending
@@ -1357,12 +1483,13 @@ export class InMemoryGraphStore implements GraphStore {
     };
   }
 
-  eventStats(): GraphEventStats {
+  eventStats(context?: GraphOperationContext): GraphEventStats {
     const writeActions = new Set(WRITE_ACTIONS);
     const perDay = new Map<string, { date: string; total: number; writes: number }>();
     const actions = new Map<string, number>();
     let total = 0;
     for (const event of this.eventLog) {
+      if (!this.isWritableOwner(this.eventOwnerIds.get(event.id), context)) continue;
       if (isSmokeEvent(event)) continue;
       const date = event.createdAt.slice(0, 10);
       const entry = perDay.get(date) ?? { date, total: 0, writes: 0 };
@@ -1382,7 +1509,7 @@ export class InMemoryGraphStore implements GraphStore {
   }
 
   leaderboard(
-    _context?: GraphOperationContext,
+    context?: GraphOperationContext,
     options: LeaderboardOptions = {},
   ): LeaderboardEntry[] {
     const mode = options.mode ?? "agents";
@@ -1391,6 +1518,7 @@ export class InMemoryGraphStore implements GraphStore {
     const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
 
     const validEvents = this.eventLog.filter((event) => {
+      if (!this.isWritableOwner(this.eventOwnerIds.get(event.id), context)) return false;
       if (isSmokeEvent(event)) return false;
       if (LEADERBOARD_JOB_ACTIONS.has(event.action)) return false;
       const handle = (event.actorHandle ?? event.actorId ?? "").trim();
@@ -1428,6 +1556,7 @@ export class InMemoryGraphStore implements GraphStore {
     const nodeRecallsByKey = new Map<string, number>();
     for (const [nodeId, creatorKey] of nodeCreatorKey) {
       if (this.deletedNodeIds.has(nodeId)) continue;
+      if (!this.isWritableOwner(this.nodeOwnerIds.get(nodeId), context)) continue;
       const node = this.nodes.get(nodeId);
       if (!node || node.accessCount <= 0) continue;
       nodeRecallsByKey.set(creatorKey, (nodeRecallsByKey.get(creatorKey) ?? 0) + node.accessCount);
@@ -1476,18 +1605,22 @@ export class InMemoryGraphStore implements GraphStore {
     return sortLeaderboard(entries, limit);
   }
 
-  lint(): GraphLintReport {
-    const snapshot = this.exportGraph();
+  lint(context?: GraphOperationContext): GraphLintReport {
+    const snapshot = this.exportGraph(context);
     const live = new Set(snapshot.nodes.map((node) => node.id));
     const degree = new Map(snapshot.nodes.map((node) => [node.id, 0]));
     for (const edge of snapshot.edges) {
       degree.set(edge.fromNodeId, (degree.get(edge.fromNodeId) ?? 0) + 1);
       degree.set(edge.toNodeId, (degree.get(edge.toNodeId) ?? 0) + 1);
     }
-    const annotations = [...this.annotations.values()];
+    const annotations = [...this.annotations.values()].filter((annotation) =>
+      this.isWritableOwner(this.annotationOwnerIds.get(annotation.id), context),
+    );
     const titleCounts = new Map<string, number>();
     for (const node of snapshot.nodes) titleCounts.set(node.title.toLowerCase(), (titleCounts.get(node.title.toLowerCase()) ?? 0) + 1);
-    const activeEdges = [...this.edges.values()].filter((edge) => edge.expiredAt === null);
+    const activeEdges = [...this.edges.values()].filter(
+      (edge) => edge.expiredAt === null && this.isWritableOwner(this.edgeOwnerIds.get(edge.id), context),
+    );
 
     return buildLintReport({
       nodes: snapshot.nodes.length,
@@ -1506,7 +1639,7 @@ export class InMemoryGraphStore implements GraphStore {
       revivedSupersessions: activeEdges.flatMap((edge) => {
         const from = this.nodes.get(edge.fromNodeId);
         const to = this.nodes.get(edge.toNodeId);
-        if (edge.predicate !== "supersedes" || !from || !to || this.deletedNodeIds.has(from.id) || this.deletedNodeIds.has(to.id)) return [];
+        if (edge.predicate !== "supersedes" || !from || !to || !live.has(from.id) || !live.has(to.id)) return [];
         return supersessionRevivedBy(this.currentRevisionCreatedAt(to.id), edge.recordedAt)
           ? [{ edgeId: edge.id, fromTitle: from.title, toTitle: to.title }]
           : [];
@@ -1514,10 +1647,10 @@ export class InMemoryGraphStore implements GraphStore {
       // A flag whose node or counterpart has since been tombstoned is skipped, mirroring pg's join.
       reconcileFlags: [...this.reconcileFlags].flatMap(([nodeId, flags]) => {
         const node = this.nodes.get(nodeId);
-        if (!node || this.deletedNodeIds.has(nodeId)) return [];
+        if (!node || !live.has(nodeId)) return [];
         return flags.flatMap((flag) => {
           const other = this.nodes.get(flag.otherNodeId);
-          return other && !this.deletedNodeIds.has(other.id) ? [{ code: flag.code, node, other, detail: flag.detail }] : [];
+          return other && live.has(other.id) ? [{ code: flag.code, node, other, detail: flag.detail }] : [];
         });
       }),
     });
@@ -1531,11 +1664,12 @@ export class InMemoryGraphStore implements GraphStore {
     else this.reconcileFlags.set(input.nodeId, input.flags.map((flag) => ({ ...flag, detail: flag.detail.slice(0, 500) })));
   }
 
-  exportMarkdown(): Record<string, string> {
+  exportMarkdown(context?: GraphOperationContext): Record<string, string> {
     const files: Record<string, string> = {};
     for (const node of this.nodes.values()) {
       if (this.deletedNodeIds.has(node.id)) continue;
-      const projected = this.project({ nodeId: node.id, format: "markdown", depth: 1 });
+      if (!this.isWritableOwner(this.nodeOwnerIds.get(node.id), context)) continue;
+      const projected = this.project({ nodeId: node.id, format: "markdown", depth: 1 }, context);
       if (projected?.format === "markdown") {
         files[`${node.slug}.md`] = projected.content;
       }
@@ -1551,7 +1685,7 @@ export class InMemoryGraphStore implements GraphStore {
    * written together. Later revisions are ignored on purpose, so an edit never
    * moves a memory to the day it was edited.
    */
-  memoryDays(): MemoryDay[] {
+  memoryDays(context?: GraphOperationContext): MemoryDay[] {
     const firstWrite = new Map<string, string>();
     for (const revision of this.revisions.values()) {
       const current = firstWrite.get(revision.nodeId);
@@ -1562,6 +1696,7 @@ export class InMemoryGraphStore implements GraphStore {
     const counts = new Map<string, number>();
     for (const node of this.nodes.values()) {
       if (this.deletedNodeIds.has(node.id)) continue;
+      if (!this.isWritableOwner(this.nodeOwnerIds.get(node.id), context)) continue;
       const written = firstWrite.get(node.id) ?? node.updatedAt;
       const date = written.slice(0, 10);
       counts.set(date, (counts.get(date) ?? 0) + 1);
@@ -1571,7 +1706,7 @@ export class InMemoryGraphStore implements GraphStore {
       .sort((left, right) => left.date.localeCompare(right.date));
   }
 
-  memoryTimestamps(): MemoryTimestamp[] {
+  memoryTimestamps(context?: GraphOperationContext): MemoryTimestamp[] {
     const firstWrite = new Map<string, string>();
     for (const revision of this.revisions.values()) {
       const current = firstWrite.get(revision.nodeId);
@@ -1582,6 +1717,7 @@ export class InMemoryGraphStore implements GraphStore {
     const rows: MemoryTimestamp[] = [];
     for (const node of this.nodes.values()) {
       if (this.deletedNodeIds.has(node.id)) continue;
+      if (!this.isWritableOwner(this.nodeOwnerIds.get(node.id), context)) continue;
       rows.push({
         id: node.id,
         type: node.type,
@@ -1592,30 +1728,35 @@ export class InMemoryGraphStore implements GraphStore {
     return rows;
   }
 
-  exportGraph(_context?: GraphOperationContext, options?: { includeContent?: boolean; includeViews?: boolean }): GraphSnapshot {
+  exportGraph(context?: GraphOperationContext, options?: { includeContent?: boolean; includeViews?: boolean }): GraphSnapshot {
     const includeContent = options?.includeContent ?? true;
     const includeViews = options?.includeViews ?? true;
     const nodes = [...this.nodes.values()]
-      .filter((node) => !this.deletedNodeIds.has(node.id))
+      .filter((node) => !this.deletedNodeIds.has(node.id) && this.isWritableOwner(this.nodeOwnerIds.get(node.id), context))
       .sort((left, right) => left.slug.localeCompare(right.slug))
       .map((node) => (includeContent ? node : { ...node, content: null }));
     const nodeIds = new Set(nodes.map((node) => node.id));
     const edges = [...this.edges.values()]
-      .filter((edge) => edge.expiredAt === null)
+      .filter((edge) => edge.expiredAt === null && this.isWritableOwner(this.edgeOwnerIds.get(edge.id), context))
       .filter((edge) => nodeIds.has(edge.fromNodeId) && nodeIds.has(edge.toNodeId))
       .sort((left, right) => `${left.predicate}:${left.id}`.localeCompare(`${right.predicate}:${right.id}`));
     const views = includeViews
-      ? [...this.graphViews.values()].sort((left, right) => left.slug.localeCompare(right.slug))
+      ? [...this.graphViews.values()]
+          .filter((view) => this.isWritableOwner(this.viewOwnerIds.get(view.id), context))
+          .sort((left, right) => left.slug.localeCompare(right.slug))
       : [];
     return { nodes, edges, views };
   }
 
-  private buildLiveGraphIndex() {
-    const liveNodes = [...this.nodes.values()].filter((node) => !this.deletedNodeIds.has(node.id));
+  private buildLiveGraphIndex(context?: GraphOperationContext) {
+    const liveNodes = [...this.nodes.values()].filter(
+      (node) => !this.deletedNodeIds.has(node.id) && this.isWritableOwner(this.nodeOwnerIds.get(node.id), context),
+    );
     const liveNodeById = new Map(liveNodes.map((node) => [node.id, node]));
     const activeEdges = [...this.edges.values()].filter(
       (edge) =>
         edge.expiredAt === null &&
+        this.isWritableOwner(this.edgeOwnerIds.get(edge.id), context) &&
         liveNodeById.has(edge.fromNodeId) &&
         liveNodeById.has(edge.toNodeId),
     );
@@ -1652,7 +1793,7 @@ export class InMemoryGraphStore implements GraphStore {
       const trimmed = ref.trim();
       if (!trimmed) return null;
       if (liveNodeById.has(trimmed)) return trimmed;
-      const bySlug = this.slugIndex.get(trimmed);
+      const bySlug = this.resolveSlugEntry(this.slugIndex, trimmed, context, "write");
       return bySlug && liveNodeById.has(bySlug) ? bySlug : null;
     };
 
@@ -1698,7 +1839,7 @@ export class InMemoryGraphStore implements GraphStore {
     };
   }
 
-  graphSkeleton(_context?: GraphOperationContext, options?: GraphSkeletonOptions): GraphSkeletonResult {
+  graphSkeleton(context?: GraphOperationContext, options?: GraphSkeletonOptions): GraphSkeletonResult {
     const limit = Math.max(1, Math.min(1000, Math.trunc(options?.limit ?? 180)));
     const {
       liveNodes,
@@ -1707,7 +1848,7 @@ export class InMemoryGraphStore implements GraphStore {
       resolveRef,
       toSkeletonNode,
       toSkeletonEdge,
-    } = this.buildLiveGraphIndex();
+    } = this.buildLiveGraphIndex(context);
 
     const byType: Record<string, number> = {};
     let orphans = 0;
@@ -1765,11 +1906,11 @@ export class InMemoryGraphStore implements GraphStore {
     };
   }
 
-  searchGraphStubs(_context?: GraphOperationContext, options?: SearchGraphStubsOptions): GraphSkeletonNode[] {
+  searchGraphStubs(context?: GraphOperationContext, options?: SearchGraphStubsOptions): GraphSkeletonNode[] {
     const q = (options?.q ?? "").trim().toLowerCase();
     if (q.length < 2) return [];
     const limit = Math.max(1, Math.min(50, Math.trunc(options?.limit ?? 12)));
-    const { liveNodes, degree, toSkeletonNode } = this.buildLiveGraphIndex();
+    const { liveNodes, degree, toSkeletonNode } = this.buildLiveGraphIndex(context);
 
     const matched: Array<{ node: GraphNode; rank: number; deg: number }> = [];
     for (const node of liveNodes) {
@@ -1796,7 +1937,7 @@ export class InMemoryGraphStore implements GraphStore {
     return matched.slice(0, limit).map((entry) => toSkeletonNode(entry.node));
   }
 
-  expandGraph(_context?: GraphOperationContext, options?: ExpandGraphOptions): ExpandGraphResult {
+  expandGraph(context?: GraphOperationContext, options?: ExpandGraphOptions): ExpandGraphResult {
     const focusRef = options?.focus?.trim() || undefined;
     const rawIds = options?.ids ?? [];
     const depth: 1 | 2 = options?.depth ?? (focusRef ? 2 : 1);
@@ -1809,7 +1950,7 @@ export class InMemoryGraphStore implements GraphStore {
       resolveRef,
       toSkeletonNode,
       toSkeletonEdge,
-    } = this.buildLiveGraphIndex();
+    } = this.buildLiveGraphIndex(context);
 
     const seedIds: string[] = [];
     const seedSet = new Set<string>();
@@ -1886,10 +2027,11 @@ export class InMemoryGraphStore implements GraphStore {
   }
 
   createView(input: CreateViewInput, context?: GraphOperationContext): GraphViewSnapshot {
+    const ownerId = ownerScope(context).ownerId;
     const now = new Date().toISOString();
     const id = randomUUID();
-    const slug = this.uniqueViewSlug(slugify(input.slug ?? input.title));
-    const resolved = this.resolveViewMembers(input);
+    const slug = this.uniqueViewSlug(slugify(input.slug ?? input.title), ownerId);
+    const resolved = this.resolveViewMembers(input, context);
     const view: GraphView = {
       id,
       slug,
@@ -1904,14 +2046,16 @@ export class InMemoryGraphStore implements GraphStore {
       updatedAt: now,
     };
     this.graphViews.set(view.id, view);
-    this.viewSlugIndex.set(view.slug, view.id);
+    this.viewOwnerIds.set(view.id, ownerId);
+    this.viewSlugIndex.set(ownerSlugKey(ownerId, view.slug), view.id);
     this.recordEvent("create_view", view.id, context, now);
     return this.snapshotForView(view);
   }
 
-  views(input: ListViewsInput = { limit: 25 }): GraphView[] {
+  views(input: ListViewsInput = { limit: 25 }, context?: GraphOperationContext): GraphView[] {
     const query = input.query?.toLowerCase();
     return [...this.graphViews.values()]
+      .filter((view) => this.isWritableOwner(this.viewOwnerIds.get(view.id), context))
       .filter((view) => {
         if (!query) return true;
         return `${view.title} ${view.summary ?? ""} ${view.query ?? ""}`.toLowerCase().includes(query);
@@ -1920,20 +2064,24 @@ export class InMemoryGraphStore implements GraphStore {
       .slice(0, input.limit ?? 25);
   }
 
-  readView(input: ReadViewInput): GraphViewSnapshot | null {
-    const viewId = input.viewId ?? this.viewSlugIndex.get(input.slug ?? "");
+  readView(input: ReadViewInput, context?: GraphOperationContext): GraphViewSnapshot | null {
+    const viewId = input.viewId ?? this.resolveSlugEntry(this.viewSlugIndex, input.slug, context, "write");
     if (!viewId) return null;
+    if (!this.isWritableOwner(this.viewOwnerIds.get(viewId), context)) return null;
     const view = this.graphViews.get(viewId);
     return view ? this.snapshotForView(view) : null;
   }
 
   deleteView(input: DeleteViewInput, context?: GraphOperationContext): { deleted: boolean; view: GraphView | null } {
-    const viewId = input.viewId ?? this.viewSlugIndex.get(input.slug ?? "");
+    const viewId = input.viewId ?? this.resolveSlugEntry(this.viewSlugIndex, input.slug, context, "write");
     if (!viewId) return { deleted: false, view: null };
+    if (!this.isWritableOwner(this.viewOwnerIds.get(viewId), context)) return { deleted: false, view: null };
     const view = this.graphViews.get(viewId) ?? null;
     if (!view) return { deleted: false, view: null };
+    const viewOwner = this.viewOwnerIds.get(view.id) ?? null;
     this.graphViews.delete(view.id);
-    this.viewSlugIndex.delete(view.slug);
+    this.viewOwnerIds.delete(view.id);
+    this.viewSlugIndex.delete(ownerSlugKey(viewOwner, view.slug));
     this.recordEvent("delete_view", view.id, context);
     return { deleted: true, view };
   }
@@ -2044,10 +2192,16 @@ export class InMemoryGraphStore implements GraphStore {
 
   cleanupCandidates(context?: GraphOperationContext): CleanupCandidatesResult {
     const scope = ownerScope(context);
-    const liveNodes = [...this.nodes.values()].filter((node) => !this.deletedNodeIds.has(node.id));
+    const liveNodes = [...this.nodes.values()].filter(
+      (node) => !this.deletedNodeIds.has(node.id) && this.isWritableOwner(this.nodeOwnerIds.get(node.id), context),
+    );
     const liveNodeById = new Map(liveNodes.map((node) => [node.id, node]));
     const activeEdges = [...this.edges.values()].filter(
-      (edge) => edge.expiredAt === null && liveNodeById.has(edge.fromNodeId) && liveNodeById.has(edge.toNodeId),
+      (edge) =>
+        edge.expiredAt === null
+        && this.isWritableOwner(this.edgeOwnerIds.get(edge.id), context)
+        && liveNodeById.has(edge.fromNodeId)
+        && liveNodeById.has(edge.toNodeId),
     );
 
     const supersededMap = this.supersededBy(liveNodes.map((node) => node.id), context);
@@ -2210,6 +2364,7 @@ export class InMemoryGraphStore implements GraphStore {
           || (annotation.textUnitId !== null && removedUnitIds.has(annotation.textUnitId))
         ) {
           this.annotations.delete(annId);
+          this.annotationOwnerIds.delete(annId);
         }
       }
       this.sourceRows.delete(sourceId);
@@ -2223,6 +2378,108 @@ export class InMemoryGraphStore implements GraphStore {
       this.enqueueRequests(maintenanceRequests({ lint: true }, ownerScope(context)), context);
     }
     return { deleted, freedBytes };
+  }
+
+  async purgeSpace(spaceId: string): Promise<{ storageUris: string[] }> {
+    const storageUriSet = new Set<string>();
+    const removedSourceIds = new Set<string>();
+    for (const [sourceId, source] of this.sourceRows) {
+      if (this.sourceOwnerIds.get(sourceId) === spaceId) {
+        removedSourceIds.add(sourceId);
+        if (source.storageUri) storageUriSet.add(source.storageUri);
+      }
+    }
+
+    const removedNodeIds = new Set<string>();
+    for (const [nodeId, owner] of this.nodeOwnerIds) {
+      if (owner === spaceId) removedNodeIds.add(nodeId);
+    }
+
+    const removedUnitIds = new Set<string>();
+    for (const [unitId, unit] of this.textUnits) {
+      if (removedSourceIds.has(unit.sourceId)) {
+        removedUnitIds.add(unitId);
+        this.textUnits.delete(unitId);
+      }
+    }
+    for (const [chunkId, chunk] of this.textChunks) {
+      if (removedSourceIds.has(chunk.sourceId)) this.textChunks.delete(chunkId);
+    }
+
+    for (const [annId, annotation] of this.annotations) {
+      if (
+        this.annotationOwnerIds.get(annId) === spaceId
+        || (annotation.nodeId !== null && removedNodeIds.has(annotation.nodeId))
+        || (annotation.sourceId !== null && removedSourceIds.has(annotation.sourceId))
+        || (annotation.textUnitId !== null && removedUnitIds.has(annotation.textUnitId))
+      ) {
+        this.annotations.delete(annId);
+        this.annotationOwnerIds.delete(annId);
+      }
+    }
+
+    for (const [edgeId, edge] of this.edges) {
+      if (
+        this.edgeOwnerIds.get(edgeId) === spaceId
+        || removedNodeIds.has(edge.fromNodeId)
+        || removedNodeIds.has(edge.toNodeId)
+      ) {
+        this.edges.delete(edgeId);
+        this.edgeOwnerIds.delete(edgeId);
+      }
+    }
+
+    for (const [revId, rev] of this.revisions) {
+      if (removedNodeIds.has(rev.nodeId)) this.revisions.delete(revId);
+    }
+
+    for (const [nodeId, flags] of this.reconcileFlags) {
+      if (removedNodeIds.has(nodeId)) {
+        this.reconcileFlags.delete(nodeId);
+      } else {
+        const remaining = flags.filter((flag) => !removedNodeIds.has(flag.otherNodeId));
+        if (remaining.length === 0) this.reconcileFlags.delete(nodeId);
+        else if (remaining.length !== flags.length) this.reconcileFlags.set(nodeId, remaining);
+      }
+    }
+
+    for (const nodeId of removedNodeIds) {
+      const node = this.nodes.get(nodeId);
+      if (node) this.slugIndex.delete(ownerSlugKey(spaceId, node.slug));
+      this.nodes.delete(nodeId);
+      this.nodeOwnerIds.delete(nodeId);
+      this.deletedNodeIds.delete(nodeId);
+    }
+
+    for (const sourceId of removedSourceIds) {
+      this.sourceRows.delete(sourceId);
+      this.sourceOwnerIds.delete(sourceId);
+    }
+
+    for (const [viewId, view] of this.graphViews) {
+      if (this.viewOwnerIds.get(viewId) === spaceId) {
+        this.graphViews.delete(viewId);
+        this.viewOwnerIds.delete(viewId);
+        this.viewSlugIndex.delete(ownerSlugKey(spaceId, view.slug));
+      }
+    }
+
+    const survivingEvents: GraphEvent[] = [];
+    for (const event of this.eventLog) {
+      if (this.eventOwnerIds.get(event.id) === spaceId) {
+        this.eventOwnerIds.delete(event.id);
+      } else {
+        survivingEvents.push(event);
+      }
+    }
+    this.eventLog.length = 0;
+    for (const event of survivingEvents) this.eventLog.push(event);
+
+    for (const [jobId, job] of this.graphJobs) {
+      if (job.ownerId === spaceId) this.graphJobs.delete(jobId);
+    }
+
+    return { storageUris: [...storageUriSet] };
   }
 
   health(): { ok: true } {
@@ -2303,6 +2560,7 @@ export class InMemoryGraphStore implements GraphStore {
       .slice(0, eventPruneMaxRows());
     if (expired.length === 0) return 0;
     const doomed = new Set(expired.map((event) => event.id));
+    for (const id of doomed) this.eventOwnerIds.delete(id);
     // Rewritten in place: the log is the array itself, never a reference the
     // store swaps out, and a spread of the survivors would be argument-count
     // bound on a long log.
@@ -2312,44 +2570,65 @@ export class InMemoryGraphStore implements GraphStore {
     return expired.length;
   }
 
-  private uniqueSlug(baseSlug: string): string {
+  private uniqueSlug(baseSlug: string, ownerId: string | null): string {
     let slug = baseSlug || "untitled";
     let counter = 2;
-    while (this.slugIndex.has(slug)) {
+    while (this.slugIndex.has(ownerSlugKey(ownerId, slug))) {
       slug = `${baseSlug}-${counter}`;
       counter += 1;
     }
     return slug;
   }
 
-  private uniqueViewSlug(baseSlug: string): string {
+  private uniqueViewSlug(baseSlug: string, ownerId: string | null): string {
     let slug = baseSlug || "view";
     let counter = 2;
-    while (this.viewSlugIndex.has(slug)) {
+    while (this.viewSlugIndex.has(ownerSlugKey(ownerId, slug))) {
       slug = `${baseSlug}-${counter}`;
       counter += 1;
     }
     return slug;
   }
 
-  private nodeIdForSlug(slug: string | undefined): string | undefined {
-    const nodeId = slug ? this.slugIndex.get(slug) : undefined;
+  private nodeIdForSlug(slug: string | undefined, context?: GraphOperationContext): string | undefined {
+    const nodeId = this.resolveSlugEntry(this.slugIndex, slug, context, "read");
     return nodeId && !this.deletedNodeIds.has(nodeId) ? nodeId : undefined;
   }
 
-  private resolveViewMembers(input: CreateViewInput): { rootNodeId: string | null; nodeIds: string[]; edgeIds: string[] } {
-    const rootNodeId = input.rootNodeId ?? this.nodeIdForSlug(input.rootSlug) ?? null;
-    if ((input.rootNodeId || input.rootSlug) && (!rootNodeId || !this.nodes.has(rootNodeId) || this.deletedNodeIds.has(rootNodeId))) {
+  private resolveViewMembers(
+    input: CreateViewInput,
+    context?: GraphOperationContext,
+  ): { rootNodeId: string | null; nodeIds: string[]; edgeIds: string[] } {
+    const rootNodeId = input.rootNodeId ?? this.nodeIdForSlug(input.rootSlug, context) ?? null;
+    if (
+      (input.rootNodeId || input.rootSlug)
+      && (
+        !rootNodeId
+        || !this.nodes.has(rootNodeId)
+        || this.deletedNodeIds.has(rootNodeId)
+        || !this.isReadableOwner(this.nodeOwnerIds.get(rootNodeId), context)
+      )
+    ) {
       throw new Error("View root node could not be resolved.");
     }
 
     if (input.includedNodeIds?.length) {
-      const nodeIds = input.includedNodeIds.filter((nodeId) => this.nodes.has(nodeId) && !this.deletedNodeIds.has(nodeId));
+      const nodeIds = input.includedNodeIds.filter(
+        (nodeId) =>
+          this.nodes.has(nodeId)
+          && !this.deletedNodeIds.has(nodeId)
+          && this.isReadableOwner(this.nodeOwnerIds.get(nodeId), context),
+      );
       const nodeSet = new Set(nodeIds);
       const edgeIds = (input.includedEdgeIds?.length ? input.includedEdgeIds : [...this.edges.keys()])
         .filter((edgeId) => {
           const edge = this.edges.get(edgeId);
-          return edge && nodeSet.has(edge.fromNodeId) && nodeSet.has(edge.toNodeId);
+          return (
+            edge
+            && this.isReadableOwner(this.edgeOwnerIds.get(edgeId), context)
+            && nodeSet.has(edge.fromNodeId)
+            && nodeSet.has(edge.toNodeId)
+          );
         });
       return { rootNodeId, nodeIds, edgeIds };
     }
@@ -2359,7 +2638,7 @@ export class InMemoryGraphStore implements GraphStore {
         nodeId: rootNodeId,
         depth: input.depth,
         predicates: input.predicates,
-      });
+      }, context);
       if (neighborhood.nodes.length === 0) {
         throw new Error("View root node could not be resolved.");
       }
@@ -2371,11 +2650,17 @@ export class InMemoryGraphStore implements GraphStore {
     }
 
     if (input.query) {
-      const search = this.lexicalSearch({ query: input.query, includeTextUnits: false, mode: "hybrid", limit: 50 });
+      const search = this.lexicalSearch({ query: input.query, includeTextUnits: false, mode: "hybrid", limit: 50 }, context);
       const nodeIds = search.nodes.map((node) => node.id);
       const nodeSet = new Set(nodeIds);
       const edgeIds = [...this.edges.values()]
-        .filter((edge) => edge.expiredAt === null && nodeSet.has(edge.fromNodeId) && nodeSet.has(edge.toNodeId))
+        .filter(
+          (edge) =>
+            edge.expiredAt === null
+            && this.isReadableOwner(this.edgeOwnerIds.get(edge.id), context)
+            && nodeSet.has(edge.fromNodeId)
+            && nodeSet.has(edge.toNodeId),
+        )
         .map((edge) => edge.id);
       return { rootNodeId: null, nodeIds, edgeIds };
     }
@@ -2402,8 +2687,10 @@ export class InMemoryGraphStore implements GraphStore {
   }
 
   private recordEvent(action: string, entityId: string, context?: GraphOperationContext, createdAt?: string): void {
+    const id = randomUUID();
+    this.eventOwnerIds.set(id, ownerScope(context).ownerId);
     this.eventLog.push({
-      id: randomUUID(),
+      id,
       action,
       entityTable: entityTableForAction(action),
       entityId,
@@ -2416,31 +2703,44 @@ export class InMemoryGraphStore implements GraphStore {
   }
 
   private seed(): void {
-    const { textUnits } = this.ingest({
-      title: "Initial Trove architecture note",
-      kind: "agent_note",
-      contentText: [
-        "# Trove",
-        "",
-        "Trove is an evidence-backed information graph for agent-maintained memory.",
-        "",
-        "Markdown, mind maps, dashboards, and agent context packs are projections over the same source-of-truth graph.",
-      ].join("\n"),
-      metadata: {},
-    });
+    const seedContext: GraphOperationContext = { ownerId: SEED_OWNER };
+    const { textUnits } = this.ingest(
+      {
+        title: "Initial Trove architecture note",
+        kind: "agent_note",
+        contentText: [
+          "# Trove",
+          "",
+          "Trove is an evidence-backed information graph for agent-maintained memory.",
+          "",
+          "Markdown, mind maps, dashboards, and agent context packs are projections over the same source-of-truth graph.",
+        ].join("\n"),
+        metadata: {},
+      },
+      seedContext,
+    );
 
     const firstUnit = textUnits[0];
-    const root = this.capture({
-      title: "Trove",
-      type: "project",
-      summary: "Hosted evidence graph for Scribe-style memory.",
-      content: "Canonical storage separates raw sources, addressable text units, semantic graph atoms, and projections.",
-      evidence: firstUnit ? [{ textUnitId: firstUnit.id, selector: {} }] : [],
-      links: [],
-    });
+    const root = this.capture(
+      {
+        title: "Trove",
+        type: "project",
+        summary: "Hosted evidence graph for Scribe-style memory.",
+        content: "Canonical storage separates raw sources, addressable text units, semantic graph atoms, and projections.",
+        evidence: firstUnit ? [{ textUnitId: firstUnit.id, selector: {} }] : [],
+        links: [],
+      },
+      seedContext,
+    );
 
-    this.recordEvent("seed", root.id, { actorId: "local-dev", interfaceId: "memory-seed" });
+    this.recordEvent("seed", root.id, { actorId: "local-dev", interfaceId: "memory-seed", ownerId: SEED_OWNER });
   }
+}
+
+const SEED_OWNER = "__trove_seed__";
+
+function ownerSlugKey(ownerId: string | null, slug: string): string {
+  return `${ownerId ?? ""}\0${slug}`;
 }
 
 function compareEventsAsc(left: GraphEvent, right: GraphEvent): number {

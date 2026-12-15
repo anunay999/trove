@@ -31,6 +31,7 @@ import {
   readSourceInputSchema,
   runJobInputSchema,
   updateInputSchema,
+  writeSpaceSchema,
 } from "./contracts.js";
 import { ingest } from "./agentOps.js";
 import {
@@ -45,6 +46,7 @@ import { TeamSpaceError } from "./spaces.js";
 import {
   AuthError,
   applyImpersonation,
+  applySpaceTargeting,
   assertStrictProductionConfig,
   authErrorBody,
   listServiceTokenSummaries,
@@ -139,22 +141,35 @@ import {
   buildObjectKey,
   deleteObject,
   formatStorageUri,
+  getObjectBytes,
   headObject,
   isValidObjectKeyForOwner,
-  mediaKindForMimeType,
-  normalizeMimeType,
   parseStorageUri,
   presignGetUrl,
   presignPutUrl,
+  putObject,
 } from "./blobStore.js";
+import {
+  DocumentExtractionError,
+  detectDocumentFormat,
+  extractDocumentText,
+} from "./documentExtract.js";
 import {
   assertNoSecretsInTeamMedia,
   extractMediaText,
   finalizeSourceInputSchema,
+  normalizeUploadMime,
   resolveFinalizeFilename,
   resolveUploadOwnerId,
+  sourceKindForMime,
   uploadUrlInputSchema,
+  type ExtractedMediaText,
 } from "./multimodal.js";
+import {
+  InMemoryOrgStore,
+  PgOrgStore,
+  type OrgStore,
+} from "./orgStore.js";
 import {
   loopsConfigFromEnv,
   notifyFirstSignIn,
@@ -167,6 +182,7 @@ import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
 import { Lifecycle, lifecycleConfigFromEnv } from "./lifecycle.js";
 import { runLifecycleDailyPass, startLifecycleDaily } from "./lifecycleDaily.js";
 import { createClerkClient } from "@clerk/backend";
+import { createAdminOrgsRouter } from "./routes/adminOrgs.js";
 import { createHealthRouter } from "./routes/health.js";
 import { createGraphRouter, dashboardScope } from "./routes/graph.js";
 import { createMemoryRouter, liveOwnerForOperation, parseJsonOrThrow } from "./routes/memory.js";
@@ -344,6 +360,7 @@ export type CreateAppDeps = {
   resolveAuthMode?: () => AuthMode;
   chatModel?: ReturnType<typeof createGraphChatModelFromEnv>;
   userStore?: UserStore | null;
+  orgStore?: OrgStore | null;
   billing?: ReturnType<typeof billingConfigFromEnv>;
   billingStore?: BillingStore | null;
   blobConfig?: ReturnType<typeof blobConfigFromEnv>;
@@ -360,6 +377,8 @@ export type CreateAppDeps = {
   posthogToken?: string | null;
   onMcpHandler?: (handler: ReturnType<typeof createMcpHandler>) => void;
 };
+
+export type ServerDependencies = CreateAppDeps;
 
 /**
  * Build the Trove Hono HTTP + MCP application with injected dependencies and
@@ -386,6 +405,11 @@ export function createApp(deps: CreateAppDeps): Hono {
   const getAuthMode = deps.resolveAuthMode ?? (() => resolveAuthMode(process.env, authResolvers));
 
   const pgPool = store instanceof PgGraphStore ? store.getPool() : undefined;
+  const orgStore: OrgStore | null = deps.orgStore !== undefined
+    ? deps.orgStore
+    : pgPool
+      ? new PgOrgStore({ pool: pgPool })
+      : new InMemoryOrgStore({ store });
   const policyStore: WorkspacePolicyStore = deps.policyStore
     ?? (pgPool ? new PgPolicyStore(pgPool) : new InMemoryPolicyStore());
   const receiptStore: RecallReceiptStore = deps.receiptStore
@@ -584,11 +608,12 @@ export function createApp(deps: CreateAppDeps): Hono {
 
   const authorizeRequest = deps.authorizeRequest ?? (async (headers: Headers, scopes: TroveScope[]): Promise<AuthContext | Response> => {
     try {
-      const auth = await requireAuthFromHeaders(headers, scopes, "http", authResolvers);
+      const auth = await requireAuthFromHeaders(headers, scopes, "http", authResolvers, orgStore);
+      const targeted = await applySpaceTargeting(auth, headers, undefined, orgStore);
       // With no user directory (no DATABASE_URL) nothing resolves, so the header
       // is refused rather than ignored — a silently dropped impersonation would
       // write into the caller's own graph while the caller believed otherwise.
-      return await applyImpersonation(auth, headers, async (clerkUserId) => {
+      return await applyImpersonation(targeted, headers, async (clerkUserId) => {
         const user = await userStore?.userByClerkId(clerkUserId);
         return user
           ? { userId: user.id, clerkUserId: user.clerkUserId, email: user.email, role: user.role, status: user.status }
@@ -728,10 +753,11 @@ app.use("*", async (context, next) => {
 
 app.use("/v1/billing/webhook", bodyLimit({ maxSize: 256 * KB, onError: onPayloadTooLarge }));
 app.use("/v1/ingest", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
+app.use("/v1/sources/upload", bodyLimit({ maxSize: 20 * MB, onError: onPayloadTooLarge }));
 app.use("/mcp", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
 app.use("/v1/*", async (context, next) => {
   const path = context.req.path;
-  if (path === "/v1/ingest" || path === "/v1/billing/webhook") return next();
+  if (path === "/v1/ingest" || path === "/v1/billing/webhook" || path === "/v1/sources/upload") return next();
   return defaultApiBodyLimit(context, next);
 });
 
@@ -742,6 +768,8 @@ app.use("/mcp", cors({
     "Authorization",
     "Content-Type",
     "X-Trove-Interface",
+    "X-Trove-Space",
+    "X-Trove-Org",
     "X-Request-Id",
     "mcp-session-id",
     "Last-Event-ID",
@@ -756,7 +784,7 @@ app.use("/mcp", cors({
   exposeHeaders: ["mcp-session-id", "mcp-protocol-version"],
 }));
 
-// Mount modular domain routers (health/readiness, graph/events, core memory CRUD, Wave 2 policy/receipts/skills).
+// Mount modular domain routers (health/readiness, graph/events, core memory CRUD, Wave 2 policy/receipts/skills, admin orgs).
 app.route("/", createHealthRouter({ store, driver, authorizeRequest, resolveAuthMode: getAuthMode }));
 app.route("/", createGraphRouter({ store, authorizeRequest }));
 app.route("/", createMemoryRouter({
@@ -774,6 +802,7 @@ app.route("/", createMemoryRouter({
 app.route("/", createPolicyRouter({ policyStore, authorizeRequest }));
 app.route("/", createReceiptsRouter({ store, receiptStore, authorizeRequest }));
 app.route("/", createGraduatedSkillsRouter({ graduatedSkillStore, authorizeRequest }));
+app.route("/", createAdminOrgsRouter({ orgStore, store, blobConfig, authorizeRequest }));
 
 // OAuth 2.0 Protected Resource Metadata (RFC 9728). Browser MCP connectors
 // (claude.ai) read this to discover the Clerk authorization server. Served at
@@ -815,7 +844,8 @@ app.get("/v1/config", (context) => {
 
 app.all("/mcp", async (context) => {
   try {
-    const authContext = await requireAuthFromHeaders(context.req.raw.headers, ["graph:read"], "mcp", authResolvers);
+    const rawAuth = await requireAuthFromHeaders(context.req.raw.headers, ["graph:read"], "mcp", authResolvers, orgStore);
+    const authContext = await applySpaceTargeting(rawAuth, context.req.raw.headers, context.req.query("space"), orgStore);
 
     // Tasks-extension seam. The io.modelcontextprotocol/tasks methods and
     // task-capable tools/call (export_obsidian) are dispatched HERE, ahead of
@@ -1092,17 +1122,222 @@ app.post("/v1/source", async (context) => {
   return context.json({ source });
 });
 
+const MAX_DIRECT_UPLOAD_BYTES = 15 * MB;
+
+function readOptionalFormString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+// Direct multipart document/media upload: works with or without R2 configured.
+// Extracts text from PDF, DOCX, PPTX, PPT, XLSX, TXT, and MD in pure JS, or
+// falls back to vision/caption/metadata for images and audio.
+app.post("/v1/sources/upload", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:ingest"]);
+  if (auth instanceof Response) return auth;
+  enforceRateLimit(auth, "ingest");
+
+  let formData: FormData;
+  try {
+    formData = await context.req.formData();
+  } catch {
+    return context.json({ error: "invalid_input", message: "Request body must be multipart/form-data." }, 400);
+  }
+
+  const rawFile = formData.get("file");
+  if (!rawFile || typeof rawFile === "string" || typeof rawFile.arrayBuffer !== "function") {
+    return context.json({ error: "invalid_input", message: "Missing required multipart file field \"file\"." }, 400);
+  }
+
+  const filename = (typeof rawFile.name === "string" && rawFile.name.trim()) ? rawFile.name.trim() : "upload";
+  if (rawFile.size <= 0) {
+    return context.json({ error: "invalid_input", message: "Uploaded file must not be empty." }, 400);
+  }
+  if (rawFile.size > MAX_DIRECT_UPLOAD_BYTES) {
+    return context.json({ error: "payload_too_large", message: "Uploaded file exceeds the 15 MB limit." }, 413);
+  }
+
+  const rawTitle = readOptionalFormString(formData.get("title"));
+  const title = (rawTitle ?? filename).slice(0, 300);
+  const uri = readOptionalFormString(formData.get("uri"));
+  const caption = readOptionalFormString(formData.get("caption"));
+  if (caption && caption.length > 4000) {
+    return context.json({ error: "invalid_input", message: "caption must be at most 4000 characters." }, 400);
+  }
+  const contentText = readOptionalFormString(formData.get("contentText"));
+
+  const rawSpace = readOptionalFormString(formData.get("space"));
+  let space: "mine" | "team" | undefined;
+  if (rawSpace !== undefined) {
+    const parsedSpace = writeSpaceSchema.safeParse(rawSpace);
+    if (!parsedSpace.success) {
+      return context.json({ error: "invalid_input", message: "space must be \"mine\" or \"team\"." }, 400);
+    }
+    space = parsedSpace.data;
+  }
+
+  let metadata: Record<string, unknown> = {};
+  const rawMetadata = readOptionalFormString(formData.get("metadata"));
+  if (rawMetadata !== undefined) {
+    let parsedMeta: unknown;
+    try {
+      parsedMeta = JSON.parse(rawMetadata);
+    } catch {
+      return context.json({ error: "invalid_input", message: "metadata must be a valid JSON object string." }, 400);
+    }
+    if (typeof parsedMeta !== "object" || parsedMeta === null || Array.isArray(parsedMeta)) {
+      return context.json({ error: "invalid_input", message: "metadata must be a JSON object." }, 400);
+    }
+    metadata = parsedMeta as Record<string, unknown>;
+  }
+
+  const mimeType = normalizeUploadMime(rawFile.type, filename);
+  const sourceKind = sourceKindForMime(mimeType, filename);
+  if (!mimeType || !sourceKind) {
+    return context.json({
+      error: "unsupported_media_type",
+      message: `Unsupported media type "${rawFile.type || "unknown"}" for "${filename}". Supported formats: PDF, DOCX, PPTX, PPT, XLSX, TXT, MD, CSV, JSON, PNG, JPEG, WebP, GIF, and audio.`,
+    }, 400);
+  }
+
+  const bytes = new Uint8Array(await rawFile.arrayBuffer());
+  if (bytes.byteLength === 0) {
+    return context.json({ error: "invalid_input", message: "Uploaded file must not be empty." }, 400);
+  }
+  if (bytes.byteLength > MAX_DIRECT_UPLOAD_BYTES) {
+    return context.json({ error: "payload_too_large", message: "Uploaded file exceeds the 15 MB limit." }, 413);
+  }
+
+  const op = operationContextFromAuth(auth);
+  const targetOwnerId = resolveUploadOwnerId(op, space);
+  const quota = await assertRoomForMediaUpload(auth, { space, byteSize: bytes.byteLength });
+
+  let uploadedObjectKey: string | undefined;
+  let storageUri: string | undefined;
+  let signedGetUrl: string | undefined;
+  if (blobConfig) {
+    const uploadId = randomUUID();
+    const objectKey = buildObjectKey(targetOwnerId, uploadId, filename);
+    await putObject(blobConfig, { key: objectKey, bytes, contentType: mimeType });
+    uploadedObjectKey = objectKey;
+    storageUri = formatStorageUri(blobConfig.bucket, objectKey);
+    if (mimeType.startsWith("image/") && !contentText) {
+      signedGetUrl = presignGetUrl(blobConfig, { key: objectKey, expiresSeconds: 180 });
+    }
+  }
+
+  try {
+    let extracted: ExtractedMediaText;
+    if (!contentText && detectDocumentFormat({ filename, mimeType })) {
+      const doc = await extractDocumentText(bytes, { filename, mimeType });
+      const trimmed = doc.text.trim();
+      if (trimmed.length > 0) {
+        extracted = {
+          text: caption ? `${caption}\n\n${trimmed}` : trimmed,
+          extraction: "document",
+          document: {
+            format: doc.format,
+            mimeType: doc.mimeType,
+            method: doc.method,
+            ...(doc.pageCount !== undefined ? { pageCount: doc.pageCount } : {}),
+            ...(doc.slideCount !== undefined ? { slideCount: doc.slideCount } : {}),
+            ...(doc.sheetCount !== undefined ? { sheetCount: doc.sheetCount } : {}),
+          },
+        };
+      } else {
+        extracted = await extractMediaText({
+          title,
+          mimeType,
+          byteSize: bytes.byteLength,
+          objectKey: uploadedObjectKey ?? filename,
+          filename,
+          caption,
+        });
+      }
+    } else {
+      extracted = await extractMediaText({
+        title,
+        mimeType,
+        byteSize: bytes.byteLength,
+        objectKey: uploadedObjectKey ?? filename,
+        filename,
+        bytes,
+        contentText,
+        caption,
+        signedGetUrl,
+      });
+    }
+
+    assertNoSecretsInTeamMedia(space, title, extracted.text);
+
+    const result = await ingest(store, {
+      kind: sourceKind,
+      title,
+      ...(uri ? { uri } : {}),
+      contentText: extracted.text,
+      metadata: {
+        ...metadata,
+        ...(metadata.filename === undefined ? { filename } : {}),
+        mediaExtraction: extracted.extraction,
+        ...(extracted.document ? { documentExtraction: extracted.document } : {}),
+        ...(caption ? { caption } : {}),
+      },
+      ...(space ? { space } : {}),
+      ...(storageUri ? { storageUri } : {}),
+      mimeType,
+      byteSize: bytes.byteLength,
+    }, op);
+
+    if (quota && billingStore && auth.identity) {
+      billingStore.noteStorageAdded(quota.ownerId, bytes.byteLength);
+      const mediaIngests = await billingStore.recordMediaIngest(quota.ownerId, quota.period);
+      void lifecycle.usageMoved(
+        { id: auth.identity.userId, email: auth.identity.email },
+        quota.plan,
+        "media_ingests",
+        mediaIngests,
+        quota.period,
+      );
+    }
+
+    publishLiveEvent(liveOwnerForOperation(op, space), {
+      type: "ingest",
+      actorId: auth.actorId,
+      nodeIds: [],
+      title: result.source.title,
+      count: result.textUnits.length,
+    });
+
+    return context.json({
+      source: result.source,
+      textUnits: result.textUnits,
+      ...(result.suggestedHubs ? { suggestedHubs: result.suggestedHubs } : {}),
+      extraction: extracted.extraction,
+      document: extracted.document ?? null,
+    }, 201);
+  } catch (error) {
+    if (uploadedObjectKey && blobConfig) {
+      await deleteObject(blobConfig, uploadedObjectKey).catch(() => {});
+    }
+    if (error instanceof DocumentExtractionError) {
+      return context.json({ error: error.code, message: error.message }, 422);
+    }
+    throw error;
+  }
+});
+
 // Step 1 of multimodal upload: validate MIME + quotas and return a SigV4 PUT URL.
 app.post("/v1/sources/upload-url", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:ingest"]);
   if (auth instanceof Response) return auth;
   enforceRateLimit(auth, "ingest");
   const input = await parseJsonOrThrow(context.req.json(), uploadUrlInputSchema);
-  const mimeType = normalizeMimeType(input.mimeType);
-  if (!mediaKindForMimeType(mimeType)) {
+  const mimeType = normalizeUploadMime(input.mimeType, input.filename);
+  if (!mimeType || !sourceKindForMime(mimeType, input.filename)) {
     return context.json({
       error: "unsupported_mime_type",
-      message: `Unsupported media type "${input.mimeType}". Upload an image (PNG/JPEG/WebP/GIF), PDF, audio, or text/JSON/CSV file.`,
+      message: `Unsupported media type "${input.mimeType}". Upload an image (PNG/JPEG/WebP/GIF), PDF, Office document (DOCX/PPTX/PPT/XLSX), audio, or Markdown/text/JSON/CSV file.`,
     }, 400);
   }
   if (!blobConfig) {
@@ -1146,9 +1381,14 @@ app.post("/v1/sources/finalize", async (context) => {
   if (auth instanceof Response) return auth;
   enforceRateLimit(auth, "ingest");
   const input = await parseJsonOrThrow(context.req.json(), finalizeSourceInputSchema);
-  const mimeType = normalizeMimeType(input.mimeType);
-  const mediaKind = mediaKindForMimeType(mimeType);
-  if (!mediaKind) {
+  const resolvedFilename = resolveFinalizeFilename({
+    objectKey: input.objectKey,
+    filename: input.filename,
+    metadata: input.metadata,
+  });
+  const mimeType = normalizeUploadMime(input.mimeType, resolvedFilename);
+  const mediaKind = sourceKindForMime(mimeType, resolvedFilename);
+  if (!mimeType || !mediaKind) {
     return context.json({
       error: "unsupported_mime_type",
       message: `Unsupported media type "${input.mimeType}".`,
@@ -1187,6 +1427,16 @@ app.post("/v1/sources/finalize", async (context) => {
     throw error;
   }
 
+  let documentBytes: Uint8Array | undefined;
+  if (!input.contentText && detectDocumentFormat({ filename: resolvedFilename, mimeType })) {
+    try {
+      const fetched = await getObjectBytes(blobConfig, input.objectKey, { maxBytes: MAX_DIRECT_UPLOAD_BYTES });
+      if (fetched) documentBytes = fetched;
+    } catch {
+      // Fail open: if reading bytes from R2 fails, extractMediaText falls back to caption/metadata.
+    }
+  }
+
   const signedGetUrl = mimeType.startsWith("image/") && !input.contentText
     ? presignGetUrl(blobConfig, { key: input.objectKey, expiresSeconds: 180 })
     : undefined;
@@ -1195,6 +1445,8 @@ app.post("/v1/sources/finalize", async (context) => {
     mimeType,
     byteSize: actualBytes,
     objectKey: input.objectKey,
+    filename: resolvedFilename,
+    bytes: documentBytes,
     contentText: input.contentText,
     caption: input.caption,
     signedGetUrl,
@@ -1202,11 +1454,6 @@ app.post("/v1/sources/finalize", async (context) => {
 
   try {
     assertNoSecretsInTeamMedia(input.space, input.title, extracted.text);
-    const resolvedFilename = resolveFinalizeFilename({
-      objectKey: input.objectKey,
-      filename: input.filename,
-      metadata: input.metadata,
-    });
     const result = await ingest(store, {
       kind: mediaKind,
       title: input.title,
@@ -1218,6 +1465,7 @@ app.post("/v1/sources/finalize", async (context) => {
           ? { filename: resolvedFilename }
           : {}),
         mediaExtraction: extracted.extraction,
+        ...(extracted.document ? { documentExtraction: extracted.document } : {}),
         ...(input.caption ? { caption: input.caption } : {}),
       },
       ...(input.space ? { space: input.space } : {}),
@@ -1578,6 +1826,10 @@ app.get("/v1/me", async (context) => {
     hasTeam: (auth.sharedOwnerIds?.length ?? 0) > 0,
     // The Clerk organization behind that team, so the dashboard's switcher can show the one in use.
     teamOrgId: auth.teamOrgId ?? null,
+    // Targeted or pinned `<org>/<graph>` space slug, when acting inside an isolated graph space.
+    spaceSlug: auth.spaceSlug ?? null,
+    // Space UUID when authenticated with a space-pinned `trove_*` API key.
+    pinnedSpaceId: auth.pinnedSpaceId ?? null,
     // Set while an admin is viewing Trove as someone else; the dashboard shows
     // this account's graph and keys, and offers the way back.
     impersonating: auth.impersonating ?? null,
@@ -2163,6 +2415,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
     ? createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY })
     : null;
 
+  const orgStore: OrgStore = sharedPool
+    ? new PgOrgStore({ pool: sharedPool })
+    : process.env.DATABASE_URL
+      ? new PgOrgStore({ connectionString: process.env.DATABASE_URL })
+      : new InMemoryOrgStore({ store });
   const policyStore: WorkspacePolicyStore = sharedPool
     ? new PgPolicyStore(sharedPool)
     : new InMemoryPolicyStore();
@@ -2188,6 +2445,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
     authResolvers,
     chatModel,
     userStore,
+    orgStore,
     billing,
     billingStore,
     blobConfig,
@@ -2294,6 +2552,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
         await taskStore?.close();
         await billingStore?.close();
         await userStore?.close();
+        await orgStore.close?.();
         if ("close" in store && typeof store.close === "function") await store.close();
         // Spans are batched, so whatever is still buffered dies with the process
         // unless the exporter is drained here — and the last minute before a

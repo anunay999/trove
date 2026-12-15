@@ -1,17 +1,72 @@
 /**
  * Multimodal Layer 1 evidence: upload validation, searchable-text extraction
- * (caller text -> optional vision completion -> caption -> structured metadata),
+ * (caller text -> document extraction -> optional vision completion -> caption -> structured metadata),
  * and the Team Space secret-scan guard.
  */
 
 import { z } from "zod";
-import { SPACE_RULES, writeSpaceSchema } from "./contracts.js";
+import { ALLOWED_MEDIA_MIME_TYPES, normalizeMimeType } from "./blobStore.js";
+import { SPACE_RULES, writeSpaceSchema, type SourceKind } from "./contracts.js";
+import {
+  DEFAULT_MAX_EXTRACTED_CHARS,
+  DOCUMENT_MIME_BY_FORMAT,
+  DOCUMENT_MIME_TYPES,
+  detectDocumentFormat,
+  extractDocumentText,
+  type DocumentExtractionResult,
+} from "./documentExtract.js";
 import type { GraphOperationContext } from "./graphCore.js";
 import { defaultUtilityModel, llmFetch, resolveLlmProvider, type LlmProvider } from "./llmProvider.js";
 import { describeSecrets, findSecrets, TeamSpaceError } from "./spaces.js";
 
 const VISION_TIMEOUT_MS = 20_000;
 const MAX_EXTRACTED_CHARS = 32_000;
+
+export const ALLOWED_UPLOAD_MIMES: ReadonlySet<string> = new Set([
+  ...Object.keys(ALLOWED_MEDIA_MIME_TYPES),
+  ...DOCUMENT_MIME_TYPES,
+]);
+
+/**
+ * Normalize an incoming upload MIME type, falling back to filename extension
+ * detection via `detectDocumentFormat` when the MIME type is missing or generic
+ * (e.g. `application/octet-stream`, `application/zip`).
+ */
+export function normalizeUploadMime(mimeType: string | undefined, filename?: string): string {
+  const cleaned = mimeType ? normalizeMimeType(mimeType) : "";
+  const detected = detectDocumentFormat({ filename, mimeType: cleaned || undefined });
+  if (detected) {
+    return detected.mimeType;
+  }
+  return cleaned;
+}
+
+/**
+ * Resolve the Trove `SourceKind` for an allowlisted upload MIME type (and
+ * optional filename for generic MIME fallback), or `null` if unsupported.
+ */
+export function sourceKindForMime(mimeType: string, filename?: string): SourceKind | null {
+  const normalized = normalizeUploadMime(mimeType, filename);
+  if (!normalized || !ALLOWED_UPLOAD_MIMES.has(normalized)) {
+    return null;
+  }
+  if (normalized === DOCUMENT_MIME_BY_FORMAT.md || normalized === "text/x-markdown") {
+    return "markdown_page";
+  }
+  if (normalized === DOCUMENT_MIME_BY_FORMAT.pdf) {
+    return "pdf";
+  }
+  if (
+    normalized === DOCUMENT_MIME_BY_FORMAT.docx
+    || normalized === DOCUMENT_MIME_BY_FORMAT.pptx
+    || normalized === DOCUMENT_MIME_BY_FORMAT.ppt
+    || normalized === DOCUMENT_MIME_BY_FORMAT.xlsx
+    || normalized === DOCUMENT_MIME_BY_FORMAT.txt
+  ) {
+    return "file";
+  }
+  return ALLOWED_MEDIA_MIME_TYPES[normalized]?.kind ?? null;
+}
 
 export const uploadUrlInputSchema = z.object({
   title: z.string().trim().min(1).max(300),
@@ -103,11 +158,12 @@ export function assertNoSecretsInTeamMedia(
   }
 }
 
-export type MediaExtractionSource = "caller" | "vision" | "caption" | "metadata";
+export type MediaExtractionSource = "caller" | "document" | "vision" | "caption" | "metadata";
 
 export type ExtractedMediaText = {
   text: string;
   extraction: MediaExtractionSource;
+  document?: Omit<DocumentExtractionResult, "text"> | undefined;
 };
 
 type VisionCompleter = (
@@ -170,10 +226,14 @@ async function defaultVisionComplete(
  * Produce searchable Layer 1 text for a multimodal attachment so `text_unit`s and
  * full-text search always work:
  *   1. Caller-supplied `contentText` wins verbatim;
- *   2. Else for `image/*`, attempts a vision completion against a short-lived signed GET URL
+ *   2. Else when `bytes` are provided for a supported document format
+ *      (`.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md`), extracts
+ *      structured document text via `extractDocumentText()`, failing open on
+ *      corrupt/empty files;
+ *   3. Else for `image/*`, attempts a vision completion against a short-lived signed GET URL
  *      when an LLM provider is configured, failing open on any provider/model error;
- *   3. Else uses `caption` if present;
- *   4. Else emits a structured filename/MIME/size summary.
+ *   4. Else uses `caption` if present;
+ *   5. Else emits a structured filename/MIME/size summary.
  */
 export async function extractMediaText(
   input: {
@@ -181,6 +241,8 @@ export async function extractMediaText(
     mimeType: string;
     byteSize: number;
     objectKey: string;
+    filename?: string | undefined;
+    bytes?: Uint8Array | undefined;
     contentText?: string | undefined;
     caption?: string | undefined;
     signedGetUrl?: string | undefined;
@@ -188,6 +250,7 @@ export async function extractMediaText(
   options: {
     provider?: LlmProvider | null | undefined;
     visionComplete?: VisionCompleter | undefined;
+    maxChars?: number | undefined;
   } = {},
 ): Promise<ExtractedMediaText> {
   const callerText = input.contentText?.trim();
@@ -196,8 +259,39 @@ export async function extractMediaText(
   }
 
   const caption = input.caption?.trim();
+  const filename = input.filename?.trim() || input.objectKey.split("/").pop() || input.objectKey;
+
+  if (input.bytes && input.bytes.byteLength > 0) {
+    const detected = detectDocumentFormat({ filename, mimeType: input.mimeType });
+    if (detected) {
+      try {
+        const extracted = await extractDocumentText(input.bytes, {
+          filename,
+          mimeType: input.mimeType,
+          maxChars: options.maxChars ?? DEFAULT_MAX_EXTRACTED_CHARS,
+        });
+        const trimmed = extracted.text.trim();
+        if (trimmed.length > 0) {
+          const combined = caption ? `${caption}\n\n${trimmed}` : trimmed;
+          const documentMeta: Omit<DocumentExtractionResult, "text"> = {
+            format: extracted.format,
+            mimeType: extracted.mimeType,
+            method: extracted.method,
+            ...(extracted.pageCount !== undefined ? { pageCount: extracted.pageCount } : {}),
+            ...(extracted.slideCount !== undefined ? { slideCount: extracted.slideCount } : {}),
+            ...(extracted.sheetCount !== undefined ? { sheetCount: extracted.sheetCount } : {}),
+          };
+          return { text: combined, extraction: "document", document: documentMeta };
+        }
+      } catch {
+        // Fail open: corrupt/password-protected documents fall back to caption/metadata.
+      }
+    }
+  }
+
+  const normalizedMime = normalizeUploadMime(input.mimeType, filename) || input.mimeType;
   const provider = options.provider === undefined ? resolveLlmProvider() : options.provider;
-  if (input.mimeType.startsWith("image/") && input.signedGetUrl && provider) {
+  if (normalizedMime.startsWith("image/") && input.signedGetUrl && provider) {
     try {
       const completer = options.visionComplete ?? defaultVisionComplete;
       const visionText = await completer(provider, input.signedGetUrl, input.title);
@@ -210,7 +304,6 @@ export async function extractMediaText(
     }
   }
 
-  const filename = input.objectKey.split("/").pop() ?? input.objectKey;
   if (caption) {
     return {
       text: `${input.title}\n\n${caption}\n\n[Attachment: ${filename}, ${input.mimeType}, ${input.byteSize} bytes]`,

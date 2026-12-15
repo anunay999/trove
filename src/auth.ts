@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { optedIn } from "./flags.js";
+import type { OrgStore } from "./orgStore.js";
 
 export type AuthMode = "disabled" | "token" | "clerk";
 
@@ -36,6 +37,14 @@ export type AuthContext = {
   tenantId?: string | undefined;
   /** Clerk organization of the active tenant; null for a personal one. */
   teamOrgId?: string | undefined;
+  /** Space id when authenticated via a space-pinned API key (`trove_*`). */
+  pinnedSpaceId?: string | undefined;
+  /** Org slug when authenticated via a space-pinned API key. */
+  pinnedOrgSlug?: string | undefined;
+  /** Graph slug when authenticated via a space-pinned API key. */
+  pinnedGraphSlug?: string | undefined;
+  /** Resolved `<org>/<graph>` slug for space-pinned or header-targeted requests. */
+  spaceSlug?: string | undefined;
   /** Auth disabled (local/CI): bypass owner scoping, see the whole graph. */
   superuser?: boolean | undefined;
   /** Admin "view as": the account being impersonated. `identity` stays the real admin. */
@@ -44,6 +53,10 @@ export type AuthContext = {
 
 /** Header an admin sends to read/write another member's graph: a Clerk user id. */
 export const IMPERSONATE_HEADER = "x-trove-impersonate";
+/** Header targeting an isolated org graph (`<org>/<graph>`, `<graph>` with X-Trove-Org, or space UUID). */
+export const SPACE_HEADER = "x-trove-space";
+/** Optional companion header naming the org slug when X-Trove-Space carries only the graph slug. */
+export const ORG_HEADER = "x-trove-org";
 
 /**
  * Pluggable async credential resolvers. `resolveApiKey` handles DB-backed
@@ -59,17 +72,24 @@ export type AuthResolvers = {
   resolveOAuthToken?: (token: string) => Promise<{ actorId: string; scopes: TroveScope[]; identity: AuthIdentity; spaces?: ResolvedSpaces } | null>;
   /** app_user.id that env service tokens act as (config: TROVE_SERVICE_OWNER_EMAIL → oldest admin). */
   resolveServiceOwnerId?: () => Promise<string | undefined>;
+  /** Optional OrgStore for resolving space-pinned `trove_*` keys and graph space references. */
+  orgStore?: OrgStore | null | undefined;
 };
 
 export class AuthError extends Error {
   constructor(
-    public readonly status: 401 | 403,
+    public readonly status: 400 | 401 | 403 | 404,
     public readonly code:
       | "missing_token"
       | "invalid_token"
       | "insufficient_scope"
       | "unknown_user"
-      | "inactive_user",
+      | "inactive_user"
+      | "space_suspended"
+      | "space_forbidden"
+      | "space_not_found"
+      | "invalid_header_combination"
+      | "admin_required",
     message: string,
   ) {
     super(message);
@@ -138,17 +158,63 @@ export function assertStrictProductionConfig(
   );
 }
 
+async function resolvePinnedSpaceKeyContext(
+  bearerToken: string,
+  orgStore: OrgStore | null | undefined,
+  interfaceId: string,
+  requestId: string,
+): Promise<AuthContext | null> {
+  if (!bearerToken.startsWith("trove_") || !orgStore) return null;
+  const pinned = await orgStore.resolvePinnedKey(bearerToken);
+  if (!pinned) return null;
+  if (pinned.status !== "active" || pinned.orgStatus !== "active") {
+    throw new AuthError(
+      403,
+      "space_suspended",
+      `Graph space "${pinned.orgSlug}/${pinned.graphSlug}" or its organization is suspended.`,
+    );
+  }
+  return {
+    actorId: `space-key:${pinned.keyId}`,
+    scopes: [...pinned.scopes],
+    mode: "api_key",
+    interfaceId,
+    requestId,
+    ownerId: pinned.spaceId,
+    sharedOwnerIds: [],
+    tenantId: pinned.tenantId,
+    pinnedSpaceId: pinned.spaceId,
+    pinnedOrgSlug: pinned.orgSlug,
+    pinnedGraphSlug: pinned.graphSlug,
+    spaceSlug: `${pinned.orgSlug}/${pinned.graphSlug}`,
+    superuser: false,
+  };
+}
+
 export async function requireAuthFromHeaders(
   headers: Headers,
   requiredScopes: TroveScope[],
   defaultInterfaceId = "http",
   resolvers: AuthResolvers = {},
+  orgStore?: OrgStore | null,
 ): Promise<AuthContext> {
   const tokens = parseServiceTokens(process.env.TROVE_SERVICE_TOKENS);
   const interfaceId = interfaceIdFromHeaders(headers, defaultInterfaceId);
   const requestId = requestIdFromHeaders(headers);
+  const effectiveOrgStore = orgStore ?? resolvers.orgStore ?? null;
+  const authorization = headers.get("authorization");
+  const bearerToken = parseBearerToken(authorization);
 
   if (resolveAuthMode(process.env, resolvers) === "disabled") {
+    // Even when auth is disabled locally, honor an explicitly presented pinned
+    // space API key so multi-space key isolation works without configuring env tokens.
+    if (bearerToken) {
+      const pinnedContext = await resolvePinnedSpaceKeyContext(bearerToken, effectiveOrgStore, interfaceId, requestId);
+      if (pinnedContext) {
+        assertScopes(pinnedContext, requiredScopes);
+        return pinnedContext;
+      }
+    }
     // Auth disabled (local dev / CI): single operator, sees the whole graph.
     return {
       actorId: "local-dev",
@@ -160,8 +226,6 @@ export async function requireAuthFromHeaders(
     };
   }
 
-  const authorization = headers.get("authorization");
-  const bearerToken = parseBearerToken(authorization);
   if (!bearerToken) {
     throw new AuthError(401, "missing_token", "Missing Bearer token.");
   }
@@ -195,7 +259,14 @@ export async function requireAuthFromHeaders(
     }
   }
 
-  // 3. DB-backed per-user API keys.
+  // 3a. Space-pinned `trove_*` API keys (works in both token and clerk modes, no Clerk required).
+  const pinnedContext = await resolvePinnedSpaceKeyContext(bearerToken, effectiveOrgStore, interfaceId, requestId);
+  if (pinnedContext) {
+    assertScopes(pinnedContext, requiredScopes);
+    return pinnedContext;
+  }
+
+  // 3b. DB-backed per-user API keys.
   if (bearerToken.startsWith("trove_") && resolvers.resolveApiKey) {
     const resolved = await resolvers.resolveApiKey(bearerToken);
     if (resolved) {
@@ -242,6 +313,133 @@ function withSpaces(
   return { ...context, ownerId: spaces.ownerId, sharedOwnerIds: spaces.sharedOwnerIds, tenantId: spaces.tenantId ?? undefined, teamOrgId: spaces.clerkOrgId ?? undefined };
 }
 
+/** True for active Clerk admins, service tokens carrying `graph:admin`, or local-dev superusers. */
+export function isAdminCaller(context: AuthContext): boolean {
+  const isClerkAdmin = context.identity?.role === "admin" && context.identity.status === "active";
+  return isClerkAdmin || context.scopes.includes("graph:admin") || context.superuser === true;
+}
+
+/**
+ * Guard for operator/admin APIs that work with either Clerk admin sessions OR
+ * `TROVE_SERVICE_TOKENS` carrying `graph:admin` (never requires Clerk).
+ */
+export function requireAdminCaller(context: AuthContext): Response | null {
+  if (isAdminCaller(context)) return null;
+  return new Response(
+    JSON.stringify({
+      error: "admin_required",
+      message: "Admin access (graph:admin scope or active admin role) is required.",
+    }),
+    { status: 403, headers: { "content-type": "application/json" } },
+  );
+}
+
+/**
+ * Fail-closed graph space targeting via `X-Trove-Space`, `X-Trove-Org`, or
+ * `/mcp?space=`. Refuses combinations with `X-Trove-Impersonate`, enforces
+ * pinned-key immutability, checks org/graph active status, and strips
+ * `superuser` so every store call is strictly scoped to the targeted space.
+ */
+export async function applySpaceTargeting(
+  context: AuthContext,
+  headers: Headers,
+  querySpace: string | undefined,
+  orgStore: OrgStore | null | undefined,
+): Promise<AuthContext> {
+  const impersonate = headers.get(IMPERSONATE_HEADER)?.trim() || undefined;
+  const headerSpace = headers.get(SPACE_HEADER)?.trim() || undefined;
+  const headerOrg = headers.get(ORG_HEADER)?.trim() || undefined;
+  const qSpace = querySpace?.trim() || undefined;
+
+  if (impersonate && (headerSpace || headerOrg || qSpace)) {
+    throw new AuthError(
+      400,
+      "invalid_header_combination",
+      "X-Trove-Impersonate cannot be combined with X-Trove-Space, X-Trove-Org, or ?space=.",
+    );
+  }
+
+  if (headerSpace && qSpace && headerSpace !== qSpace) {
+    throw new AuthError(
+      400,
+      "invalid_header_combination",
+      "Conflicting X-Trove-Space header and space query parameter.",
+    );
+  }
+
+  const spaceRef = headerSpace ?? qSpace;
+  if (headerOrg && !spaceRef) {
+    throw new AuthError(
+      400,
+      "invalid_header_combination",
+      "X-Trove-Org requires X-Trove-Space (or ?space=).",
+    );
+  }
+
+  if (!spaceRef) return context;
+
+  const displayRef = headerOrg && !spaceRef.includes("/") ? `${headerOrg}/${spaceRef}` : spaceRef;
+
+  if (context.pinnedSpaceId) {
+    if (!orgStore) {
+      throw new AuthError(404, "space_not_found", `Graph space "${displayRef}" not found.`);
+    }
+    const resolved = await orgStore.resolveGraphRef(spaceRef, headerOrg);
+    if (!resolved) {
+      throw new AuthError(404, "space_not_found", `Graph space "${displayRef}" not found.`);
+    }
+    if (resolved.status !== "active" || resolved.orgStatus !== "active") {
+      throw new AuthError(
+        403,
+        "space_suspended",
+        `Graph space "${resolved.orgSlug}/${resolved.graphSlug}" or its organization is suspended.`,
+      );
+    }
+    if (resolved.spaceId !== context.pinnedSpaceId) {
+      throw new AuthError(
+        403,
+        "space_forbidden",
+        "This API key is pinned to a different graph space and cannot target another space.",
+      );
+    }
+    return context;
+  }
+
+  if (!isAdminCaller(context)) {
+    throw new AuthError(
+      403,
+      "space_forbidden",
+      "Admin privileges are required to target a graph space via X-Trove-Space.",
+    );
+  }
+
+  if (!orgStore) {
+    throw new AuthError(404, "space_not_found", `Graph space "${displayRef}" not found.`);
+  }
+
+  const resolved = await orgStore.resolveGraphRef(spaceRef, headerOrg);
+  if (!resolved) {
+    throw new AuthError(404, "space_not_found", `Graph space "${displayRef}" not found.`);
+  }
+  if (resolved.status !== "active" || resolved.orgStatus !== "active") {
+    throw new AuthError(
+      403,
+      "space_suspended",
+      `Graph space "${resolved.orgSlug}/${resolved.graphSlug}" or its organization is suspended.`,
+    );
+  }
+
+  return {
+    ...context,
+    ownerId: resolved.spaceId,
+    sharedOwnerIds: [],
+    tenantId: resolved.tenantId,
+    teamOrgId: undefined,
+    spaceSlug: `${resolved.orgSlug}/${resolved.graphSlug}`,
+    superuser: false,
+  };
+}
+
 /**
  * Admin "view as user". An active admin (or the local-dev superuser) may send
  * `X-Trove-Impersonate: <clerkUserId>` to work inside another member's graph.
@@ -262,8 +460,7 @@ export async function applyImpersonation(
   // Admin dashboard sessions, the local-dev superuser, and env service tokens
   // (the only credentials that ever carry graph:admin — per-user API keys top
   // out at read/write/export) may act as someone else.
-  const isAdmin = context.identity?.role === "admin" && context.identity.status === "active";
-  if (!isAdmin && !context.superuser && !context.scopes.includes("graph:admin")) {
+  if (!isAdminCaller(context)) {
     throw new AuthError(403, "insufficient_scope", "Only admins can view Trove as another user.");
   }
   // Impersonating yourself is just being yourself.
