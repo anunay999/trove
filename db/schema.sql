@@ -269,7 +269,7 @@ create table embedding (
 );
 
 create index node_type_idx on node(type) where deleted_at is null;
-create index node_metadata_gin_idx on node using gin(metadata);
+create index if not exists node_metadata_gin_idx on node using gin (metadata);
 create index source_metadata_gin_idx on source using gin(metadata);
 create index text_unit_source_idx on text_unit(source_id, ordinal);
 create index text_unit_section_path_gin_idx on text_unit using gin(section_path);

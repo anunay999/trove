@@ -11,7 +11,7 @@ import {
 } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { ArrowUp, ChevronRight, FileText, Sparkles, Square, X } from "lucide-react";
+import { ArrowUp, ChevronRight, ExternalLink, FileText, Sparkles, Square, X } from "lucide-react";
 import { ResizeHandle, type ResizableProps } from "@astryxdesign/core/Resizable";
 import { Theme } from "@astryxdesign/core/theme";
 import { formatWhen, typeColor } from "@/lib/viz";
@@ -22,6 +22,7 @@ import {
   type ChatPackAtom,
   type GraphChatHistoryMessage,
   type PlanLimitPayload,
+  type SourceSummary,
 } from "@/lib/api";
 import { gothicTheme } from "@/themes/gothic";
 import { posthog } from "@/lib/posthog";
@@ -77,6 +78,7 @@ export type ChatTurn = {
   answer: string;
   citations: ChatCitation[];
   citedNodeIds: string[];
+  sources?: Record<string, SourceSummary>;
   highlights: Map<string, ChatHighlight> | null;
   finish: Finish | null;
   notice: Notice | null;
@@ -391,9 +393,68 @@ function StreamingWords({ answer, bySlug, numbers }: { answer: string; bySlug: M
   );
 }
 
+function isHttpUrl(uri: string | null | undefined): uri is string {
+  if (!uri) return false;
+  try {
+    const parsed = new URL(uri);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function sourceBadgeLabel(source: SourceSummary): string {
+  const filename =
+    typeof source.metadata?.filename === "string" ? source.metadata.filename.trim() : "";
+  return filename || source.title;
+}
+
+function sourceBadgeTooltip(source: SourceSummary): string {
+  const filename =
+    typeof source.metadata?.filename === "string" ? source.metadata.filename.trim() : "";
+  const parts = [source.title];
+  if (filename && filename !== source.title) parts.push(filename);
+  if (source.uri) parts.push(source.uri);
+  return parts.join(" · ");
+}
+
+function resolveTurnSources(
+  citations: ChatCitation[],
+  citedNodeIds: string[],
+  sources: Record<string, SourceSummary> | undefined,
+): SourceSummary[] {
+  if (!sources) return [];
+  const pickFrom = (list: ChatCitation[]): SourceSummary[] => {
+    const seen = new Set<string>();
+    const out: SourceSummary[] = [];
+    for (const citation of list) {
+      if (!citation.sourceId || seen.has(citation.sourceId)) continue;
+      const summary = sources[citation.sourceId];
+      if (!summary) continue;
+      seen.add(citation.sourceId);
+      out.push(summary);
+    }
+    return out;
+  };
+
+  if (citedNodeIds.length > 0) {
+    const citedSet = new Set(citedNodeIds);
+    const citedSources = pickFrom(
+      citations.filter((citation) => citation.nodeId !== null && citedSet.has(citation.nodeId)),
+    );
+    if (citedSources.length > 0) return citedSources;
+  }
+  const citationSources = pickFrom(citations);
+  if (citationSources.length > 0) return citationSources;
+  return Object.values(sources);
+}
+
 function CitedAnswer({
   answer,
   pack,
+  citations,
+  citedNodeIds,
+  sources,
   streaming,
   lastWritten,
   dark,
@@ -402,6 +463,9 @@ function CitedAnswer({
 }: {
   answer: string;
   pack: ChatPackAtom[] | null;
+  citations?: ChatCitation[];
+  citedNodeIds?: string[];
+  sources?: Record<string, SourceSummary>;
   streaming: boolean;
   lastWritten: Map<string, string>;
   dark: boolean;
@@ -415,6 +479,20 @@ function CitedAnswer({
   const [place, setPlace] = useState<{ x: number; y: number; below: boolean } | null>(null);
   const hideTimer = useRef(0);
   const atomById = useMemo(() => new Map((pack ?? []).map((atom) => [atom.id, atom])), [pack]);
+  const resolvedSources = useMemo(
+    () => resolveTurnSources(citations ?? [], citedNodeIds ?? [], sources),
+    [citations, citedNodeIds, sources],
+  );
+  const sourceByNodeId = useMemo(() => {
+    const map = new Map<string, SourceSummary>();
+    if (!sources || !citations) return map;
+    for (const citation of citations) {
+      if (!citation.nodeId || !citation.sourceId || map.has(citation.nodeId)) continue;
+      const summary = sources[citation.sourceId];
+      if (summary) map.set(citation.nodeId, summary);
+    }
+    return map;
+  }, [citations, sources]);
   const html = useMemo(() => (streaming ? "" : answerHtml(answer, bySlug, numbers)), [streaming, answer, bySlug, numbers]);
 
   // Light the sentence a source backs by marking every chip for that node.
@@ -460,6 +538,7 @@ function CitedAnswer({
   useEffect(() => () => window.clearTimeout(hideTimer.current), []);
 
   const hotAtom = hot ? atomById.get(hot.id) : undefined;
+  const hotSource = hotAtom ? sourceByNodeId.get(hotAtom.id) : undefined;
   const written = hotAtom ? lastWritten.get(hotAtom.id) : undefined;
 
   return (
@@ -496,7 +575,7 @@ function CitedAnswer({
         <div className="ctn-a doc-prose" dangerouslySetInnerHTML={{ __html: html }} />
       )}
 
-      {ordered.length > 0 ? (
+      {ordered.length > 0 || resolvedSources.length > 0 ? (
         <div className="ctn-pills" aria-label="Sources">
           {ordered.map((atom) => (
             <button
@@ -518,6 +597,31 @@ function CitedAnswer({
               <span className="ctn-site">{atom.title}</span>
             </button>
           ))}
+          {resolvedSources.map((source) =>
+            isHttpUrl(source.uri) ? (
+              <a
+                key={`source:${source.id}`}
+                href={source.uri}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ctn-pill pl-2.5 no-underline"
+                title={sourceBadgeTooltip(source)}
+              >
+                <FileText size={11} className="shrink-0 opacity-70" aria-hidden />
+                <span className="ctn-site">{sourceBadgeLabel(source)}</span>
+                <ExternalLink size={10} className="shrink-0 opacity-60" aria-hidden />
+              </a>
+            ) : (
+              <span
+                key={`source:${source.id}`}
+                className="ctn-pill cursor-default pl-2.5"
+                title={sourceBadgeTooltip(source)}
+              >
+                <FileText size={11} className="shrink-0 opacity-70" aria-hidden />
+                <span className="ctn-site">{sourceBadgeLabel(source)}</span>
+              </span>
+            ),
+          )}
         </div>
       ) : null}
 
@@ -540,8 +644,8 @@ function CitedAnswer({
             <div className="ctn-card-title">{hotAtom.title}</div>
             {hotAtom.summary ? <div className="ctn-card-snip">{hotAtom.summary}</div> : null}
             <div className="ctn-card-foot">
-              {hotAtom.provenance === "citation" ? (
-                <><FileText size={11} aria-hidden /> Sourced</>
+              {hotAtom.provenance === "citation" || hotSource ? (
+                <><FileText size={11} aria-hidden /> {hotSource ? sourceBadgeLabel(hotSource) : "Sourced"}</>
               ) : (
                 <><Sparkles size={11} aria-hidden /> Agent inference</>
               )}
@@ -1008,6 +1112,7 @@ export function GraphChat({
               finish: event.finish,
               citations: event.citations,
               citedNodeIds: event.citedNodeIds,
+              ...(event.sources ? { sources: event.sources } : {}),
               highlights: snapshot,
             }));
             push({
@@ -1162,6 +1267,9 @@ export function GraphChat({
                     <CitedAnswer
                       answer={turn.answer}
                       pack={turn.pack}
+                      citations={turn.citations}
+                      citedNodeIds={turn.citedNodeIds}
+                      sources={turn.sources}
                       streaming={turn.running}
                       lastWritten={lastWritten}
                       dark={dark}

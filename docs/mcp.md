@@ -133,16 +133,16 @@ Tool visibility is tiered by credential scope: core tools are shown to every cre
 
 Core (the everyday agent vocabulary):
 
-- `remember` - distilled belief (not raw dump); revises on exact title/slug; check `similar`; mid-session small atoms + links
-- `recall` - open questions only; token-budgeted pack (default 8000) whose whole response fits the budget; bodies are in `context`, atoms name the notes (`bodies: true` for the older shape); `weakMatch` flags a question the graph does not answer; follow with `read` if thin; present belief only (no `asOf`)
-- `grep` - prefer over recall for ports/IPs/errors/flags; then `read` for full doc
-- `read` - full node body or raw source by id/slug; node reads accept `asOf` for recorded fact history
+- `remember` - distilled belief (not raw dump); revises on exact title/slug; accepts optional `metadata` (merged onto `node.metadata` with reserved keys `keptPrivateAt`, `sharedFrom`, `sharedAt` stripped); check `similar`; mid-session small atoms + links
+- `recall` - open questions only; token-budgeted pack (default 8000) whose whole response fits the budget; accepts optional `metadata` JSONB `@>` containment filter (matching `node.metadata` or linked `source.metadata`, without leaking non-matching neighbors or evidence); returns hydrated `sources` (`id`, `kind`, `title`, `uri`, `metadata`, ...) for all cited/evidence sources (every source kind, alongside `mediaAssets` when R2 assets are present) and renders source `title`/`uri` inline in `context`; bodies are in `context`, atoms name the notes (`bodies: true` for the older shape); `weakMatch` flags a question the graph does not answer; follow with `read` if thin; present belief only (no `asOf`)
+- `grep` - prefer over recall for ports/IPs/errors/flags; accepts optional `metadata` JSONB `@>` containment filter and returns `uri` + `metadata` on source hits; then `read` for full doc
+- `read` - full node body or raw source by id/slug; node reads accept `asOf` for recorded fact history and return `metadata` plus hydrated `sources` for cited sources (covering all source kinds, with `mediaAssets` added when R2 assets exist)
 - `connect` - typed edges; `supersedesEdgeId` replaces a belief on the record
 - `forget` - retire beliefs; query mode previews (dryRun) first, explicit edgeIds apply immediately
 
 Curator (ingestion and curation flows):
 
-- `ingest` - raw evidence text units only — then remember distilled facts citing them
+- `ingest` - raw evidence text units only — then remember distilled facts citing them (HTTP binary uploads via `POST /v1/sources/finalize` also preserve `metadata.filename` from explicit `filename` or the trailing `objectKey` segment without overwriting caller-supplied `metadata.filename`)
 - `annotate` - attach meaning to evidence without rewriting it
 - `neighborhood` - expand graph neighbors, optionally `asOf` a past time
 - `project` - render markdown, mind map, or agent context

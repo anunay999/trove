@@ -41,6 +41,8 @@ export const motivationSchema = z.enum([
   "important_quote",
 ]);
 
+export const metadataFilterSchema = z.record(z.string(), z.unknown());
+
 export const graphSourceSchema = z.object({
   id: z.string().uuid(),
   kind: sourceKindSchema,
@@ -51,6 +53,18 @@ export const graphSourceSchema = z.object({
   storageUri: z.string().nullable().optional(),
   mimeType: z.string().nullable().optional(),
   byteSize: z.number().int().min(0).nullable().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const graphSourceSummarySchema = z.object({
+  id: z.string().uuid(),
+  kind: sourceKindSchema,
+  title: z.string().min(1),
+  uri: z.string().nullable(),
+  mimeType: z.string().nullable().optional(),
+  byteSize: z.number().int().min(0).nullable().optional(),
+  storageUri: z.string().nullable().optional(),
+  metadata: z.record(z.string(), z.unknown()),
 });
 
 export const textUnitSchema = z.object({
@@ -122,6 +136,7 @@ export const searchInputSchema = z.object({
   // Cosine-distance ceiling for semantic hits (0..2). Default effective 0.55,
   // overridable via TROVE_SEMANTIC_MAX_DISTANCE on the server.
   maxSemanticDistance: z.number().min(0).max(2).optional(),
+  metadata: metadataFilterSchema.optional(),
 });
 
 export const readInputSchema = z.object({
@@ -176,6 +191,7 @@ export const grepInputSchema = z.object({
   scope: z.enum(["nodes", "sources", "all"]).default("all"),
   caseSensitive: z.boolean().default(false),
   limit: z.number().int().min(1).max(100).default(20),
+  metadata: metadataFilterSchema.optional(),
 });
 
 export const recallInputSchema = z.object({
@@ -204,6 +220,7 @@ export const recallInputSchema = z.object({
   // budget still covers the whole response, so a bodies pack holds less.
   bodies: z.boolean().default(false)
     .describe("Also put each atom's packed body in atoms[].node and each evidence span's text in evidence[]. Default false: bodies are in context only, and the whole response fits tokenBudget either way."),
+  metadata: metadataFilterSchema.optional(),
 });
 
 export const graphChatHistoryMessageSchema = z.object({
@@ -228,6 +245,7 @@ export const graphChatInputSchema = z.object({
   tokenBudget: z.number().int().min(100).max(16000).default(4000),
   depth: z.number().int().min(0).max(2).default(1),
   history: z.array(graphChatHistoryMessageSchema).max(20).default([]),
+  metadata: metadataFilterSchema.optional(),
 });
 
 /** Where a note belongs. The tool text, the refusal and the eval all read this one sentence. */
@@ -289,6 +307,7 @@ export const captureInputSchema = z.object({
   content: z.string().optional(),
   evidence: z.array(evidenceRefSchema).default([]),
   links: z.array(captureLinkSchema).default([]),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const rememberInputSchema = z.object({
@@ -310,6 +329,7 @@ export const rememberInputSchema = z.object({
   kind: z.string().trim().min(1).max(64).optional().describe(
     "Optional domain subtype registered in workspace policy (persisted in node metadata.kind).",
   ),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional().describe(
     "Optional caller-supplied idempotency key so retries replay the original write result safely.",
   ),
@@ -377,6 +397,7 @@ export const updateInputSchema = z.object({
   summary: z.string().min(1).optional(),
   content: z.string().min(1).optional(),
   slug: z.string().min(1).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   // Evidence and links attach inside the same transaction as the revision,
   // exactly as capture does, so a revise-with-citations lands whole or not
   // at all. A missing link target is skipped (capture parity); an evidence ref
@@ -481,7 +502,10 @@ export const eventFeedInputSchema = z.object({
 }).default({ limit: 100 });
 
 export type NodeType = z.infer<typeof nodeTypeSchema>;
+export type SourceKind = z.infer<typeof sourceKindSchema>;
+export type MetadataFilter = z.infer<typeof metadataFilterSchema>;
 export type GraphSource = z.infer<typeof graphSourceSchema>;
+export type GraphSourceSummary = z.infer<typeof graphSourceSummarySchema>;
 export type TextUnit = z.infer<typeof textUnitSchema>;
 export type GraphNode = z.infer<typeof graphNodeSchema>;
 export type GraphEdge = z.infer<typeof graphEdgeSchema>;

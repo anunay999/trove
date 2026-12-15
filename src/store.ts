@@ -71,6 +71,8 @@ import {
 import {
   classifySkeletonNodeVitality,
   isTextUnit,
+  matchesMetadataFilter,
+  mergeCallerNodeMetadata,
   selectSkeletonNodeIds,
   type ExpandGraphOptions,
   type ExpandGraphResult,
@@ -107,6 +109,7 @@ import {
   type RecallCallOptions,
   type RecallResult,
   type SearchResult,
+  type SourceSummary,
   type TextQuoteMatch,
 } from "./graphCore.js";
 import {
@@ -238,12 +241,12 @@ export class InMemoryGraphStore implements GraphStore {
       if (input.storageUri !== undefined) existing.storageUri = input.storageUri;
       if (input.mimeType !== undefined) existing.mimeType = input.mimeType;
       if (input.byteSize !== undefined) existing.byteSize = input.byteSize;
-      const { contentText: _contentText, metadata: _metadata, ...publicSource } = existing;
+      const { contentText: _contentText, ...publicSource } = existing;
       const units = [...this.textUnits.values()]
         .filter((unit) => unit.sourceId === existing.id)
         .sort((left, right) => left.ordinal - right.ordinal);
       this.servedUnits.mark(units.map((unit) => unit.id), context);
-      return { source: publicSource, textUnits: units };
+      return { source: { ...publicSource, metadata: { ...publicSource.metadata } }, textUnits: units };
     }
 
     const id = randomUUID();
@@ -273,9 +276,9 @@ export class InMemoryGraphStore implements GraphStore {
     this.recordEvent("ingest", source.id, context, now);
     this.enqueueRequests(maintenanceRequests({ lint: true, embeddings: true }, ownerScope(context)), context);
 
-    const { contentText: _contentText, metadata: _metadata, ...publicSource } = source;
+    const { contentText: _contentText, ...publicSource } = source;
     this.servedUnits.mark(units.map((unit) => unit.id), context);
-    return { source: publicSource, textUnits: units };
+    return { source: { ...publicSource, metadata: { ...publicSource.metadata } }, textUnits: units };
   }
 
   sources(input: { limit?: number } = {}): Array<GraphSource & { metadata: Record<string, unknown> }> {
@@ -287,6 +290,74 @@ export class InMemoryGraphStore implements GraphStore {
 
   readSource(input: { sourceId: string }): (GraphSource & { metadata: Record<string, unknown>; contentText: string }) | null {
     return this.sourceRows.get(input.sourceId) ?? null;
+  }
+
+  private readSourcesByIdsSync(ids: string[], context?: GraphOperationContext): Record<string, SourceSummary> {
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return {};
+    const scope = ownerScope(context);
+    const allowedOwners = scope.scoped ? new Set(scope.readOwnerIds) : null;
+    const out: Record<string, SourceSummary> = {};
+    for (const id of uniqueIds) {
+      const row = this.sourceRows.get(id);
+      if (!row) continue;
+      if (allowedOwners) {
+        const sourceOwner = this.sourceOwnerIds.get(id) ?? null;
+        if (!sourceOwner || !allowedOwners.has(sourceOwner)) continue;
+      }
+      out[row.id] = {
+        id: row.id,
+        kind: row.kind,
+        title: row.title,
+        uri: row.uri,
+        ...(row.mimeType !== undefined ? { mimeType: row.mimeType } : {}),
+        ...(row.byteSize !== undefined ? { byteSize: row.byteSize } : {}),
+        ...(row.storageUri !== undefined ? { storageUri: row.storageUri } : {}),
+        metadata: { ...row.metadata },
+      };
+    }
+    return out;
+  }
+
+  async readSourcesByIds(ids: string[], context?: GraphOperationContext): Promise<Record<string, SourceSummary>> {
+    return this.readSourcesByIdsSync(ids, context);
+  }
+
+  private sourceMatchesMetadata(
+    sourceId: string,
+    filter: Record<string, unknown> | undefined,
+    allowedOwners: Set<string> | null = null,
+  ): boolean {
+    if (!filter || Object.entries(filter).every(([, value]) => value === undefined)) return true;
+    const source = this.sourceRows.get(sourceId);
+    if (!source) return false;
+    if (allowedOwners) {
+      const sourceOwner = this.sourceOwnerIds.get(sourceId) ?? null;
+      if (!sourceOwner || !allowedOwners.has(sourceOwner)) return false;
+    }
+    return matchesMetadataFilter(source.metadata, filter);
+  }
+
+  private nodeMatchesMetadata(
+    node: GraphNode,
+    filter: Record<string, unknown> | undefined,
+    allowedOwners: Set<string> | null = null,
+  ): boolean {
+    if (!filter || Object.entries(filter).every(([, value]) => value === undefined)) return true;
+    if (matchesMetadataFilter(node.metadata, filter)) return true;
+    for (const annotation of this.annotations.values()) {
+      if (annotation.nodeId !== node.id) continue;
+      if (annotation.sourceId && this.sourceMatchesMetadata(annotation.sourceId, filter, allowedOwners)) {
+        return true;
+      }
+      if (annotation.textUnitId) {
+        const unit = this.textUnits.get(annotation.textUnitId);
+        if (unit && this.sourceMatchesMetadata(unit.sourceId, filter, allowedOwners)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   readDocument(input: { uri: string }): { uri: string; title: string; contentText: string; segmentCount: number } | null {
@@ -321,28 +392,30 @@ export class InMemoryGraphStore implements GraphStore {
     // discard) a lexical pass. No Promise.all here — this driver's lexical arm
     // is synchronous, so there is nothing to overlap.
     if (input.mode === "semantic") {
-      result = provider ? await this.semanticSearch(input, provider) : { nodes: [], textUnits: [] };
+      result = provider ? await this.semanticSearch(input, provider, context) : { nodes: [], textUnits: [] };
       if (provider) reportSearchArm(observer, "semantic", result.nodes);
     } else if (input.mode === "lexical" || !provider) {
-      result = this.lexicalSearch(input);
+      result = this.lexicalSearch(input, context);
       reportSearchArm(observer, "lexical", result.nodes);
     } else {
       // Reported in the order this driver really produces them: the lexical arm
       // is synchronous here, so it always lands before the embedding call.
-      const lexical = this.lexicalSearch(input);
+      const lexical = this.lexicalSearch(input, context);
       reportSearchArm(observer, "lexical", lexical.nodes);
-      const semantic = await this.semanticSearch(input, provider);
+      const semantic = await this.semanticSearch(input, provider, context);
       reportSearchArm(observer, "semantic", semantic.nodes);
       result = {
         nodes: reciprocalRankFusion(lexical.nodes, semantic.nodes),
         textUnits: reciprocalRankFusion(lexical.textUnits, semantic.textUnits),
       };
     }
+    const sourceIds = [...new Set(result.textUnits.map((unit) => unit.sourceId))];
+    const sources = sourceIds.length > 0 ? await this.readSourcesByIds(sourceIds, context) : {};
     this.servedUnits.mark(result.textUnits.map((unit) => unit.id), context);
-    return result;
+    return { ...result, sources };
   }
 
-  private lexicalSearch(input: SearchInput): SearchResult {
+  private lexicalSearch(input: SearchInput, context?: GraphOperationContext): SearchResult {
     const query = input.query.toLowerCase().trim();
     // Mirror Postgres: a stop-word-only (or near-empty) query has no tsquery
     // and must not fall back to substring matching — grep serves that need.
@@ -354,6 +427,8 @@ export class InMemoryGraphStore implements GraphStore {
     // first (AND), then any term (OR) — mirroring the pg tsquery fallback.
     // Terms are matched against the tokenized, singularized vocabulary (never
     // raw substrings), the same approximation pg's stemmed tsvector provides.
+    const scope = ownerScope(context);
+    const allowedOwners = scope.scoped ? new Set(scope.readOwnerIds) : null;
     const terms = retrievalQueryTerms(input.query);
     const types = new Set(input.types ?? []);
     const slugQuery = query.replace(/\s+/g, "-");
@@ -364,6 +439,7 @@ export class InMemoryGraphStore implements GraphStore {
       sequence += 1;
       if (this.deletedNodeIds.has(node.id)) continue;
       if (types.size > 0 && !types.has(node.type)) continue;
+      if (!this.nodeMatchesMetadata(node, input.metadata, allowedOwners)) continue;
       const title = node.title.toLowerCase();
       const summary = (node.summary ?? "").toLowerCase();
       const content = (node.content ?? "").toLowerCase();
@@ -392,6 +468,7 @@ export class InMemoryGraphStore implements GraphStore {
     const textUnits = input.includeTextUnits
       ? [...this.textUnits.values()]
         .filter((unit) => {
+          if (!this.sourceMatchesMetadata(unit.sourceId, input.metadata, allowedOwners)) return false;
           // Token matching (not substring): "weddings" must find stored
           // "wedding", and "all" must not find "call" — see the node arm.
           const vocabulary = tokenizeForMatch(unit.text);
@@ -403,7 +480,11 @@ export class InMemoryGraphStore implements GraphStore {
     return { nodes: scored.slice(0, input.limit).map((entry) => entry.node), textUnits };
   }
 
-  private async semanticSearch(input: SearchInput, provider: EmbeddingProvider): Promise<SearchResult> {
+  private async semanticSearch(
+    input: SearchInput,
+    provider: EmbeddingProvider,
+    context?: GraphOperationContext,
+  ): Promise<SearchResult> {
     // Dual-embed like the pg driver: the raw query preserves question intent,
     // the normalized query sharpens keyword overlap; distance is the min over
     // both vectors.
@@ -417,11 +498,14 @@ export class InMemoryGraphStore implements GraphStore {
     const query = input.query.toLowerCase().trim();
     const slugQuery = query.replace(/\s+/g, "-");
     const types = new Set(input.types ?? []);
+    const scope = ownerScope(context);
+    const allowedOwners = scope.scoped ? new Set(scope.readOwnerIds) : null;
 
     const scoredNodes: Array<{ node: GraphNode; distance: number }> = [];
     for (const node of this.nodes.values()) {
       if (this.deletedNodeIds.has(node.id)) continue;
       if (types.size > 0 && !types.has(node.type)) continue;
+      if (!this.nodeMatchesMetadata(node, input.metadata, allowedOwners)) continue;
       if (
         (node.content?.length ?? 0) > GIANT_CONTENT_CHARS &&
         !node.title.toLowerCase().includes(query) &&
@@ -443,6 +527,7 @@ export class InMemoryGraphStore implements GraphStore {
     if (input.includeTextUnits) {
       const scoredChunks: Array<{ chunk: TextChunk; distance: number }> = [];
       for (const chunk of this.textChunks.values()) {
+        if (!this.sourceMatchesMetadata(chunk.sourceId, input.metadata, allowedOwners)) continue;
         const vector = await this.embeddingForText(provider, chunkEmbeddingInput(chunk));
         const distance = queryDistance(vector);
         if (distance < maxDistance) scoredChunks.push({ chunk, distance });
@@ -491,11 +576,14 @@ export class InMemoryGraphStore implements GraphStore {
     const scope = input.scope ?? "all";
     const limit = input.limit ?? 20;
     const regex = compileGrepPattern(input.pattern, input.caseSensitive ?? false);
+    const owner = ownerScope(context);
+    const allowedOwners = owner.scoped ? new Set(owner.readOwnerIds) : null;
     const matches: GrepMatch[] = [];
 
     if (scope === "nodes" || scope === "all") {
       for (const node of this.nodes.values()) {
         if (this.deletedNodeIds.has(node.id)) continue;
+        if (!this.nodeMatchesMetadata(node, input.metadata, allowedOwners)) continue;
         const fields: Array<["title" | "summary" | "content", string | null]> = [
           ["title", node.title],
           ["summary", node.summary],
@@ -514,6 +602,7 @@ export class InMemoryGraphStore implements GraphStore {
 
     if (scope === "sources" || scope === "all") {
       for (const unit of this.textUnits.values()) {
+        if (!this.sourceMatchesMetadata(unit.sourceId, input.metadata, allowedOwners)) continue;
         const excerpt = grepExcerpt(unit.text, regex);
         if (excerpt === null) continue;
         const source = this.sourceRows.get(unit.sourceId);
@@ -523,6 +612,8 @@ export class InMemoryGraphStore implements GraphStore {
           textUnitId: unit.id,
           ordinal: unit.ordinal,
           title: source?.title ?? unit.sourceId,
+          uri: source?.uri ?? null,
+          metadata: source ? { ...source.metadata } : {},
           field: "text",
           excerpt,
         });
@@ -588,26 +679,34 @@ export class InMemoryGraphStore implements GraphStore {
       (this.getEvidenceForNodes([node.id]).get(node.id) ?? []).map((unit) => [unit.id, unit] as const),
     );
     const evidence: Array<TextUnit | GraphSource> = [];
+    const referencedSourceIds = new Set<string>();
     for (const annotation of annotations) {
+      if (annotation.sourceId) referencedSourceIds.add(annotation.sourceId);
       if (annotation.textUnitId) {
         const textUnit = unitsById.get(annotation.textUnitId);
-        if (textUnit) evidence.push(textUnit);
+        if (textUnit) {
+          evidence.push(textUnit);
+          referencedSourceIds.add(textUnit.sourceId);
+        }
         continue;
       }
       if (annotation.sourceId) {
         const source = this.sourceRows.get(annotation.sourceId);
         if (!source) continue;
         const { contentText: _contentText, ...publicSource } = source;
-        evidence.push(publicSource);
+        evidence.push({ ...publicSource, metadata: { ...publicSource.metadata } });
+        referencedSourceIds.add(publicSource.id);
       }
     }
+
+    const sources = this.readSourcesByIdsSync([...referencedSourceIds], context);
 
     // A tracked read is an agent-facing one — its evidence was actually shown,
     // so it counts as served. Internal reads (trackAccess: false) show nothing.
     if (opts?.trackAccess ?? true) {
       this.servedUnits.mark(evidence.filter(isTextUnit).map((unit) => unit.id), context);
     }
-    return { ...node, evidence, annotations };
+    return { ...node, evidence, annotations, sources };
   }
 
   /**
@@ -992,6 +1091,7 @@ export class InMemoryGraphStore implements GraphStore {
       updatedAt: now,
       accessCount: 0,
       lastAccessedAt: null,
+      metadata: mergeCallerNodeMetadata(undefined, input.metadata),
     };
 
     this.nodes.set(id, node);
@@ -1119,6 +1219,7 @@ export class InMemoryGraphStore implements GraphStore {
       slug,
       revisionId,
       updatedAt: now,
+      metadata: mergeCallerNodeMetadata(existing.metadata, input.metadata),
     };
     this.nodes.set(updated.id, updated);
     if (slug !== existing.slug) {

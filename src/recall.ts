@@ -6,16 +6,18 @@ import {
   recallInputSchema,
   type TextUnit,
 } from "./contracts.js";
-import type {
-  GraphOperationContext,
-  GraphStore,
-  RecallAtom,
-  RecallEvidence,
-  RecallNode,
-  RecallCitation,
-  RecallResult as GraphCoreRecallResult,
-  RecallTrace,
-  RecallTraceEvent,
+import {
+  matchesMetadataFilter,
+  type GraphOperationContext,
+  type GraphStore,
+  type RecallAtom,
+  type RecallEvidence,
+  type RecallNode,
+  type RecallCitation,
+  type RecallResult as GraphCoreRecallResult,
+  type RecallTrace,
+  type RecallTraceEvent,
+  type SourceSummary,
 } from "./graphCore.js";
 import { computeLaplaceUtilityPrior, type UtilityCounts } from "./receipts.js";
 import { contentTerms, normalizeMatchToken, tokenizeForMatch } from "./queryNormalize.js";
@@ -282,9 +284,23 @@ function renderRecallAtom(
   return { block, body, contentTruncated };
 }
 
-function renderRecallEvidence(unit: TextUnit, maxChars = 1200): string {
+function renderRecallEvidence(unit: TextUnit, maxChars = 1200, source?: SourceSummary): string {
   const text = unit.text.length > maxChars ? `${unit.text.slice(0, maxChars)}\n…` : unit.text;
+  if (source) {
+    const label = source.uri ? `${source.title} — ${source.uri}` : source.title;
+    return `> ${text} [source:${unit.sourceId}] (${label})\n`;
+  }
   return `> ${text} [source:${unit.sourceId}]\n`;
+}
+
+function resolveMetadataFilter(
+  inputMetadata: Record<string, unknown> | undefined,
+  optionMetadata: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!inputMetadata && !optionMetadata) return undefined;
+  const merged = { ...(optionMetadata ?? {}), ...(inputMetadata ?? {}) };
+  const entries = Object.entries(merged).filter(([, value]) => value !== undefined);
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 export type RecallUtilityCounts = Map<string, UtilityCounts>;
@@ -293,6 +309,7 @@ export type RecallOptions = {
   reranker?: Reranker | null;
   rerankTimeoutMs?: number;
   temporalScope?: boolean;
+  metadata?: Record<string, unknown>;
   onTrace?: RecallTrace;
   utilityCounts?: RecallUtilityCounts | null;
   loadUtilityCounts?: (
@@ -376,6 +393,7 @@ async function performRecallInner(
   const searchQuery = temporal.scope && contentTerms(temporal.query).length > 0
     ? temporal.query
     : input.query;
+  const activeMetadataFilter = resolveMetadataFilter(input.metadata, options.metadata);
   const search = await store.search({
     query: searchQuery,
     ...(input.types ? { types: input.types } : {}),
@@ -386,8 +404,11 @@ async function performRecallInner(
     // generous budget could never reach the eleventh hit.
     limit: 50,
     ...(input.maxSemanticDistance !== undefined ? { maxSemanticDistance: input.maxSemanticDistance } : {}),
+    ...(activeMetadataFilter ? { metadata: activeMetadataFilter } : {}),
   }, context, { onArm: (arm, nodes) => emit({ stage: "seeds", arm, nodes }) });
   emit({ stage: "fused", nodes: search.nodes });
+
+  const sourceCache: Record<string, SourceSummary> = { ...(search.sources ?? {}) };
 
   const nowMs = Date.now();
   type Candidate = {
@@ -414,12 +435,55 @@ async function performRecallInner(
         }, context),
       ),
     );
+    let allowedExpandedIds: Set<string> | null = null;
+    if (activeMetadataFilter) {
+      allowedExpandedIds = new Set<string>();
+      const needsSourceCheck: string[] = [];
+      const seenExpanded = new Set<string>();
+      for (const expansion of expansions) {
+        for (const node of expansion.nodes) {
+          if (candidates.has(node.id) || seenExpanded.has(node.id)) continue;
+          seenExpanded.add(node.id);
+          if (matchesMetadataFilter(node.metadata, activeMetadataFilter)) {
+            allowedExpandedIds.add(node.id);
+          } else {
+            needsSourceCheck.push(node.id);
+          }
+        }
+      }
+      if (needsSourceCheck.length > 0) {
+        const expandedEvidence = await store.getEvidenceForNodes(needsSourceCheck, context);
+        const missingSourceIds = new Set<string>();
+        for (const units of expandedEvidence.values()) {
+          for (const unit of units) {
+            if (!(unit.sourceId in sourceCache)) missingSourceIds.add(unit.sourceId);
+          }
+        }
+        if (missingSourceIds.size > 0) {
+          Object.assign(sourceCache, await store.readSourcesByIds([...missingSourceIds], context));
+        }
+        for (const nodeId of needsSourceCheck) {
+          const units = expandedEvidence.get(nodeId) ?? [];
+          if (
+            units.some((unit) => {
+              const source = sourceCache[unit.sourceId];
+              return Boolean(source && matchesMetadataFilter(source.metadata, activeMetadataFilter));
+            })
+          ) {
+            allowedExpandedIds.add(nodeId);
+          }
+        }
+      }
+    }
     for (let i = 0; i < seeds.length; i += 1) {
       const seed = seeds[i]!;
       const expansion = expansions[i]!;
       for (const edge of expansion.edges) edgePool.set(edge.id, edge);
       const reached: Array<{ node: GraphNode; hops: number }> = [];
       for (const node of expansion.nodes) {
+        if (allowedExpandedIds && !candidates.has(node.id) && !allowedExpandedIds.has(node.id)) {
+          continue;
+        }
         if (!candidates.has(node.id)) {
           // True BFS depth from the seed: depth-2 neighbors are hops 2.
           const hops = Math.max(1, node.level);
@@ -437,6 +501,13 @@ async function performRecallInner(
       // reached by traversal, and a trace that claimed otherwise would light a
       // node for work the expansion did not do.
       if (options.onTrace) emit({ stage: "expanded", seedNodeId: seed.id, nodes: reached });
+    }
+    if (activeMetadataFilter) {
+      for (const [edgeId, edge] of edgePool) {
+        if (!candidates.has(edge.fromNodeId) || !candidates.has(edge.toNodeId)) {
+          edgePool.delete(edgeId);
+        }
+      }
     }
   }
 
@@ -650,6 +721,20 @@ async function performRecallInner(
       ? store.evidenceNodeIds(orderedIds, context)
       : Promise.resolve(new Set<string>()),
   ]);
+  if (input.includeEvidence) {
+    const missingSourceIds = new Set<string>();
+    for (const units of evidenceByNode.values()) {
+      for (const unit of units) {
+        if (!(unit.sourceId in sourceCache)) missingSourceIds.add(unit.sourceId);
+      }
+    }
+    for (const unit of search.textUnits) {
+      if (!(unit.sourceId in sourceCache)) missingSourceIds.add(unit.sourceId);
+    }
+    if (missingSourceIds.size > 0) {
+      Object.assign(sourceCache, await store.readSourcesByIds([...missingSourceIds], context));
+    }
+  }
   const spaceOf = (nodeId: string): "mine" | "team" | undefined => (teamIds ? (teamIds.has(nodeId) ? "team" : "mine") : undefined);
   // Supersession is annotation-first, not a ranking signal. Preserve `ordered`
   // exactly, but transfer body fidelity toward an in-pack successor: a stale
@@ -694,12 +779,22 @@ async function performRecallInner(
         seen.add(key);
         return true;
       });
+    const sources: Record<string, SourceSummary> = {};
+    for (const entry of packedEvidence) {
+      const sid = entry.unit.sourceId;
+      if (sid && sourceCache[sid]) sources[sid] = sourceCache[sid];
+    }
+    for (const citation of citations) {
+      const sid = citation.sourceId;
+      if (sid && sourceCache[sid]) sources[sid] = sourceCache[sid];
+    }
     return {
       context,
       atoms: packed.map((entry) => entry.atom),
       edges: [...edgePool.values()].filter((edge) => packedById.has(edge.fromNodeId) && packedById.has(edge.toNodeId)),
       evidence: packedEvidence.map((entry) => leanUnit(entry.unit)),
       citations,
+      sources,
       tokenBudget: input.tokenBudget,
       spentTokens: input.tokenBudget,
       contextTokens: estimateTokens(context),
@@ -852,10 +947,19 @@ async function performRecallInner(
   // one node's citations can no longer crowd out other atoms' bodies. A single
   // batched evidence fetch covers all packed hop-0 nodes (query-ranked, ≤5
   // units per node), followed by leftover search-hit units.
+  const packedSourceIds = new Set<string>();
+  const unitMatchesMetadata = (unit: TextUnit): boolean => {
+    if (!activeMetadataFilter) return true;
+    const source = sourceCache[unit.sourceId];
+    return Boolean(source && matchesMetadataFilter(source.metadata, activeMetadataFilter));
+  };
   const tryPackEvidence = (unit: TextUnit, citation: RecallCitation, maxChars = 1200): boolean => {
-    const block = renderRecallEvidence(unit, maxChars);
+    const source = sourceCache[unit.sourceId];
+    const block = renderRecallEvidence(unit, maxChars, source);
     const newCitation = !citationKeys.has(citationKey(citation));
-    const cost = partChars(block) + jsonChars(leanUnit(unit)) + 1 + (newCitation ? jsonChars(citation) + 1 : 0);
+    const newSource = Boolean(source && !packedSourceIds.has(unit.sourceId));
+    const sourceCost = newSource && source ? jsonChars(unit.sourceId) + 1 + jsonChars(source) + 1 : 0;
+    const cost = partChars(block) + jsonChars(leanUnit(unit)) + 1 + (newCitation ? jsonChars(citation) + 1 : 0) + sourceCost;
     if (cost > roomChars()) {
       truncated = true;
       return false;
@@ -864,6 +968,7 @@ async function performRecallInner(
     packedEvidence.push({ block, unit, citation, cost });
     packedEvidenceIds.add(unit.id);
     citationKeys.add(citationKey(citation));
+    if (newSource) packedSourceIds.add(unit.sourceId);
     return true;
   };
 
@@ -871,6 +976,7 @@ async function performRecallInner(
     for (const entry of packed) {
       for (const item of evidenceByNode.get(entry.candidate.node.id) ?? []) {
         if (packedEvidenceIds.has(item.id)) continue;
+        if (!unitMatchesMetadata(item)) continue;
         const text = item.text.trim();
         if (!text || text === "---") continue;
         if (!tryPackEvidence(item, { nodeId: entry.candidate.node.id, sourceId: item.sourceId, textUnitId: item.id }, 2000)) break;
@@ -879,6 +985,7 @@ async function performRecallInner(
 
     for (const unit of search.textUnits) {
       if (packedEvidenceIds.has(unit.id)) continue;
+      if (!unitMatchesMetadata(unit)) continue;
       const text = unit.text.trim();
       if (!text || text === "---") continue;
       if (!tryPackEvidence(unit, { nodeId: null, sourceId: unit.sourceId, textUnitId: unit.id })) break;

@@ -29,6 +29,7 @@ import {
   type Scope,
   type SourceAsset,
   type SourceDocument,
+  type SourceSummary,
   type VitalityState,
 } from "@/lib/api";
 
@@ -419,7 +420,12 @@ export function GraphView({
   const [chatCitationHoverId, setChatCitationHoverId] = useState<string | null>(null);
   const [focusType, setFocusType] = useState<NodeType | null>(null);
   const [detail, setDetail] = useState<NodeDetail | null>(null);
-  const [documentState, setDocumentState] = useState<{ nodeId: string; doc: SourceDocument } | null>(null);
+  const [documentState, setDocumentState] = useState<{
+    nodeId: string;
+    sourceId: string;
+    doc: SourceDocument;
+  } | null>(null);
+  const [docErrorKey, setDocErrorKey] = useState<string | null>(null);
   const [docOpenForId, setDocOpenForId] = useState<string | null>(null);
   const [sourceAssetState, setSourceAssetState] = useState<{
     docId: string;
@@ -953,11 +959,23 @@ export function GraphView({
   );
   const selected = selectedId ? nodeById.get(selectedId) ?? null : null;
   const activeDetail = detail && detail.node.id === selectedId ? detail : null;
-  const document = documentState && documentState.nodeId === selectedId ? documentState.doc : null;
+  const activeSourceId = primarySourceId(activeDetail);
+  const inlineSources = activeDetail?.node.sources ?? activeDetail?.sources;
+  const inlineSource: SourceSummary | null =
+    activeSourceId && inlineSources ? (inlineSources[activeSourceId] ?? null) : null;
+  const document =
+    documentState &&
+    documentState.nodeId === selectedId &&
+    (!activeSourceId || documentState.sourceId === activeSourceId)
+      ? documentState.doc
+      : null;
+  const activeSource: SourceDocument | SourceSummary | null = document ?? inlineSource;
   const docOpen = selectedId !== null && docOpenForId === selectedId;
-  const sourceAsset = document && sourceAssetState?.docId === document.id ? sourceAssetState.asset : null;
+  const activeDocKey = selectedId && activeSourceId ? `${selectedId}:${activeSourceId}` : null;
+  const docFailed = activeDocKey !== null && docErrorKey === activeDocKey;
+  const sourceAsset = activeSource && sourceAssetState?.docId === activeSource.id ? sourceAssetState.asset : null;
   const sourceAssetLoading = Boolean(
-    docOpen && document?.storageUri && sourceAssetState?.docId !== document.id,
+    docOpen && activeSource?.storageUri && sourceAssetState?.docId !== activeSource.id,
   );
 
   useEffect(() => {
@@ -968,33 +986,18 @@ export function GraphView({
       .then((result) => {
         if (cancelled) return;
         setDetail(result);
-        const sourceId =
-          [...result.node.annotations].reverse().find((annotation) => annotation.sourceId)?.sourceId ??
-          result.node.evidence.flatMap((item) => ("sourceId" in item ? [item.sourceId] : [])).at(-1) ??
-          null;
-        if (sourceId) {
-          fetchSource(sourceId)
-            .then(async (doc) => {
-              const episodeOf = doc.metadata?.episodeOf;
-              const logicalUri = typeof episodeOf === "string" ? episodeOf : doc.uri;
-              if (logicalUri) {
-                try {
-                  const full = await fetchDocument(logicalUri);
-                  if (!cancelled) {
-                    setDocumentState({
-                      nodeId: requestedId,
-                      doc: { ...doc, uri: full.uri, contentText: full.contentText },
-                    });
-                  }
-                  return;
-                } catch {
-                  // fall through to the raw source
-                }
-              }
-              if (!cancelled) setDocumentState({ nodeId: requestedId, doc });
-            })
-            .catch(() => {});
-        }
+        const sourceId = primarySourceId(result);
+        if (!sourceId) return;
+        const hydrated = (result.node.sources ?? result.sources)?.[sourceId] ?? null;
+        if (hydrated) return;
+        // Fallback for responses without inline source hydration.
+        void loadFullSourceDocument(sourceId)
+          .then((doc) => {
+            if (!cancelled) {
+              setDocumentState({ nodeId: requestedId, sourceId, doc });
+            }
+          })
+          .catch(() => {});
       })
       .catch(() => {});
     return () => {
@@ -1002,12 +1005,34 @@ export function GraphView({
     };
   }, [selectedId]);
 
+  // Lazy full-text fetch: when /v1/read already hydrated source metadata, only
+  // fetch /v1/source (+ /v1/document) once the reader opens the document drawer.
+  useEffect(() => {
+    if (!docOpen || !selectedId || !activeSourceId || document) return;
+    let cancelled = false;
+    const requestedNodeId = selectedId;
+    const requestedSourceId = activeSourceId;
+    const errorKey = `${requestedNodeId}:${requestedSourceId}`;
+    void loadFullSourceDocument(requestedSourceId)
+      .then((doc) => {
+        if (cancelled) return;
+        setDocErrorKey((current) => (current === errorKey ? null : current));
+        setDocumentState({ nodeId: requestedNodeId, sourceId: requestedSourceId, doc });
+      })
+      .catch(() => {
+        if (!cancelled) setDocErrorKey(errorKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [docOpen, selectedId, activeSourceId, document]);
+
   // Lazy binary asset fetch: only sign a 5-minute R2 URL once the reader opens
   // the source drawer for a multimodal source.
   useEffect(() => {
-    if (!docOpen || !document?.storageUri) return;
+    if (!docOpen || !activeSource?.storageUri) return;
     let cancelled = false;
-    const requestedDocId = document.id;
+    const requestedDocId = activeSource.id;
     fetchSourceAsset(requestedDocId)
       .then((asset) => {
         if (!cancelled) setSourceAssetState({ docId: requestedDocId, asset });
@@ -1018,7 +1043,7 @@ export function GraphView({
     return () => {
       cancelled = true;
     };
-  }, [docOpen, document?.id, document?.storageUri]);
+  }, [docOpen, activeSource?.id, activeSource?.storageUri]);
 
   const selectedEdges = useMemo(() => {
     if (!graph || !selectedId) return [];
@@ -1656,17 +1681,50 @@ export function GraphView({
               {plainText(evidenceTexts[0]).slice(0, 280)}
             </p>
           ) : null}
-          {document ? (
-            <button
-              type="button"
-              onClick={() => setDocOpenForId(selected.id)}
-              className="mt-4 w-full rounded-lg border border-border/70 px-3 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-muted"
-            >
-              Open document
-              <span className="float-right text-xs text-muted-foreground">
-                {Math.max(1, Math.round(document.contentText.length / 1000))}k chars
-              </span>
-            </button>
+          {activeSource ? (
+            <div className="mt-4 rounded-lg border border-border/70 bg-background/40">
+              <button
+                type="button"
+                onClick={() => setDocOpenForId(selected.id)}
+                className="flex w-full items-start justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                title={activeSource.uri ?? activeSource.title}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium leading-snug">
+                    {sourceDisplayTitle(activeSource)}
+                  </span>
+                  {activeSource.uri ? (
+                    <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">
+                      {activeSource.uri}
+                    </span>
+                  ) : sourceFilename(activeSource) && sourceFilename(activeSource) !== sourceDisplayTitle(activeSource) ? (
+                    <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">
+                      {sourceFilename(activeSource)}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">
+                  {document
+                    ? `${Math.max(1, Math.round(document.contentText.length / 1000))}k chars`
+                    : typeof activeSource.byteSize === "number"
+                      ? formatAssetBytes(activeSource.byteSize)
+                      : "Open →"}
+                </span>
+              </button>
+              {isHttpUrl(activeSource.uri) ? (
+                <div className="flex items-center justify-between gap-2 border-t border-border/60 px-3 py-1.5 text-[11px] text-muted-foreground">
+                  <span className="truncate font-mono uppercase tracking-[0.06em]">{activeSource.kind}</span>
+                  <a
+                    href={activeSource.uri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 text-[var(--cta-bg)] hover:underline"
+                  >
+                    Open link ↗
+                  </a>
+                </div>
+              ) : null}
+            </div>
           ) : null}
           <div className="mt-4 min-h-0 flex-1 overflow-y-auto border-t border-border/70 pt-3">
             {selectedEdges.map((edge) => (
@@ -1690,7 +1748,7 @@ export function GraphView({
         </div>
       ) : null}
 
-      {selected && docOpen && document ? (
+      {selected && docOpen && activeSource ? (
         <aside className="absolute inset-y-0 right-0 z-30 flex w-[28rem] max-w-full flex-col border-l border-border/70 bg-card">
           <header className="border-b border-border/70 px-6 py-5">
             <div className="flex items-center justify-between gap-3">
@@ -1711,15 +1769,46 @@ export function GraphView({
               </button>
             </div>
             <h2 className="mt-3 text-xl font-semibold leading-snug tracking-tight">{selected.title}</h2>
-            {document.uri ? (
-              <p className="mt-1.5 text-xs text-muted-foreground">{document.uri}</p>
+            {activeSource.title && activeSource.title !== selected.title ? (
+              <p className="mt-1 text-xs font-medium text-foreground/85">{activeSource.title}</p>
+            ) : null}
+            {activeSource.uri ? (
+              isHttpUrl(activeSource.uri) ? (
+                <a
+                  href={activeSource.uri}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1.5 block truncate font-mono text-xs text-[var(--cta-bg)] hover:underline"
+                  title={activeSource.uri}
+                >
+                  {activeSource.uri} ↗
+                </a>
+              ) : (
+                <p className="mt-1.5 truncate font-mono text-xs text-muted-foreground" title={activeSource.uri}>
+                  {activeSource.uri}
+                </p>
+              )
+            ) : null}
+            {displayableSourceMetadata(activeSource.metadata).length > 0 ? (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {displayableSourceMetadata(activeSource.metadata).map(([key, value]) => (
+                  <span
+                    key={key}
+                    className="inline-flex max-w-full items-center gap-1 rounded border border-border/70 bg-background/60 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground"
+                    title={`${key}: ${value}`}
+                  >
+                    <span className="shrink-0 opacity-75">{key}</span>
+                    <span className="truncate text-foreground/85">{value}</span>
+                  </span>
+                ))}
+              </div>
             ) : null}
             <NodeIdChip id={selected.id} />
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-            {document.storageUri ? (
+            {activeSource.storageUri ? (
               <div className="mb-5">
-                {document.mimeType?.startsWith("image/") ? (
+                {activeSource.mimeType?.startsWith("image/") ? (
                   <div className="overflow-hidden rounded-lg border border-border/70 bg-background/70">
                     {sourceAssetLoading ? (
                       <div className="p-3">
@@ -1728,15 +1817,15 @@ export function GraphView({
                     ) : sourceAsset ? (
                       <img
                         src={sourceAsset.url}
-                        alt={document.title}
+                        alt={activeSource.title}
                         loading="lazy"
                         className="max-h-72 w-full bg-background object-contain p-2"
                       />
                     ) : null}
                     <div className="flex items-center justify-between gap-3 border-t border-border/70 px-3.5 py-2 font-mono text-[11px] text-muted-foreground">
                       <span className="truncate">
-                        {document.mimeType}
-                        {typeof document.byteSize === "number" ? ` · ${formatAssetBytes(document.byteSize)}` : ""}
+                        {activeSource.mimeType}
+                        {typeof activeSource.byteSize === "number" ? ` · ${formatAssetBytes(activeSource.byteSize)}` : ""}
                       </span>
                       {sourceAsset ? (
                         <a
@@ -1755,13 +1844,13 @@ export function GraphView({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="rounded border border-border/70 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] text-muted-foreground">
-                          {mediaKindBadge(document.kind, document.mimeType)}
+                          {mediaKindBadge(activeSource.kind, activeSource.mimeType)}
                         </span>
-                        <span className="truncate text-[13px] font-medium text-foreground">{document.title}</span>
+                        <span className="truncate text-[13px] font-medium text-foreground">{activeSource.title}</span>
                       </div>
                       <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                        {document.mimeType ?? "application/octet-stream"}
-                        {typeof document.byteSize === "number" ? ` · ${formatAssetBytes(document.byteSize)}` : ""}
+                        {activeSource.mimeType ?? "application/octet-stream"}
+                        {typeof activeSource.byteSize === "number" ? ` · ${formatAssetBytes(activeSource.byteSize)}` : ""}
                       </p>
                     </div>
                     {sourceAsset ? (
@@ -1780,15 +1869,89 @@ export function GraphView({
                 )}
               </div>
             ) : null}
-            <div
-              className="doc-prose"
-              dangerouslySetInnerHTML={{ __html: renderDocument(document.contentText) }}
-            />
+            {document ? (
+              <div
+                className="doc-prose"
+                dangerouslySetInnerHTML={{ __html: renderDocument(document.contentText) }}
+              />
+            ) : docFailed ? (
+              <p className="text-sm text-muted-foreground">Could not load full document text.</p>
+            ) : (
+              <div className="flex flex-col gap-2.5">
+                <Skeleton className="h-3.5 w-full" />
+                <Skeleton className="h-3.5 w-11/12" />
+                <Skeleton className="h-3.5 w-4/5" />
+                <Skeleton className="mt-2 h-3.5 w-full" />
+                <Skeleton className="h-3.5 w-3/4" />
+              </div>
+            )}
           </div>
         </aside>
       ) : null}
     </div>
   );
+}
+
+function primarySourceId(detail: NodeDetail | null): string | null {
+  if (!detail) return null;
+  return (
+    [...detail.node.annotations].reverse().find((annotation) => annotation.sourceId)?.sourceId ??
+    detail.node.evidence.flatMap((item) => ("sourceId" in item ? [item.sourceId] : [])).at(-1) ??
+    detail.node.evidence.find((item) => !("sourceId" in item) && "id" in item)?.id ??
+    null
+  );
+}
+
+async function loadFullSourceDocument(sourceId: string): Promise<SourceDocument> {
+  const doc = await fetchSource(sourceId);
+  const episodeOf = doc.metadata?.episodeOf;
+  const logicalUri = typeof episodeOf === "string" ? episodeOf : doc.uri;
+  if (logicalUri) {
+    try {
+      const full = await fetchDocument(logicalUri);
+      return { ...doc, uri: full.uri, contentText: full.contentText };
+    } catch {
+      // fall through to the raw source
+    }
+  }
+  return doc;
+}
+
+function isHttpUrl(uri: string | null | undefined): uri is string {
+  if (!uri) return false;
+  try {
+    const parsed = new URL(uri);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function sourceFilename(source: { metadata?: Record<string, unknown> }): string | null {
+  const raw = source.metadata?.filename;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function sourceDisplayTitle(source: { title: string; metadata?: Record<string, unknown> }): string {
+  const title = source.title.trim();
+  return title.length > 0 ? title : (sourceFilename(source) ?? "Open document");
+}
+
+function displayableSourceMetadata(metadata: Record<string, unknown> | undefined): Array<[string, string]> {
+  if (!metadata) return [];
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(metadata)) {
+    if (key === "episodeOf" || key.startsWith("_")) continue;
+    if (typeof value === "string" && value.trim()) {
+      entries.push([key, value.trim().slice(0, 64)]);
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      entries.push([key, String(value)]);
+    }
+    if (entries.length >= 4) break;
+  }
+  return entries;
 }
 
 function formatAssetBytes(bytes: number): string {

@@ -40,7 +40,7 @@ import {
   type GraphChatInput,
   type GraphNode,
 } from "./contracts.js";
-import type { GraphOperationContext, GraphStore, RecallCitation, SearchArm } from "./graphCore.js";
+import type { GraphOperationContext, GraphStore, RecallCitation, SearchArm, SourceSummary } from "./graphCore.js";
 import {
   buildChatMessages,
   citedSlugs,
@@ -98,6 +98,8 @@ export type GraphChatEvent =
     finish: GraphChatFinish;
     /** Recall's own provenance: which text unit of which source backs which node. */
     citations: RecallCitation[];
+    /** Hydrated provenance summaries for every source referenced by recall. */
+    sources: Record<string, SourceSummary>;
     /** Nodes whose slug the ANSWER cited. Empty without a model. */
     citedNodeIds: string[];
     answer: string;
@@ -318,6 +320,7 @@ export async function* runGraphChat(
       let modelName: string | null = null;
       let finish: GraphChatFinish = "ok";
       let citations: RecallCitation[] = [];
+      let sources: Record<string, SourceSummary> = {};
       let citedNodeIds: string[] = [];
       try {
         emit({ type: "start", query: input.query });
@@ -331,6 +334,7 @@ export async function* runGraphChat(
           tokenBudget: input.tokenBudget,
           depth: input.depth,
           includeEvidence: true,
+          ...(input.metadata ? { metadata: input.metadata } : {}),
         }, context, {
           onTrace: (event) => {
             if (event.stage === "seeds") emit({ type: "seeds", arm: event.arm, nodes: event.nodes.map(nodeRef) });
@@ -357,6 +361,7 @@ export async function* runGraphChat(
         });
 
         citations = recall.citations;
+        sources = recall.sources ?? {};
         packedCount = recall.atoms.length;
         emit({
           type: "pack",
@@ -441,7 +446,7 @@ export async function* runGraphChat(
           output: { answer, finish, citedNodes: citedNodeIds.length },
           metadata: { finish, packedAtoms: packedCount, model: modelName ?? "none" },
         });
-        emit({ type: "done", finish, citations, citedNodeIds, answer });
+        emit({ type: "done", finish, citations, sources, citedNodeIds, answer });
         channel.close();
       }
     }),

@@ -151,6 +151,7 @@ import {
   assertNoSecretsInTeamMedia,
   extractMediaText,
   finalizeSourceInputSchema,
+  resolveFinalizeFilename,
   resolveUploadOwnerId,
   uploadUrlInputSchema,
 } from "./multimodal.js";
@@ -1201,6 +1202,11 @@ app.post("/v1/sources/finalize", async (context) => {
 
   try {
     assertNoSecretsInTeamMedia(input.space, input.title, extracted.text);
+    const resolvedFilename = resolveFinalizeFilename({
+      objectKey: input.objectKey,
+      filename: input.filename,
+      metadata: input.metadata,
+    });
     const result = await ingest(store, {
       kind: mediaKind,
       title: input.title,
@@ -1208,6 +1214,9 @@ app.post("/v1/sources/finalize", async (context) => {
       contentText: extracted.text,
       metadata: {
         ...input.metadata,
+        ...(resolvedFilename !== undefined && input.metadata.filename === undefined
+          ? { filename: resolvedFilename }
+          : {}),
         mediaExtraction: extracted.extraction,
         ...(input.caption ? { caption: input.caption } : {}),
       },

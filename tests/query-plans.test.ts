@@ -15,6 +15,7 @@ import {
   lexicalNodeSearchSql,
   lexicalUnitSearchSql,
   semanticNodeSearchSql,
+  semanticUnitSearchSql,
   type SearchVectors,
 } from "../src/pgStore.js";
 
@@ -96,13 +97,19 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
       );
       create table node (
         id int primary key, current_revision_id int, deleted_at timestamptz, title text, summary text,
-        slug text, type node_type, owner_id uuid, updated_at timestamptz not null default now(),
+        slug text, type node_type, owner_id uuid, metadata jsonb not null default '{}'::jsonb,
+        updated_at timestamptz not null default now(),
         access_count bigint not null default 0, last_accessed_at timestamptz
       );
-      create table source (id int primary key, title text);
+      create table source (
+        id int primary key, title text, uri text, metadata jsonb not null default '{}'::jsonb, owner_id uuid
+      );
       create table text_unit (
         id int primary key, source_id int, ordinal int, section_path text[], char_start int, char_end int,
         text text, content_sha256 text, owner_id uuid, created_at timestamptz not null default now()
+      );
+      create table annotation (
+        id serial primary key, source_id int, text_unit_id int, node_id int, owner_id uuid
       );
       -- The grain the vector index is built on since migration 020. One chunk
       -- per source here, covering that source's single unit, so the expansion
@@ -119,15 +126,24 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     await probe.query(`
       insert into node_revision (node_id, content)
         select g, 'revision body ' || g from generate_series(1, ${ROWS}) g;
-      insert into node (id, current_revision_id, deleted_at, title, summary, slug, type, owner_id)
+      insert into node (id, current_revision_id, deleted_at, title, summary, slug, type, owner_id, metadata)
         select g, g, null, 'node ' || g, 'summary ' || g, 'node-' || g, 'claim',
+               case when g > ${ROWS - SMALL_OWNER_ROWS} then '${SMALL_OWNER}'::uuid else '${LARGE_OWNER}'::uuid end,
+               case when g % 20 = 0 then '{"project":"alpha"}'::jsonb else '{}'::jsonb end
+        from generate_series(1, ${ROWS}) g;
+      insert into source (id, title, uri, metadata, owner_id)
+        select g, 'source ' || g, 'https://example.com/source/' || g,
+               case when g % 20 = 0 then '{"project":"alpha"}'::jsonb else '{}'::jsonb end,
                case when g > ${ROWS - SMALL_OWNER_ROWS} then '${SMALL_OWNER}'::uuid else '${LARGE_OWNER}'::uuid end
         from generate_series(1, ${ROWS}) g;
-      insert into source select g, 'source ' || g from generate_series(1, ${ROWS}) g;
       -- Long enough to clear EMBEDDABLE_TEXT_UNIT, which the chunk expansion
       -- re-applies: a sub-12-character line is junk and is never served.
       insert into text_unit (id, source_id, ordinal, text, content_sha256, owner_id)
         select g, g, 0, 'unit ' || g || ' carries a whole sentence of prose', 'sha' || g,
+               case when g > ${ROWS - SMALL_OWNER_ROWS} then '${SMALL_OWNER}'::uuid else '${LARGE_OWNER}'::uuid end
+        from generate_series(1, ${ROWS}) g;
+      insert into annotation (source_id, text_unit_id, node_id, owner_id)
+        select g, g, g,
                case when g > ${ROWS - SMALL_OWNER_ROWS} then '${SMALL_OWNER}'::uuid else '${LARGE_OWNER}'::uuid end
         from generate_series(1, ${ROWS}) g;
       -- Two clusters, not random vectors: random 384-d vectors are all nearly
@@ -164,7 +180,10 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
       );
       create index text_unit_search_idx on text_unit using gin(to_tsvector('english', text));
       create index node_title_trgm_idx on node using gin (title gin_trgm_ops);
+      create index source_metadata_gin_idx on source using gin (metadata);
+      create index annotation_node_idx on annotation(node_id);
     `);
+    await probe.query(await readFile(new URL("../db/migrations/049_node_metadata_gin.sql", import.meta.url), "utf8"));
     // The trigram indexes come from the migration file itself, so a lexical
     // plan can only pass here if the migration really creates what it needs.
     await probe.query(await readFile(new URL("../db/migrations/015_lexical_indexes.sql", import.meta.url), "utf8"));
@@ -178,7 +197,7 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     await probe.query(await readFile(new URL("../db/migrations/030_text_unit_search_tsv_idx.sql", import.meta.url), "utf8"));
     await probe.query(await readFile(new URL("../db/migrations/031_text_unit_search_tsv_null_idx.sql", import.meta.url), "utf8"));
     await probe.query(`create index text_unit_source_idx on text_unit(source_id, ordinal)`);
-    await probe.query(`analyze node_revision; analyze node; analyze text_unit; analyze text_chunk; analyze source; analyze embedding`);
+    await probe.query(`analyze node_revision; analyze node; analyze text_unit; analyze text_chunk; analyze source; analyze annotation; analyze embedding`);
   };
 
   /**
@@ -390,6 +409,68 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
     // full Index Scan of node_revision_pkey feeding a hash join — no "Seq Scan"
     // in the text, every revision still read. Only the positive check catches it.
     assert.match(plan, /node_revision_content_trgm_idx/, `grep is not using the revision trigram index. Plan:\n${plan}`);
+  });
+
+  it("JSONB @> metadata predicates on node and source are served by their GIN indexes", async () => {
+    const metadataJson = JSON.stringify({ project: "alpha" });
+    const nodePlan = await planOf(`select id from node where metadata @> $1::jsonb`, [metadataJson]);
+    assert.match(nodePlan, /node_metadata_gin_idx/, `node metadata @> stopped using node_metadata_gin_idx. Plan:\n${nodePlan}`);
+    assert.doesNotMatch(nodePlan, /Seq Scan on node\b/, `node metadata @> scanned every node. Plan:\n${nodePlan}`);
+
+    const sourcePlan = await planOf(`select id from source where metadata @> $1::jsonb`, [metadataJson]);
+    assert.match(sourcePlan, /source_metadata_gin_idx/, `source metadata @> stopped using source_metadata_gin_idx. Plan:\n${sourcePlan}`);
+    assert.doesNotMatch(sourcePlan, /Seq Scan on source\b/, `source metadata @> scanned every source. Plan:\n${sourcePlan}`);
+  });
+
+  it("metadata-filtered semantic, lexical, and grep queries keep their index paths", async () => {
+    const vector = await sampleVector();
+    const metadataJson = JSON.stringify({ project: "alpha" });
+
+    // Semantic node & unit arms keep the HNSW index when filtering by JSONB metadata inside the probe.
+    const semNodePlan = await planOf(
+      semanticNodeSearchSql(1, undefined, true),
+      [...nodeParams(vector, SMALL_OWNER), metadataJson],
+    );
+    assert.match(semNodePlan, /Index Scan using embedding_hnsw_idx/, `filtered semantic node probe lost HNSW index. Plan:\n${semNodePlan}`);
+    assert.doesNotMatch(semNodePlan, /Seq Scan on embedding/, `filtered semantic node probe scans embedding. Plan:\n${semNodePlan}`);
+
+    const semUnitPlan = await planOf(
+      semanticUnitSearchSql(undefined, true),
+      [...unitParams(vector, SMALL_OWNER), metadataJson],
+    );
+    assert.match(semUnitPlan, /Index Scan using embedding_hnsw_idx/, `filtered semantic unit probe lost HNSW index. Plan:\n${semUnitPlan}`);
+    assert.doesNotMatch(semUnitPlan, /Seq Scan on embedding/, `filtered semantic unit probe scans embedding. Plan:\n${semUnitPlan}`);
+
+    // Lexical node & unit arms keep their GIN full-text and trigram indexes when metadata-filtered.
+    const lexNodePlan = await planOf(
+      lexicalNodeSearchSql("computed", true),
+      [...lexicalNodeParams("'revis' & 'bodi' & '7'"), metadataJson],
+    );
+    assert.doesNotMatch(lexNodePlan, /Seq Scan on node_revision/, `filtered lexical node search scans revisions. Plan:\n${lexNodePlan}`);
+    assert.doesNotMatch(lexNodePlan, /Seq Scan on node\b/, `filtered lexical node search scans nodes. Plan:\n${lexNodePlan}`);
+    assert.match(lexNodePlan, /revision_content_search_idx/, `filtered lexical node search lost revision FTS index. Plan:\n${lexNodePlan}`);
+
+    const lexUnitPlan = await planOf(
+      lexicalUnitSearchSql("computed", true),
+      [10, "%unit 7%", true, null, "'unit' & '7'", metadataJson],
+    );
+    assert.doesNotMatch(lexUnitPlan, /Seq Scan on text_unit/, `filtered lexical unit search scans text_unit. Plan:\n${lexUnitPlan}`);
+    assert.match(lexUnitPlan, /text_unit_search_idx/, `filtered lexical unit search lost FTS index. Plan:\n${lexUnitPlan}`);
+
+    // Grep node & unit arms keep trigram indexes when metadata-filtered.
+    const grepNodePlan = await planOf(
+      grepNodeSql("~*", true, true),
+      ["body 7", 21, true, null, "%body 7%", metadataJson],
+    );
+    assert.doesNotMatch(grepNodePlan, /Seq Scan on node_revision/, `filtered grepNodeSql scans revisions. Plan:\n${grepNodePlan}`);
+    assert.match(grepNodePlan, /node_revision_content_trgm_idx/, `filtered grepNodeSql lost revision trigram index. Plan:\n${grepNodePlan}`);
+
+    const grepUnitPlan = await planOf(
+      grepUnitSql("~*", true, true),
+      ["unit 7", 21, true, null, "%unit 7%", metadataJson],
+    );
+    assert.doesNotMatch(grepUnitPlan, /Seq Scan on text_unit/, `filtered grepUnitSql scans text_unit. Plan:\n${grepUnitPlan}`);
+    assert.match(grepUnitPlan, /text_unit_text_trgm_idx/, `filtered grepUnitSql lost text_unit trigram index. Plan:\n${grepUnitPlan}`);
   });
 
   // The refresh job's chunk backlog ran in production at 8.2 s mean (116 s max)
