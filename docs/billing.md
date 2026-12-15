@@ -1,6 +1,6 @@
 # Paid plans (hosted service)
 
-Trove is AGPL and free to self-host. A self-hosted instance has no plans: leave
+Trove is MIT-licensed and free to self-host. A self-hosted instance has no plans: leave
 the variables below unset and every account is unlimited. This page is for the
 operator of a hosted deployment, such as mytrove.in.
 

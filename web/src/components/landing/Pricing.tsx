@@ -66,7 +66,7 @@ export function Pricing({ onJoin }: { onJoin: () => void }) {
             <span className="font-display text-[36px] font-medium leading-none tracking-[-0.03em] text-foreground">
               Free
             </span>
-            <span className="font-mono text-[12px] text-muted-foreground">forever · AGPL-3.0</span>
+            <span className="font-mono text-[12px] text-muted-foreground">forever · MIT</span>
           </div>
 
           <p className="mt-3 text-[14px] leading-relaxed text-muted-foreground">

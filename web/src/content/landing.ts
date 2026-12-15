@@ -95,7 +95,7 @@ export const COMPARISON = {
     },
     {
       label: "Open-source & yours to keep",
-      trove: "100% open-source (AGPL-3.0) with self-hosting and 1-click Markdown export for Obsidian",
+      trove: "100% open-source (MIT) with self-hosting and 1-click Markdown export for Obsidian",
       supermemory: "Closed-source backend; full self-hosting gated to enterprise plans",
       mem0: "Open-source core, with graph features kept in managed cloud; no Obsidian export",
     },
@@ -121,7 +121,7 @@ export const FAQ = [
   },
   {
     q: "What is included in Free vs Pro vs Self-host?",
-    a: "Self-hosting is free forever under AGPL-3.0 with unlimited notes, imports, lookups, and memory chat on your own database. Hosted Free ($0, no card required) includes 250 notes, 5 MB of imported text, 1,000 monthly lookups, and 30 AI memory-chat answers. Hosted Pro ($15/month or $144/year) expands limits to 5,000 notes, 250 MB of imported text, 25,000 monthly lookups, and 1,000 memory-chat answers, plus live topic briefs, daily digests, and priority support.",
+    a: "Self-hosting is free forever under the MIT License with unlimited notes, imports, lookups, and memory chat on your own database. Hosted Free ($0, no card required) includes 250 notes, 5 MB of imported text, 1,000 monthly lookups, and 30 AI memory-chat answers. Hosted Pro ($15/month or $144/year) expands limits to 5,000 notes, 250 MB of imported text, 25,000 monthly lookups, and 1,000 memory-chat answers, plus live topic briefs, daily digests, and priority support.",
   },
   {
     q: "Can I export my memory or self-host later?",

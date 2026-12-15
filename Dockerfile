@@ -44,7 +44,7 @@ RUN if [ -n "$POSTHOG_CLI_API_KEY" ] && [ -n "$POSTHOG_CLI_PROJECT_ID" ]; then \
 FROM node:22-slim AS runtime
 LABEL org.opencontainers.image.source="https://github.com/anunay999/trove" \
       org.opencontainers.image.description="Living bitemporal memory graph for AI agents over MCP and HTTP" \
-      org.opencontainers.image.licenses="AGPL-3.0-only"
+      org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build --chown=node:node /app/node_modules ./node_modules

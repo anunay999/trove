@@ -1,7 +1,7 @@
 /**
  * Paid plans for the hosted service.
  *
- * Trove is AGPL and self-hostable, and a self-hosted instance has no plans at
+ * Trove is MIT-licensed and self-hostable, and a self-hosted instance has no plans at
  * all: billing is on only when a payment provider is configured, and with it
  * off every account is unlimited and nothing here runs. docs/billing.md is the
  * operator's guide.

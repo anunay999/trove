@@ -22,7 +22,7 @@ Trove is an open-source MCP memory server: one shared, sourced memory graph that
 - Every fact cites the source text that justifies it, or is visibly marked as agent inference.
 - Beliefs are superseded, never overwritten: history stays queryable ("what did we believe on March 3?").
 - One memory across every agent and client, not a per-tool memory silo.
-- Open source (AGPL-3.0), hosted at mytrove.in or self-hosted.
+- Open source (MIT), hosted at mytrove.in or self-hosted.
 
 ## Operating Context
 

@@ -38,4 +38,4 @@ Please don't open a public issue. See [SECURITY.md](SECURITY.md).
 
 ## License
 
-Trove is licensed under the [GNU AGPL-3.0](LICENSE), and your contributions are made under the same license. Everyone taking part agrees to the [Code of Conduct](CODE_OF_CONDUCT.md).
+Trove is licensed under the [MIT License](LICENSE), and your contributions are made under the same license. Everyone taking part agrees to the [Code of Conduct](CODE_OF_CONDUCT.md).
