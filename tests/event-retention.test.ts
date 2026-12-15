@@ -4,7 +4,13 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { InMemoryGraphStore } from "../src/store.js";
 import { suiteStore, closeStore, isolateDatabase, hasPostgres } from "./helpers.js";
-import { capEventPayload, EVENT_PAYLOAD_MAX_BYTES, isSmokeEvent, WRITE_ACTIONS } from "../src/events.js";
+import {
+  capEventPayload,
+  EVENT_PAYLOAD_MAX_BYTES,
+  isSmokeEvent,
+  setEventRetentionOverrides,
+  WRITE_ACTIONS,
+} from "../src/events.js";
 import type { GraphEvent } from "../src/graphCore.js";
 
 /**
@@ -13,8 +19,8 @@ import type { GraphEvent } from "../src/graphCore.js";
  * Production reached 30,479 rows / 16 MB in two months of ordinary use, 76%
  * of them dead tuples, and it grew on every single write.
  *
- * The lint job now prunes past TROVE_EVENT_RETENTION_DAYS. These pin the
- * horizon, the per-run bound, the environment knobs, and — the part that
+ * The lint job now prunes past EVENT_RETENTION_DAYS (180 days). These pin the
+ * horizon, the per-run bound, the override hooks, and — the part that
  * matters most — that the two readers of the table (the cursor feed and the
  * day/action rollup) still agree with each other after a prune has moved the
  * ground under them.
@@ -81,20 +87,20 @@ async function lintOnce(store: InMemoryGraphStore, tag: string): Promise<{ prune
   return done?.result as { prunedEvents: number };
 }
 
-/** Set an env var for one test and put it back afterwards. */
-function pinEnv(t: { after: (fn: () => void) => void }, name: string, value: string | undefined): void {
-  const previous = process.env[name];
-  if (value === undefined) delete process.env[name];
-  else process.env[name] = value;
+/** Override retention constants for one test and restore defaults afterwards. */
+function pinRetention(
+  t: { after: (fn: () => void) => void },
+  overrides: { retentionDays?: number | null; pruneMaxRows?: number | null },
+): void {
+  setEventRetentionOverrides(overrides);
   t.after(() => {
-    if (previous === undefined) delete process.env[name];
-    else process.env[name] = previous;
+    setEventRetentionOverrides({ retentionDays: null, pruneMaxRows: null });
   });
 }
 
 describe("event retention", () => {
   it("a lint run drops events past the horizon and keeps the ones inside it", async (t) => {
-    pinEnv(t, "TROVE_EVENT_RETENTION_DAYS", "180");
+    pinRetention(t, { retentionDays: 180 });
     const store = storeWithLog([
       syntheticEvent("ancient", 400),
       syntheticEvent("stale", 181),
@@ -113,8 +119,7 @@ describe("event retention", () => {
   });
 
   it("one run never removes more than the per-run cap, and the next run finishes the job", async (t) => {
-    pinEnv(t, "TROVE_EVENT_RETENTION_DAYS", "180");
-    pinEnv(t, "TROVE_EVENT_PRUNE_MAX_ROWS", "3");
+    pinRetention(t, { retentionDays: 180, pruneMaxRows: 3 });
     const store = storeWithLog([0, 1, 2, 3, 4].map((index) => syntheticEvent(`old-${index}`, 200 + index)));
 
     const first = await lintOnce(store, "bounded-a");
@@ -128,14 +133,14 @@ describe("event retention", () => {
     assert.equal(logOf(store).filter((event) => event.id.startsWith("old-")).length, 0);
   });
 
-  it("honours TROVE_EVENT_RETENTION_DAYS, and 0 keeps the whole log", async (t) => {
-    pinEnv(t, "TROVE_EVENT_RETENTION_DAYS", "400");
+  it("honours retention horizon overrides, and 0 keeps the whole log", async (t) => {
+    pinRetention(t, { retentionDays: 400 });
     const wide = storeWithLog([syntheticEvent("old", 200), syntheticEvent("older", 401)]);
     const widened = await lintOnce(wide, "wide");
     assert.equal(widened.prunedEvents, 1, "a 400-day window should only reach the 401-day-old event");
     assert.ok(logOf(wide).some((event) => event.id === "old"), "a widened window still pruned a 200-day-old event");
 
-    pinEnv(t, "TROVE_EVENT_RETENTION_DAYS", "0");
+    pinRetention(t, { retentionDays: 0 });
     const forever = storeWithLog([syntheticEvent("ancient", 4_000)]);
     const untouched = await lintOnce(forever, "disabled");
     assert.equal(untouched.prunedEvents, 0, "retention 0 must disable pruning entirely");
@@ -143,7 +148,7 @@ describe("event retention", () => {
   });
 
   it("the feed and the rollup report exactly the surviving log", async (t) => {
-    pinEnv(t, "TROVE_EVENT_RETENTION_DAYS", "180");
+    pinRetention(t, { retentionDays: 180 });
     const store = storeWithLog([
       syntheticEvent("ancient", 400),
       syntheticEvent("fresh", 2),
@@ -223,7 +228,7 @@ describe("event retention against the live driver", () => {
   it("a lint deletes rows past the horizon, and both readers see only the survivors", {
     skip: hasPostgres() ? false : "postgres only",
   }, async (t) => {
-    pinEnv(t, "TROVE_EVENT_RETENTION_DAYS", "180");
+    pinRetention(t, { retentionDays: 180 });
     const ancient = await insertEvent(400);
     const stale = await insertEvent(181);
     const fresh = await insertEvent(2);
@@ -286,8 +291,7 @@ describe("event retention against the live driver", () => {
   it("one run never deletes more than the per-run cap", {
     skip: hasPostgres() ? false : "postgres only",
   }, async (t) => {
-    pinEnv(t, "TROVE_EVENT_RETENTION_DAYS", "180");
-    pinEnv(t, "TROVE_EVENT_PRUNE_MAX_ROWS", "3");
+    pinRetention(t, { retentionDays: 180, pruneMaxRows: 3 });
     const old = [];
     for (let index = 0; index < 5; index += 1) old.push(await insertEvent(200 + index));
 

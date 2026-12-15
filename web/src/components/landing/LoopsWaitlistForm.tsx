@@ -3,7 +3,6 @@ import { ArrowLeft, ArrowRight, Check, Loader2 } from "lucide-react";
 import { playGlint } from "@/components/bencho/sounds";
 import { posthog } from "@/lib/posthog";
 
-const LOOPS_ENDPOINT = "https://app.loops.so/api/newsletter-form/cmxiq6jm300qm0k2udvu05co1";
 const RATE_LIMIT_KEY = "loops-form-timestamp";
 const RATE_LIMIT_MS = 60_000;
 
@@ -17,8 +16,8 @@ type LoopsWaitlistFormProps = {
 };
 
 /**
- * Waitlist signup backed by Loops (`app.loops.so`), styled in Trove's dark
- * obsidian & emerald token system with client-side 60s rate-limit guard.
+ * Waitlist signup backed by `/v1/waitlist`, styled in Trove's dark obsidian &
+ * emerald token system with client-side 60s rate-limit guard.
  */
 export function LoopsWaitlistForm({ idPrefix, buttonLabel = "Join waitlist" }: LoopsWaitlistFormProps) {
   const [email, setEmail] = useState("");
@@ -53,21 +52,21 @@ export function LoopsWaitlistForm({ idPrefix, buttonLabel = "Join waitlist" }: L
     setErrorMessage("");
 
     try {
-      // Trove's own endpoint first: it records the entry in Loops and pings the
-      // operator to approve it. A deployment without Loops answers 404, and the
-      // form posts to the Loops form endpoint directly as before.
-      let res = await fetch("/v1/waitlist", {
+      const res = await fetch("/v1/waitlist", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: trimmed }),
       });
+
       if (res.status === 404) {
-        const body = `userGroup=&mailingLists=&email=${encodeURIComponent(trimmed)}`;
-        res = await fetch(LOOPS_ENDPOINT, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body,
-        });
+        try {
+          window.localStorage.removeItem(RATE_LIMIT_KEY);
+        } catch {
+          // Ignore storage errors.
+        }
+        setStatus("error");
+        setErrorMessage("Waitlist signup is not configured on this instance.");
+        return;
       }
 
       if (res.ok) {

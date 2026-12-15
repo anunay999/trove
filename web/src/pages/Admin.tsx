@@ -11,6 +11,7 @@ import {
   type PlanSummary,
 } from "@/lib/api";
 import { switchToUser } from "@/components/UserSwitcher";
+import { getRuntimeConfig } from "@/lib/runtimeConfig";
 import {
   Select,
   SelectContent,
@@ -88,6 +89,10 @@ function PlanLimitsEditor() {
   useEffect(() => {
     fetchAdminBillingPlans()
       .then((res) => {
+        if (res.enabled === false) {
+          setPlans([]);
+          return;
+        }
         setPlans(res.plans);
         const next: Record<string, PlanDraft> = {};
         for (const p of res.plans) next[p.id] = draftFromPlan(p);
@@ -209,6 +214,7 @@ function PlanLimitsEditor() {
 }
 
 export function Admin({ selfClerkUserId }: { selfClerkUserId?: string }) {
+  const { billingEnabled } = getRuntimeConfig();
   const [users, setUsers] = useState<AppUser[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -276,10 +282,12 @@ export function Admin({ selfClerkUserId }: { selfClerkUserId?: string }) {
     <div>
       <h2 className="font-display text-xl font-medium tracking-[-0.025em]">Admin</h2>
       <p className="mt-1.5 max-w-[65ch] text-[13px] leading-relaxed text-muted-foreground">
-        Adjust plan limits live without redeploying, manage member access, or inspect any active account with View as.
+        {billingEnabled
+          ? "Adjust plan limits live without redeploying, manage member access, or inspect any active account with View as."
+          : "Manage member access or inspect any active account with View as."}
       </p>
 
-      <PlanLimitsEditor />
+      {billingEnabled ? <PlanLimitsEditor /> : null}
 
       <section className="mt-10 border-t pt-6">
         <div className="flex items-baseline justify-between gap-4">

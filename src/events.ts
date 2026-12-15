@@ -14,6 +14,27 @@ export function isSmokeEvent(event: Pick<GraphEvent, "actorHandle" | "actorId" |
     (event.interfaceId ?? "").endsWith("-smoke");
 }
 
+/** Default audit-event retention horizon in days. */
+export const EVENT_RETENTION_DAYS = 180;
+
+/** Default ceiling on how many event rows one prune run removes. */
+export const EVENT_PRUNE_MAX_ROWS = 20_000;
+
+let retentionDaysOverride: number | null = null;
+let pruneMaxRowsOverride: number | null = null;
+
+/**
+ * Test seam: override the event-retention horizon or per-run prune cap in
+ * process without environment variables. Pass `null` to restore defaults.
+ */
+export function setEventRetentionOverrides(overrides: {
+  retentionDays?: number | null;
+  pruneMaxRows?: number | null;
+}): void {
+  if (overrides.retentionDays !== undefined) retentionDaysOverride = overrides.retentionDays;
+  if (overrides.pruneMaxRows !== undefined) pruneMaxRowsOverride = overrides.pruneMaxRows;
+}
+
 /**
  * How long an audit event stays in `graph_event`, in days.
  *
@@ -22,12 +43,11 @@ export function isSmokeEvent(event: Pick<GraphEvent, "actorHandle" | "actorId" |
  * Six months answers "who changed this, and when" for anything anybody
  * actually asks, and the dashboard's rollups only ever draw the recent past.
  *
- * 0 disables pruning entirely -- for an operator who wants the whole history
- * kept, and for tests that assert nothing is removed.
+ * 0 disables pruning entirely -- for tests that assert nothing is removed.
  */
-export function eventRetentionDays(): number {
-  const parsed = Number(process.env.TROVE_EVENT_RETENTION_DAYS);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 180;
+export function eventRetentionDays(override?: number): number {
+  const candidate = override ?? retentionDaysOverride ?? EVENT_RETENTION_DAYS;
+  return Number.isFinite(candidate) && candidate >= 0 ? Math.floor(candidate) : EVENT_RETENTION_DAYS;
 }
 
 /**
@@ -38,9 +58,9 @@ export function eventRetentionDays(): number {
  * ~500 events a day), so the cap only bites on catch-up runs, and lint runs
  * often enough to drain the backlog over a few of them.
  */
-export function eventPruneMaxRows(): number {
-  const parsed = Number(process.env.TROVE_EVENT_PRUNE_MAX_ROWS);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 20_000;
+export function eventPruneMaxRows(override?: number): number {
+  const candidate = override ?? pruneMaxRowsOverride ?? EVENT_PRUNE_MAX_ROWS;
+  return Number.isFinite(candidate) && candidate > 0 ? Math.floor(candidate) : EVENT_PRUNE_MAX_ROWS;
 }
 
 /** Rows per delete statement inside one prune run; the cap above bounds the run. */

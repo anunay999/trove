@@ -179,7 +179,7 @@ Agents should prefer resources for read-only context and tools for operations th
 
 ## Skills
 
-The server speaks the MCP Skills extension (SEP-2640, `io.modelcontextprotocol/skills`, SDK 2.4 `ext/skills`, marked experimental upstream). The catalog is the repo's `skills/` folder (override with `TROVE_SKILLS_DIR`), loaded once at startup — the same files behind `npx skills add`, `/skills/<name>.md` and the `trove-curate` prompt, so the copies cannot drift.
+The server speaks the MCP Skills extension (SEP-2640, `io.modelcontextprotocol/skills`, SDK 2.4 `ext/skills`, marked experimental upstream). The catalog is the repo's `skills/` folder, loaded once at startup — the same files behind `npx skills add`, `/skills/<name>.md` and the `trove-curate` prompt, so the copies cannot drift.
 
 - `skills/list` — one entry per skill: `skill://<name>/SKILL.md`, its frontmatter, and each file's size and SHA-256 digest.
 - `skills/get` and `resources/read` on `skill://<name>/SKILL.md` — the file verbatim.

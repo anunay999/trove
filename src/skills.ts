@@ -44,7 +44,10 @@ function parseFrontmatter(raw: string): { name: string | undefined; description:
   return { name: fields.name, description: fields.description, body: raw.slice(match[0].length).trim() };
 }
 
-function loadSkills(directory: string): Map<string, Skill> {
+const DEFAULT_SKILLS_DIR = "skills";
+
+export function loadSkills(dir?: string): Map<string, Skill> {
+  const directory = skillsDirectory(dir);
   const skills = new Map<string, Skill>();
   let entries: string[];
   try {
@@ -74,12 +77,12 @@ function loadSkills(directory: string): Map<string, Skill> {
 
 let cache: { directory: string; skills: Map<string, Skill> } | null = null;
 
-function skillsDirectory(): string {
-  return resolve(process.env.TROVE_SKILLS_DIR ?? "skills");
+function skillsDirectory(dir?: string): string {
+  return resolve(dir ?? DEFAULT_SKILLS_DIR);
 }
 
-function skills(): Map<string, Skill> {
-  const directory = skillsDirectory();
+function skills(dir?: string): Map<string, Skill> {
+  const directory = skillsDirectory(dir);
   if (!cache || cache.directory !== directory) cache = { directory, skills: loadSkills(directory) };
   return cache.skills;
 }
@@ -90,9 +93,9 @@ function skills(): Map<string, Skill> {
  * every per-request server. Null when the folder cannot be read, so a missing
  * directory degrades to "no skills" exactly as the routes above do.
  */
-export async function loadMcpSkillCatalog(): Promise<SkillCatalog | null> {
+export async function loadMcpSkillCatalog(dir?: string): Promise<SkillCatalog | null> {
   try {
-    return await loadSkillCatalog(skillsDirectory(), {
+    return await loadSkillCatalog(skillsDirectory(dir), {
       // Identical for every caller and public at /skills/*.md already.
       cacheHint: { ttlMs: 3_600_000, cacheScope: "public" },
       onWarning: (warning) => console.warn(`[skills] ${warning.path}: ${warning.message}`),
@@ -319,17 +322,17 @@ export function resetSkillsCache(): void {
   cache = null;
 }
 
-export function listSkills(): Skill[] {
-  return [...skills().values()];
+export function listSkills(dir?: string): Skill[] {
+  return [...skills(dir).values()];
 }
 
-export function getSkill(name: string): Skill | null {
+export function getSkill(name: string, dir?: string): Skill | null {
   if (!SKILL_NAME.test(name)) return null;
-  return skills().get(name) ?? null;
+  return skills(dir).get(name) ?? null;
 }
 
 /** `GET /skills.md`: one line per skill, plus how to install and where the raw files are. */
-export function skillsIndexMarkdown(baseUrl: string): string {
+export function skillsIndexMarkdown(baseUrl: string, dir?: string): string {
   const base = baseUrl.replace(/\/+$/, "");
   const lines = [
     "# Trove skills",
@@ -346,7 +349,7 @@ export function skillsIndexMarkdown(baseUrl: string): string {
     "Or point an agent at a single file:",
     "",
   ];
-  for (const skill of listSkills()) {
+  for (const skill of listSkills(dir)) {
     lines.push(`- [${skill.name}](${base}/skills/${skill.name}.md) — ${skill.description}`);
   }
   lines.push(
@@ -361,7 +364,7 @@ export function skillsIndexMarkdown(baseUrl: string): string {
 const DOCS = "https://raw.githubusercontent.com/anunay999/trove/main/docs";
 
 /** `GET /llms.txt`: the llms.txt convention, pointing at the MCP endpoint, docs and skills. */
-export function llmsTxt(baseUrl: string): string {
+export function llmsTxt(baseUrl: string, dir?: string): string {
   const base = baseUrl.replace(/\/+$/, "");
   const lines = [
     "# Trove",
@@ -384,7 +387,7 @@ export function llmsTxt(baseUrl: string): string {
     "## Skills",
     "",
   ];
-  for (const skill of listSkills()) {
+  for (const skill of listSkills(dir)) {
     lines.push(`- [${skill.name}](${base}/skills/${skill.name}.md): ${skill.description}`);
   }
   lines.push(

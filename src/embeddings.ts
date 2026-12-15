@@ -7,22 +7,31 @@ export type EmbeddingProvider = {
   embed(input: string[]): Promise<number[][]>;
 };
 
+export const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
+export const EMBEDDING_DIMENSIONS = 1536;
+const DEFAULT_EMBEDDING_BASE_URL = "https://api.openai.com/v1";
+
 export function createEmbeddingProviderFromEnv(): EmbeddingProvider | null {
   const provider = process.env.TROVE_EMBEDDING_PROVIDER?.trim().toLowerCase();
-  if (!provider || provider === "none") return null;
+  if (provider === "none") return null;
   if (provider === "fake") return new FakeEmbeddingProvider();
-  // Anything but openai/fake leaves semantic search disabled rather than
+  // Anything other than unset or "openai" leaves semantic search disabled rather than
   // crashing callers that probe for a provider.
-  if (provider !== "openai") return null;
+  if (provider && provider !== "openai") return null;
 
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  const dedicatedApiKey = process.env.TROVE_EMBEDDING_API_KEY?.trim();
+  const apiKey = dedicatedApiKey || process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) return null;
+
+  const baseUrl =
+    process.env.TROVE_EMBEDDING_BASE_URL?.trim()
+    || (dedicatedApiKey ? DEFAULT_EMBEDDING_BASE_URL : process.env.OPENAI_BASE_URL?.trim() || DEFAULT_EMBEDDING_BASE_URL);
 
   return new OpenAiEmbeddingProvider({
     apiKey,
-    baseUrl: process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1",
-    model: process.env.TROVE_EMBEDDING_MODEL ?? "text-embedding-3-small",
-    dimensions: Number(process.env.TROVE_EMBEDDING_DIMENSIONS ?? "1536"),
+    baseUrl,
+    model: DEFAULT_EMBEDDING_MODEL,
+    dimensions: EMBEDDING_DIMENSIONS,
   });
 }
 
@@ -67,7 +76,7 @@ export function cosineSimilarity(left: number[], right: number[]): number {
  */
 export class FakeEmbeddingProvider implements EmbeddingProvider {
   readonly model = "fake";
-  readonly dimensions = 1536;
+  readonly dimensions = EMBEDDING_DIMENSIONS;
   private readonly tokenVectors = new Map<string, number[]>();
 
   async embed(input: string[]): Promise<number[][]> {
@@ -142,8 +151,8 @@ class OpenAiEmbeddingProvider implements EmbeddingProvider {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.model = options.model;
     this.dimensions = options.dimensions;
-    if (this.dimensions !== 1536) {
-      throw new Error("Trove embedding table currently requires 1536-dimensional vectors.");
+    if (this.dimensions !== EMBEDDING_DIMENSIONS) {
+      throw new Error(`Trove embedding table currently requires ${EMBEDDING_DIMENSIONS}-dimensional vectors.`);
     }
   }
 

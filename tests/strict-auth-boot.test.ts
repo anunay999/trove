@@ -78,6 +78,13 @@ describe("assertStrictProductionConfig", () => {
         CLERK_PUBLISHABLE_KEY: "pk_live_example",
       }),
     );
+    assert.doesNotThrow(() =>
+      assertStrictProductionConfig({
+        NODE_ENV: "production",
+        VITE_CLERK_PUBLISHABLE_KEY: "pk_live_vite_fallback",
+      }),
+    );
+    assert.equal(resolveAuthMode({ VITE_CLERK_PUBLISHABLE_KEY: "pk_live_vite_fallback" }), "clerk");
   });
 
   it("passes in non-production environments without auth configured", () => {
@@ -93,14 +100,17 @@ describe("requireAuthFromHeaders with Clerk-only configuration", () => {
   let savedTokens: string | undefined;
   let savedClerkSecret: string | undefined;
   let savedClerkPub: string | undefined;
+  let savedViteClerkPub: string | undefined;
 
   beforeEach(() => {
     savedTokens = process.env.TROVE_SERVICE_TOKENS;
     savedClerkSecret = process.env.CLERK_SECRET_KEY;
     savedClerkPub = process.env.CLERK_PUBLISHABLE_KEY;
+    savedViteClerkPub = process.env.VITE_CLERK_PUBLISHABLE_KEY;
     delete process.env.TROVE_SERVICE_TOKENS;
     delete process.env.CLERK_SECRET_KEY;
     delete process.env.CLERK_PUBLISHABLE_KEY;
+    delete process.env.VITE_CLERK_PUBLISHABLE_KEY;
   });
 
   afterEach(() => {
@@ -110,6 +120,8 @@ describe("requireAuthFromHeaders with Clerk-only configuration", () => {
     else process.env.CLERK_SECRET_KEY = savedClerkSecret;
     if (savedClerkPub === undefined) delete process.env.CLERK_PUBLISHABLE_KEY;
     else process.env.CLERK_PUBLISHABLE_KEY = savedClerkPub;
+    if (savedViteClerkPub === undefined) delete process.env.VITE_CLERK_PUBLISHABLE_KEY;
+    else process.env.VITE_CLERK_PUBLISHABLE_KEY = savedViteClerkPub;
   });
 
   it("does not silently grant local-dev superuser when Clerk is configured without service tokens", async () => {
@@ -157,14 +169,17 @@ describe("createApp modular routers (in-process with InMemoryGraphStore)", () =>
   let savedTokens: string | undefined;
   let savedClerkSecret: string | undefined;
   let savedClerkPub: string | undefined;
+  let savedViteClerkPub: string | undefined;
 
   beforeEach(() => {
     savedTokens = process.env.TROVE_SERVICE_TOKENS;
     savedClerkSecret = process.env.CLERK_SECRET_KEY;
     savedClerkPub = process.env.CLERK_PUBLISHABLE_KEY;
+    savedViteClerkPub = process.env.VITE_CLERK_PUBLISHABLE_KEY;
     delete process.env.TROVE_SERVICE_TOKENS;
     delete process.env.CLERK_SECRET_KEY;
     delete process.env.CLERK_PUBLISHABLE_KEY;
+    delete process.env.VITE_CLERK_PUBLISHABLE_KEY;
   });
 
   afterEach(() => {
@@ -174,6 +189,8 @@ describe("createApp modular routers (in-process with InMemoryGraphStore)", () =>
     else process.env.CLERK_SECRET_KEY = savedClerkSecret;
     if (savedClerkPub === undefined) delete process.env.CLERK_PUBLISHABLE_KEY;
     else process.env.CLERK_PUBLISHABLE_KEY = savedClerkPub;
+    if (savedViteClerkPub === undefined) delete process.env.VITE_CLERK_PUBLISHABLE_KEY;
+    else process.env.VITE_CLERK_PUBLISHABLE_KEY = savedViteClerkPub;
   });
 
   it("serves health, ready, memory CRUD, and graph skeleton routes without opening a socket", async () => {

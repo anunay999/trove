@@ -3,13 +3,20 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getSkill, listSkills, llmsTxt, loadMcpSkillCatalog, resetSkillsCache, skillsIndexMarkdown } from "../src/skills.js";
+import {
+  getSkill,
+  listSkills,
+  llmsTxt,
+  loadMcpSkillCatalog,
+  loadSkills,
+  resetSkillsCache,
+  skillsIndexMarkdown,
+} from "../src/skills.js";
 import { InMemoryGraphStore } from "../src/store.js";
 import { createTroveMcpServer } from "../src/mcpTools.js";
 
 describe("skills: the repo's own skills directory", () => {
   before(() => {
-    delete process.env.TROVE_SKILLS_DIR;
     resetSkillsCache();
   });
 
@@ -62,29 +69,28 @@ describe("skills: an arbitrary directory", () => {
     writeFileSync(join(directory, "no-frontmatter", "SKILL.md"), "# bare\n\nJust a body.\n");
     mkdirSync(join(directory, "Not_Valid"));
     writeFileSync(join(directory, "Not_Valid", "SKILL.md"), "ignored\n");
-    process.env.TROVE_SKILLS_DIR = directory;
     resetSkillsCache();
   });
 
   after(() => {
-    delete process.env.TROVE_SKILLS_DIR;
     resetSkillsCache();
     rmSync(directory, { recursive: true, force: true });
   });
 
   it("parses frontmatter, tolerates its absence, and skips invalid names", () => {
-    const names = listSkills().map((skill) => skill.name);
+    const loaded = loadSkills(directory);
+    assert.deepEqual([...loaded.keys()], ["alpha", "no-frontmatter"]);
+    const names = listSkills(directory).map((skill) => skill.name);
     assert.deepEqual(names, ["alpha", "no-frontmatter"]);
-    assert.equal(getSkill("alpha")?.description, "First one.");
-    assert.equal(getSkill("alpha")?.body, "# alpha\n\nBody.");
-    assert.equal(getSkill("no-frontmatter")?.body.trim(), "# bare\n\nJust a body.");
-    assert.equal(getSkill("Not_Valid"), null);
+    assert.equal(getSkill("alpha", directory)?.description, "First one.");
+    assert.equal(getSkill("alpha", directory)?.body, "# alpha\n\nBody.");
+    assert.equal(getSkill("no-frontmatter", directory)?.body.trim(), "# bare\n\nJust a body.");
+    assert.equal(getSkill("Not_Valid", directory), null);
   });
 });
 
 describe("skills: the MCP Skills extension catalog", () => {
   before(() => {
-    delete process.env.TROVE_SKILLS_DIR;
     resetSkillsCache();
   });
 
@@ -104,11 +110,6 @@ describe("skills: the MCP Skills extension catalog", () => {
   });
 
   it("degrades to no catalog when the folder is missing", async () => {
-    process.env.TROVE_SKILLS_DIR = join(tmpdir(), "trove-skills-does-not-exist");
-    try {
-      assert.equal(await loadMcpSkillCatalog(), null);
-    } finally {
-      delete process.env.TROVE_SKILLS_DIR;
-    }
+    assert.equal(await loadMcpSkillCatalog(join(tmpdir(), "trove-skills-does-not-exist")), null);
   });
 });

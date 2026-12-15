@@ -70,11 +70,11 @@ export function reciprocalRankFusion<T extends { id: string }>(...lists: T[][]):
     .map((entry) => entry.item);
 }
 
+export const DEFAULT_SEMANTIC_MAX_DISTANCE = 0.55;
+
 export function maxSemanticDistanceFor(input: SearchInput): number {
   if (typeof input.maxSemanticDistance === "number" && Number.isFinite(input.maxSemanticDistance)) {
     return input.maxSemanticDistance;
   }
-  const fromEnv = Number(process.env.TROVE_SEMANTIC_MAX_DISTANCE);
-  if (process.env.TROVE_SEMANTIC_MAX_DISTANCE && Number.isFinite(fromEnv)) return fromEnv;
-  return 0.55;
+  return DEFAULT_SEMANTIC_MAX_DISTANCE;
 }

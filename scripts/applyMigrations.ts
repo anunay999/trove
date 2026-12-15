@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,11 +125,24 @@ function isDirectExecution(): boolean {
   }
 }
 
-if (isDirectExecution()) {
-  try {
-    process.loadEnvFile(new URL("../.env", import.meta.url).pathname);
-  } catch {
-    // .env is optional; real environment variables always win.
+function loadOptionalEnvFile(): void {
+  const candidates = [
+    fileURLToPath(new URL("../.env", import.meta.url)),
+    fileURLToPath(new URL("../../.env", import.meta.url)),
+    resolve(process.cwd(), ".env"),
+  ];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    try {
+      process.loadEnvFile(candidate);
+    } catch {
+      // .env is optional; real environment variables always win.
+    }
+    return;
   }
+}
+
+if (isDirectExecution()) {
+  loadOptionalEnvFile();
   await runStartupMigrations();
 }

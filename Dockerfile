@@ -12,13 +12,14 @@ RUN npm prune --omit=dev
 
 FROM node:22-slim AS web
 WORKDIR /app/web
-# Vite inlines these at build time; Railway passes service variables as build args.
+# CLERK_PUBLISHABLE_KEY and POSTHOG_PROJECT_TOKEN are served at runtime via
+# GET /v1/config, so prebuilt images need no rebuild to configure them.
+# Optional build-time fallbacks kept for existing Railway deployments passing
+# legacy VITE_* service variables as build args.
 ARG VITE_CLERK_PUBLISHABLE_KEY
 ENV VITE_CLERK_PUBLISHABLE_KEY=$VITE_CLERK_PUBLISHABLE_KEY
 ARG VITE_POSTHOG_PROJECT_TOKEN
 ENV VITE_POSTHOG_PROJECT_TOKEN=$VITE_POSTHOG_PROJECT_TOKEN
-ARG VITE_POSTHOG_HOST
-ENV VITE_POSTHOG_HOST=$VITE_POSTHOG_HOST
 # Optional PostHog source-map upload during the production build so the shipped
 # JS chunks carry matching chunkId metadata and .map files are stripped before runtime.
 ARG POSTHOG_CLI_API_KEY

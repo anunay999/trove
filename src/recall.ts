@@ -6,7 +6,6 @@ import {
   recallInputSchema,
   type TextUnit,
 } from "./contracts.js";
-import { featureEnabled } from "./flags.js";
 import type {
   GraphOperationContext,
   GraphStore,
@@ -51,11 +50,6 @@ export function activationScore(node: GraphNode, nowMs: number): number {
 const TEMPORAL_SCOPE_WEIGHT = 0.25;
 /** Candidates with no dated evidence either way sit between a hit and a miss. */
 const TEMPORAL_NEUTRAL_AFFINITY = 0.5;
-
-/** Query-side temporal scoping is on by default; set TROVE_TEMPORAL_SCOPE=0/off/false to fall back to present-day recall. */
-export function temporalScopeEnabled(): boolean {
-  return featureEnabled(process.env.TROVE_TEMPORAL_SCOPE);
-}
 
 /**
  * Reweight — never filter — the ranked candidates by how well each fits the
@@ -297,6 +291,8 @@ export type RecallUtilityCounts = Map<string, UtilityCounts>;
 
 export type RecallOptions = {
   reranker?: Reranker | null;
+  rerankTimeoutMs?: number;
+  temporalScope?: boolean;
   onTrace?: RecallTrace;
   utilityCounts?: RecallUtilityCounts | null;
   loadUtilityCounts?: (
@@ -371,7 +367,7 @@ async function performRecallInner(
   // day pack. parseTemporalScope reads the date out of the query text and
   // returns nothing whenever the reading is ambiguous, so a query with no
   // temporal words takes exactly the path it took before.
-  const temporal = temporalScopeEnabled()
+  const temporal = (options.temporalScope ?? true)
     ? parseTemporalScope(input.query)
     : { scope: null, query: input.query };
   // The lexical arm ANDs every term: a month name that appears in no note
@@ -517,10 +513,14 @@ async function performRecallInner(
   // what packing consumes is the order, not the number.
   const reranker = options.reranker ?? null;
   const rerankHead = blended.slice(0, RERANK_MAX_CANDIDATES);
-  const rerankScores = await rerankCandidates(reranker, {
-    query: input.query,
-    candidates: rerankHead.map((candidate) => toRerankCandidate(candidate.node)),
-  });
+  const rerankScores = await rerankCandidates(
+    reranker,
+    {
+      query: input.query,
+      candidates: rerankHead.map((candidate) => toRerankCandidate(candidate.node)),
+    },
+    options.rerankTimeoutMs !== undefined ? { timeoutMs: options.rerankTimeoutMs } : {},
+  );
   let scored: Scored[] = rerankScores
     ? [
       ...rerankHead

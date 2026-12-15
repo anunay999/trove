@@ -453,25 +453,18 @@ describe("reconcile: distance gate (backlog #27)", () => {
   });
 
   it("the per-owner budget leaves overflow unjudged, flagged, and still succeeds", async () => {
-    const saved = process.env.TROVE_RECONCILE_JUDGE_BUDGET;
-    process.env.TROVE_RECONCILE_JUDGE_BUDGET = "1";
     const ownerId = `budget-test-${Date.now()}`;
-    try {
-      const store = stubStore([{ ...fakeNode("near", "Near neighbour"), distance: 0.1 }]);
-      const judge: ReconcileJudge = async ({ candidates }) =>
-        candidates.map(() => ({ verdict: "related", confidence: 0.5, reason: "ok" }));
+    const store = stubStore([{ ...fakeNode("near", "Near neighbour"), distance: 0.1 }]);
+    const judge: ReconcileJudge = async ({ candidates }) =>
+      candidates.map(() => ({ verdict: "related", confidence: 0.5, reason: "ok" }));
 
-      const first = await performReconcileNode(store, { nodeId: "new-node", ownerId }, judge);
-      assert.equal(first.judgeCalls, 1, "the first write consumes the single budgeted call");
+    const first = await performReconcileNode(store, { nodeId: "new-node", ownerId, judgeBudget: 1 }, judge);
+    assert.equal(first.judgeCalls, 1, "the first write consumes the single budgeted call");
 
-      const second = await performReconcileNode(store, { nodeId: "new-node", ownerId }, judge);
-      assert.equal(second.judgeCalls, 0, "the second write is over budget");
-      assert.equal(second.candidates[0]?.via, "budget");
-      assert.ok(second.flags.some((flag) => flag.code === "judge_budget_exceeded"));
-    } finally {
-      if (saved === undefined) delete process.env.TROVE_RECONCILE_JUDGE_BUDGET;
-      else process.env.TROVE_RECONCILE_JUDGE_BUDGET = saved;
-    }
+    const second = await performReconcileNode(store, { nodeId: "new-node", ownerId, judgeBudget: 1 }, judge);
+    assert.equal(second.judgeCalls, 0, "the second write is over budget");
+    assert.equal(second.candidates[0]?.via, "budget");
+    assert.ok(second.flags.some((flag) => flag.code === "judge_budget_exceeded"));
   });
 });
 

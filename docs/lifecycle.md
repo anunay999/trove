@@ -72,14 +72,6 @@ Kept current on every event and by the daily pass:
 `agentConnected` is set by the daily pass, which runs every 6 hours, so it is
 fresh by the time onboarding branches after one day.
 
-## Transactional IDs: leave them unset
-
-`src/loops.ts` can send a published Loops transactional email directly when a
-`LOOPS_TX_*_ID` variable is set. When it is, the matching event is **not** sent,
-so workflows 3, 4, 5 and 13 would never start. With the workflows above, leave
-`LOOPS_TX_WAITLIST_APPROVED_ID`, `LOOPS_TX_WELCOME_ID`,
-`LOOPS_TX_PLAN_UPGRADED_ID` and `LOOPS_TX_WEEKLY_DIGEST_ID` unset.
-
 ## Slack pings
 
 With `TROVE_SLACK_WEBHOOK_URL` set, the operator gets a message for:

@@ -121,7 +121,6 @@ describe("recall reranker", () => {
         OPENROUTER_API_KEY: "or-cheap",
         OPENAI_API_KEY: "sk-embeddings",
         OPENAI_BASE_URL: undefined,
-        TROVE_RECALL_RERANK_MODEL: undefined,
       }, () => createRecallRerankerFromEnv());
       assert.ok(cheap);
       await cheap({ query: "q", candidates: [candidate("a")] });
@@ -131,7 +130,6 @@ describe("recall reranker", () => {
         OPENROUTER_API_KEY: undefined,
         OPENAI_API_KEY: "sk-embeddings",
         OPENAI_BASE_URL: undefined,
-        TROVE_RECALL_RERANK_MODEL: undefined,
       }, () => createRecallRerankerFromEnv());
       assert.ok(openai);
       await openai({ query: "q", candidates: [candidate("a")] });

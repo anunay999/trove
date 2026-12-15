@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import pg from "pg";
+import { ActivationBuffer, type ActivationBump } from "../src/activation.js";
 import { closeStore, hasPostgres, isolateDatabase, suiteStore } from "./helpers.js";
 
 /**
@@ -14,10 +15,6 @@ import { closeStore, hasPostgres, isolateDatabase, suiteStore } from "./helpers.
  * moved — a read still counts, a projection still does not, counts still add
  * up, and a shutdown still writes what it buffered.
  */
-
-// A long window so nothing drains behind the assertions; every drain in this
-// file is explicit. Must be set before the store is constructed.
-process.env.TROVE_ACTIVATION_FLUSH_MS = "60000";
 
 // Count activation statements the way repro-eval R15 does: wrap the pool, look
 // at the SQL. Node runs each test file in its own process, so the patch is
@@ -39,6 +36,14 @@ const originalQuery = pg.Pool.prototype.query;
 
 await isolateDatabase("activation");
 const { store, context, stamp } = suiteStore("activation");
+
+function setLongFlushWindow(target: unknown): void {
+  const buffer = (target as { activation?: ActivationBuffer }).activation;
+  buffer?.setWindowMs(60_000);
+}
+// A long window so nothing drains behind the assertions; every drain in this
+// file is explicit.
+setLongFlushWindow(store);
 
 type Flushable = { flushActivation: () => Promise<void> };
 const flush = (): Promise<void> => (store as unknown as Flushable).flushActivation();
@@ -100,6 +105,25 @@ describe("activation semantics (both drivers)", () => {
     const settled = await store.read({ nodeId }, context, { trackAccess: false });
     assert.ok(settled?.lastAccessedAt, "the flush must persist the stamp");
   });
+  it("ActivationBuffer respects windowMs option without env vars", async () => {
+    const flushed: ActivationBump[][] = [];
+    const buffer = new ActivationBuffer(async (bumps) => {
+      flushed.push(bumps);
+    }, { windowMs: 60_000 });
+    try {
+      buffer.bump("n1");
+      buffer.bump("n1");
+      buffer.bump("n2");
+      assert.equal(flushed.length, 0, "bumps must stay buffered inside windowMs");
+      await buffer.flush();
+      assert.equal(flushed.length, 1);
+      assert.equal(flushed[0]?.length, 2);
+      assert.equal(flushed[0]?.find((b) => b.nodeId === "n1")?.count, 2);
+      assert.equal(flushed[0]?.find((b) => b.nodeId === "n2")?.count, 1);
+    } finally {
+      await buffer.close();
+    }
+  });
 });
 
 describe("activation batching (postgres)", { skip: hasPostgres() ? false : "requires a Postgres DATABASE_URL" }, () => {
@@ -147,6 +171,7 @@ describe("activation batching (postgres)", { skip: hasPostgres() ? false : "requ
 
   it("close() flushes what is buffered, so shutdown loses nothing", async () => {
     const { store: shortLived, context: shortContext } = suiteStore("activation-shutdown");
+    setLongFlushWindow(shortLived);
     const node = await shortLived.capture({
       title: `Activation shutdown ${stamp}`,
       type: "claim",

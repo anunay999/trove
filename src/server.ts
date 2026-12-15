@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -355,6 +355,8 @@ export type CreateAppDeps = {
   policyStore?: WorkspacePolicyStore;
   receiptStore?: RecallReceiptStore;
   graduatedSkillStore?: GraduatedSkillStore;
+  clerkPublishableKey?: string | null;
+  posthogToken?: string | null;
   onMcpHandler?: (handler: ReturnType<typeof createMcpHandler>) => void;
 };
 
@@ -431,8 +433,9 @@ export function createApp(deps: CreateAppDeps): Hono {
       rateLimiter.assertAllowed(bucket, `ip:${headers ? clientIpFromHeaders(headers) : "unknown"}`);
       return;
     }
-    // Only rate-limit signed-in hosted accounts; admins and self-hosted/service callers pass.
-    if (!auth?.identity || auth.identity.role === "admin") return;
+    // Only rate-limit signed-in hosted accounts when billing is active;
+    // admins and self-hosted/service callers pass without SaaS throttling.
+    if (!billingStore || !auth?.identity || auth.identity.role === "admin") return;
     rateLimiter.assertAllowed(bucket, `user:${auth.identity.userId}`);
   }
 
@@ -785,6 +788,29 @@ const serveProtectedResourceMetadata = (context: HonoContext) => {
 };
 app.get("/.well-known/oauth-protected-resource", serveProtectedResourceMetadata);
 app.get("/.well-known/oauth-protected-resource/mcp", serveProtectedResourceMetadata);
+
+// Runtime frontend configuration for the web app (unauthenticated, never cached).
+// Enables a single prebuilt image to configure Clerk, billing, org creation, and
+// PostHog purely from runtime environment variables.
+app.get("/v1/config", (context) => {
+  const clerkPublishableKey =
+    (deps.clerkPublishableKey !== undefined
+      ? deps.clerkPublishableKey
+      : (process.env.CLERK_PUBLISHABLE_KEY?.trim() || process.env.VITE_CLERK_PUBLISHABLE_KEY?.trim())) || null;
+  const posthogToken =
+    (deps.posthogToken !== undefined
+      ? deps.posthogToken
+      : (process.env.POSTHOG_PROJECT_TOKEN?.trim() || process.env.VITE_POSTHOG_PROJECT_TOKEN?.trim())) || null;
+  const billingEnabled = billingStore !== null;
+  context.header("Cache-Control", "no-store");
+  return context.json({
+    clerkPublishableKey,
+    billingEnabled,
+    posthogToken,
+    allowOrgCreation: !billingEnabled,
+    selfHosted: !billingEnabled,
+  });
+});
 
 app.all("/mcp", async (context) => {
   try {
@@ -1942,8 +1968,17 @@ app.get("/v1/admin/billing/plans", async (context) => {
   if (auth instanceof Response) return auth;
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
-  const plans = billingStore ? await billingStore.plans({ fresh: true }) : PLANS;
+  if (!billingStore) {
+    return context.json({
+      enabled: false,
+      plans: [],
+      foundingEndsAt: FOUNDING_ENDS_AT,
+      foundingPriceUsdMonthly: FOUNDING_PRICE_USD_MONTHLY,
+    });
+  }
+  const plans = await billingStore.plans({ fresh: true });
   return context.json({
+    enabled: true,
     plans: Object.values(plans),
     foundingEndsAt: FOUNDING_ENDS_AT,
     foundingPriceUsdMonthly: FOUNDING_PRICE_USD_MONTHLY,
@@ -1978,8 +2013,16 @@ app.put("/v1/admin/billing/users/:userId/overrides", async (context) => {
 
 // First-party PostHog reverse proxy (events, logs, error tracking, and SDK assets).
 // Neutral path avoids tracker blockers dropping custom events, logs, and exceptions.
-app.use("/pulse/*", defaultApiBodyLimit);
-app.all("/pulse/*", createPostHogProxyHandler());
+// Mounted only when a PostHog token is configured so self-hosted instances never
+// expose an unauthenticated open proxy.
+const posthogProxyToken =
+  (deps.posthogToken !== undefined
+    ? deps.posthogToken
+    : (process.env.POSTHOG_PROJECT_TOKEN?.trim() || process.env.VITE_POSTHOG_PROJECT_TOKEN?.trim())) || null;
+if (posthogProxyToken) {
+  app.use("/pulse/*", defaultApiBodyLimit);
+  app.all("/pulse/*", createPostHogProxyHandler());
+}
 
 // The companion skills, readable by URL so a user can hand an agent
 // "read https://mytrove.in/skills/trove-curate.md and follow it" instead of
@@ -2020,12 +2063,30 @@ for (const path of DASHBOARD_PATHS) {
 
 export const createServerApp = createApp;
 
-export async function startServer(): Promise<void> {
-  try {
-    process.loadEnvFile(new URL("../.env", import.meta.url).pathname);
-  } catch {
-    // .env is optional; real environment variables always win.
+export type StartServerOptions = {
+  /** Start the in-process background job worker (default true). */
+  autorunJobs?: boolean;
+};
+
+function loadOptionalEnvFile(): void {
+  const candidates = [
+    fileURLToPath(new URL("../.env", import.meta.url)),
+    fileURLToPath(new URL("../../.env", import.meta.url)),
+    resolve(process.cwd(), ".env"),
+  ];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    try {
+      process.loadEnvFile(candidate);
+    } catch {
+      // .env is optional; real environment variables always win.
+    }
+    return;
   }
+}
+
+export async function startServer(options: StartServerOptions = {}): Promise<void> {
+  loadOptionalEnvFile();
 
   // Refuse to boot silently with auth disabled when NODE_ENV=production.
   assertStrictProductionConfig(process.env);
@@ -2148,8 +2209,9 @@ export async function startServer(): Promise<void> {
   // Background maintenance: drain graph_job (embeddings, lint, projections) so
   // ingests become semantically searchable without a manual jobs:run. Claiming
   // uses `for update skip locked`, so extra instances stay safe. Opt out with
-  // TROVE_AUTORUN_JOBS=0.
-  const worker = (process.env.TROVE_AUTORUN_JOBS ?? "1") !== "0"
+  // `--no-autorun-jobs` (or `{ autorunJobs: false }`).
+  const autorunJobs = options.autorunJobs ?? true;
+  const worker = autorunJobs
     ? (() => {
       // How often the in-process worker looks for pending jobs. A constant: no
       // deployment has ever wanted a different number, and one that did would
@@ -2167,7 +2229,7 @@ export async function startServer(): Promise<void> {
         ...(pgNotifier ? { notifier: pgNotifier } : {}),
         ...(weeklyDigestTick ? { onTick: weeklyDigestTick } : {}),
       });
-      console.log(`Job worker running (every ${Math.round(intervalMs / 1000)}s; TROVE_AUTORUN_JOBS=0 disables).`);
+      console.log(`Job worker running (every ${Math.round(intervalMs / 1000)}s; --no-autorun-jobs disables).`);
       return started;
     })()
     : null;
@@ -2232,7 +2294,8 @@ function isDirectExecution(): boolean {
 }
 
 if (isDirectExecution()) {
-  void startServer().catch((error) => {
+  const autorunJobs = !process.argv.includes("--no-autorun-jobs");
+  void startServer({ autorunJobs }).catch((error) => {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);
   });

@@ -1,14 +1,17 @@
 import { createGraphStore } from "../src/createStore.js";
 import { flushTracing, startTracing } from "../src/tracing.js";
 
-const maxJobs = Number(process.env.TROVE_WORKER_MAX_JOBS ?? process.argv[2] ?? 10);
+const WORKER_ACTOR_ID = "trove-worker";
+const DEFAULT_MAX_JOBS = 10;
+
+const maxJobs = Number(process.argv[2] ?? DEFAULT_MAX_JOBS);
 if (!Number.isInteger(maxJobs) || maxJobs < 1) {
-  throw new Error("TROVE_WORKER_MAX_JOBS must be a positive integer.");
+  throw new Error("maxJobs argument must be a positive integer.");
 }
 
 const { store, driver } = createGraphStore();
 const context = {
-  actorId: process.env.TROVE_WORKER_ACTOR ?? "trove-worker",
+  actorId: WORKER_ACTOR_ID,
   interfaceId: "worker",
   requestId: `worker-${Date.now()}`,
 };

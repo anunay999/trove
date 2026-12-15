@@ -2,16 +2,13 @@ import { createHash } from "node:crypto";
 import { createClerkClient, verifyToken } from "@clerk/backend";
 import type { AuthIdentity, AuthResolvers, ResolvedSpaces, TroveScope } from "./auth.js";
 import type { Spaces, UserStore } from "./users.js";
-import { billingConfigFromEnv } from "./billing.js";
-
 /**
- * Whether new accounts start active. Paid plans on means open sign-ups (the
- * Free plan's limits do the waitlist's job), unless TROVE_WAITLIST=1 keeps
- * every new account waiting for the operator's approval in /admin.
+ * Whether new accounts start active. Open by default for both hosted and
+ * self-hosted Clerk deployments, unless TROVE_WAITLIST=1 holds every new
+ * account for operator approval in /admin.
  */
 export function signupsAreOpen(): boolean {
-  if (process.env.TROVE_WAITLIST === "1") return false;
-  return billingConfigFromEnv() !== null;
+  return process.env.TROVE_WAITLIST !== "1";
 }
 
 /** Set on a Clerk invitation the operator sent from the waitlist (POST /v1/admin/waitlist/invite). */

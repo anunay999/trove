@@ -1,6 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { recallInputSchema } from "../src/contracts.js";
+import { performRecall } from "../src/recall.js";
 import { suiteStore, closeStore, isolateDatabase } from "./helpers.js";
 
 // Recall packs are budget-sensitive: nodes left by a previous run or a parallel
@@ -204,31 +205,24 @@ describe("recall", () => {
   // and never to swap a body for an older revision, which is the incoherence
   // that got asOf removed.
   it("leaves a query with no temporal words exactly as it is today", async () => {
-    const withFeature = await store.recall({ query: "recall smoke", tokenBudget: 2000 });
+    const withFeature = await performRecall(store, { query: "recall smoke", tokenBudget: 2000 });
     assert.equal(withFeature.temporalScope, undefined, "a dateless query must report no scope");
     assert.ok(!withFeature.context.includes("Temporal scope"), "a dateless pack must not grow a scope line");
 
-    // The kill switch is the honest baseline for "what recall did before".
-    const previous = process.env.TROVE_TEMPORAL_SCOPE;
-    process.env.TROVE_TEMPORAL_SCOPE = "0";
-    try {
-      const withoutFeature = await store.recall({ query: "recall smoke", tokenBudget: 2000 });
-      // Byte-identical bar the last float digits: the activation term reads the
-      // wall clock, so two recalls milliseconds apart already differ around the
-      // tenth decimal. Anything this feature could do would move a score by
-      // 0.25, or reorder atoms, or add a field — all of which survive rounding.
-      const shape = (pack: Awaited<ReturnType<typeof store.recall>>): string =>
-        JSON.stringify(pack, (_key, value) =>
-          (typeof value === "number" && !Number.isInteger(value) ? Number(value.toFixed(6)) : value));
-      assert.equal(
-        shape(withFeature),
-        shape(withoutFeature),
-        "a dateless recall must be identical with temporal scoping on and off",
-      );
-    } finally {
-      if (previous === undefined) delete process.env.TROVE_TEMPORAL_SCOPE;
-      else process.env.TROVE_TEMPORAL_SCOPE = previous;
-    }
+    // Passing temporalScope: false is the baseline for "what recall did before".
+    const withoutFeature = await performRecall(store, { query: "recall smoke", tokenBudget: 2000 }, undefined, { temporalScope: false });
+    // Byte-identical bar the last float digits: the activation term reads the
+    // wall clock, so two recalls milliseconds apart already differ around the
+    // tenth decimal. Anything this feature could do would move a score by
+    // 0.25, or reorder atoms, or add a field — all of which survive rounding.
+    const shape = (pack: Awaited<ReturnType<typeof store.recall>>): string =>
+      JSON.stringify(pack, (_key, value) =>
+        (typeof value === "number" && !Number.isInteger(value) ? Number(value.toFixed(6)) : value));
+    assert.equal(
+      shape(withFeature),
+      shape(withoutFeature),
+      "a dateless recall must be identical with temporal scoping on and off",
+    );
   });
 
   it("prefers the fact that was true in the asked-about window, and says which window", async () => {
@@ -280,23 +274,15 @@ describe("recall", () => {
       pack.atoms.findIndex((atom) => atom.node.id === nodeId);
 
     // Baseline: with scoping off, the tie-breaks put Alfa ahead of Zulu.
-    const previous = process.env.TROVE_TEMPORAL_SCOPE;
-    process.env.TROVE_TEMPORAL_SCOPE = "0";
-    let baseline: Awaited<ReturnType<typeof store.recall>>;
-    try {
-      baseline = await store.recall({ query, tokenBudget: 4000, includeEvidence: false }, context);
-    } finally {
-      if (previous === undefined) delete process.env.TROVE_TEMPORAL_SCOPE;
-      else process.env.TROVE_TEMPORAL_SCOPE = previous;
-    }
+    const baseline = await performRecall(store, { query, tokenBudget: 4000, includeEvidence: false }, context, { temporalScope: false });
     assert.ok(rank(baseline, january.id) >= 0 && rank(baseline, march.id) >= 0, "both neighbors must reach the baseline pack");
     assert.ok(
       rank(baseline, march.id) < rank(baseline, january.id),
       "baseline order must put the March-linked note first, or this test proves nothing",
     );
-    assert.equal(baseline.temporalScope, undefined, "the kill switch must also silence the reported scope");
+    assert.equal(baseline.temporalScope, undefined, "disabling temporalScope must also silence the reported scope");
 
-    const scoped = await store.recall({ query, tokenBudget: 4000, includeEvidence: false }, context);
+    const scoped = await performRecall(store, { query, tokenBudget: 4000, includeEvidence: false }, context);
     assert.ok(rank(scoped, january.id) >= 0 && rank(scoped, march.id) >= 0, "both neighbors must reach the scoped pack");
     assert.ok(
       rank(scoped, january.id) < rank(scoped, march.id),

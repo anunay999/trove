@@ -123,7 +123,7 @@ npm run web:build && npm start
 
 ## Deploy
 
-Trove publishes a multi-arch (`linux/amd64`, `linux/arm64`) image at `ghcr.io/anunay999/trove` (API + dashboard in one image) alongside a `Dockerfile`, `docker-compose.selfhost.yml`, and `railway.json`. For a managed cloud deployment (**Railway + Supabase Postgres**), see [docs/deployment.md](docs/deployment.md) for the walkthrough, including custom domains.
+Trove publishes a multi-arch (`linux/amd64`, `linux/arm64`) image at `ghcr.io/anunay999/trove:latest` (API + dashboard in one image) alongside a `Dockerfile`, `docker-compose.selfhost.yml`, and `railway.json`. Both single-tenant and multi-tenant Clerk self-hosting configure entirely via runtime environment variables (no image rebuild required). See [docs/deployment.md](docs/deployment.md) for the full deployment guide.
 
 ## Learn more
 

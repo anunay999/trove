@@ -1,5 +1,6 @@
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { suiteStore, closeStore, hasPostgres, sleep, isolateDatabase, storeWithJobRunner } from "./helpers.js";
 import type { GraphJob, GraphOperationContext, GraphStore } from "../src/graphCore.js";
@@ -10,10 +11,6 @@ import { UserStore } from "../src/users.js";
 // Self-contained semantic behavior: the deterministic offline provider runs in
 // both store modes and the default distance floor (0.55) applies.
 process.env.TROVE_EMBEDDING_PROVIDER = "fake";
-// F12b asserts that a capture enqueues lint; the write-path lint throttle
-// (pgStore.enqueueMaintenanceJobs) would suppress that right after drainJobs.
-process.env.TROVE_LINT_MIN_INTERVAL_SECONDS = "0";
-delete process.env.TROVE_SEMANTIC_MAX_DISTANCE;
 // This suite runs many captures and asserts on queue state; it gets its own
 // database so it can neither break nor be broken by concurrent suites.
 await isolateDatabase("retrieval-fixes");
@@ -501,7 +498,7 @@ describe("retrieval fixes", () => {
     await drainJobs();
     // Owner-scoped so the event feed only carries this capture's jobs (pg
     // owner_id references app_user, so register a real user there).
-    let scoped: GraphOperationContext = context;
+    let scoped: GraphOperationContext = { ...context, ownerId: randomUUID() };
     if (hasPostgres()) {
       const users = new UserStore({ connectionString: process.env.DATABASE_URL as string });
       try {

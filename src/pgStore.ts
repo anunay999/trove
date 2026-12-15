@@ -139,6 +139,7 @@ import { ServedUnitLog } from "./servedUnits.js";
 import { buildLintReport, LINT_FINDING_LIMIT } from "./lint.js";
 import { ActivationBuffer, type ActivationBump } from "./activation.js";
 import { createEmbeddingProviderFromEnv, vectorLiteral, type EmbeddingProvider } from "./embeddings.js";
+import { createLlmDreamModelFromEnv } from "./dreamModel.js";
 import { createRecallRerankerFromEnv, type Reranker } from "./rerank.js";
 import { createReconcileJudgeFromEnv, type ReconcileJudge } from "./reconcile.js";
 import { slugify } from "./slug.js";
@@ -162,18 +163,16 @@ const NEIGHBORHOOD_DEFAULT_MAX_NODES = 100;
 const JOB_COLUMNS = `id, kind, status, priority, payload, result, error, dedupe_key, attempts, owner_id,
               created_at, updated_at, started_at, finished_at`;
 
-function jobLeaseSeconds(): number {
-  const parsed = Number(process.env.TROVE_JOB_LEASE_SECONDS);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 900;
-}
+export const DEFAULT_JOB_LEASE_SECONDS = 900;
+const WORKER_ID = "inline-worker";
 
 /**
  * How often a running job renews its lease. A third of the lease keeps two
  * missed beats inside the window; the clamp keeps a test-sized lease from
  * hammering the pool and a huge one from waiting an hour between beats.
  */
-function leaseHeartbeatMs(): number {
-  return Math.max(250, Math.min(60_000, Math.floor((jobLeaseSeconds() * 1000) / 3)));
+function leaseHeartbeatMs(leaseSeconds: number): number {
+  return Math.max(250, Math.min(60_000, Math.floor((leaseSeconds * 1000) / 3)));
 }
 
 // Junk text units (short fragments, horizontal rules, markdown table
@@ -614,11 +613,19 @@ type PgStoreOptions = {
    * unconfigured). Pass `null` explicitly to force the heuristic.
    */
   reconcileJudge?: ReconcileJudge | null;
+  /** Optional per-owner hourly reconcile judge budget override (default 100). */
+  reconcileJudgeBudget?: number;
+  /** Optional default batch size for embedding refresh jobs (default 256). */
+  embeddingJobLimit?: number;
+  /** Optional minimum seconds between maintenance lint runs per scope (default 600). */
+  lintMinIntervalSeconds?: number;
+  /** Optional job lease duration in seconds before another worker may reclaim (default 900). */
+  jobLeaseSeconds?: number;
   /** Recall reranker; defaults to the environment's. */
   reranker?: Reranker | null;
   /** Embedding provider; defaults to the environment's. */
   embeddings?: EmbeddingProvider | null;
-  /** Optional pluggable LLM hook for Hybrid Dream v2. */
+  /** Optional pluggable LLM hook for Hybrid Dream v2; defaults to the environment's. */
   dreamModel?: DreamModel | null;
   jobRunner?: JobRunner;
 };
@@ -626,6 +633,10 @@ type PgStoreOptions = {
 export class PgGraphStore implements GraphStore {
   private pool: pg.Pool;
   private reconcileJudge: ReconcileJudge | null;
+  private reconcileJudgeBudget: number | undefined;
+  private embeddingJobLimit: number | undefined;
+  private lintMinIntervalSeconds: number | undefined;
+  private jobLeaseSeconds: number;
   private reranker: Reranker | null;
   private embeddings: EmbeddingProvider | null;
   private dreamModel: DreamModel | null;
@@ -665,9 +676,16 @@ export class PgGraphStore implements GraphStore {
       idleTimeoutMillis: 30_000,
     });
     this.reconcileJudge = options.reconcileJudge === undefined ? createReconcileJudgeFromEnv() : options.reconcileJudge;
+    this.reconcileJudgeBudget = options.reconcileJudgeBudget;
+    this.embeddingJobLimit = options.embeddingJobLimit;
+    this.lintMinIntervalSeconds = options.lintMinIntervalSeconds;
+    this.jobLeaseSeconds =
+      typeof options.jobLeaseSeconds === "number" && Number.isFinite(options.jobLeaseSeconds) && options.jobLeaseSeconds > 0
+        ? Math.floor(options.jobLeaseSeconds)
+        : DEFAULT_JOB_LEASE_SECONDS;
     this.reranker = options.reranker === undefined ? createRecallRerankerFromEnv() : options.reranker;
     this.embeddings = options.embeddings === undefined ? createEmbeddingProviderFromEnv() : options.embeddings;
-    this.dreamModel = options.dreamModel ?? null;
+    this.dreamModel = options.dreamModel === undefined ? createLlmDreamModelFromEnv() : options.dreamModel;
     this.jobRunner = options.jobRunner ?? runJobKind;
     // Idle clients dropped by the pooler (e.g. Supabase) emit 'error'; without
     // a listener that unhandled event kills the whole process.
@@ -3612,7 +3630,7 @@ export class PgGraphStore implements GraphStore {
       }).finally(() => {
         inFlight = false;
       });
-    }, leaseHeartbeatMs());
+    }, leaseHeartbeatMs(this.jobLeaseSeconds));
     timer.unref?.();
     return {
       stop: () => {
@@ -3988,7 +4006,7 @@ export class PgGraphStore implements GraphStore {
    * Lint is also throttled here, at the one place every mutation funnels
    * through: dedupe collapses a burst into one row, but steady state was
    * still a full lint after every single write. A scope whose lint succeeded
-   * within TROVE_LINT_MIN_INTERVAL_SECONDS (default 600) gets no new lint;
+   * within `lintMinIntervalSeconds` (default 600s) gets no new lint;
    * the first write past the window does. The check is keyed on the same
    * dedupe key the job would take, so operator-triggered lints with their own
    * keys never count.
@@ -4000,7 +4018,11 @@ export class PgGraphStore implements GraphStore {
     actorUuid: string | null,
   ): Promise<void> {
     for (const request of requests) {
-      if (request.throttleSeconds > 0 && await this.succeededWithin(client, request.kind, request.dedupeKey, request.throttleSeconds)) continue;
+      const throttleSeconds =
+        request.kind === "lint_graph" && this.lintMinIntervalSeconds !== undefined
+          ? Math.max(0, Math.floor(this.lintMinIntervalSeconds))
+          : request.throttleSeconds;
+      if (throttleSeconds > 0 && await this.succeededWithin(client, request.kind, request.dedupeKey, throttleSeconds)) continue;
       const { throttleSeconds: _throttle, ...input } = request;
       await this.enqueueJobWithClient(client, input, context, actorUuid);
     }
@@ -4196,7 +4218,7 @@ export class PgGraphStore implements GraphStore {
           where status = 'running'
             and attempts >= $1
             and updated_at < now() - make_interval(secs => $2::numeric)`,
-        [JOB_MAX_ATTEMPTS, jobLeaseSeconds()],
+        [JOB_MAX_ATTEMPTS, this.jobLeaseSeconds],
       );
       // Retire failed rows that a live row of the same kind and dedupe key
       // already covers. The retry branch below would otherwise flip such a row
@@ -4266,7 +4288,7 @@ export class PgGraphStore implements GraphStore {
          order by priority desc, created_at
          for update skip locked
          limit 1`,
-        [jobId ?? null, jobLeaseSeconds(), JOB_MAX_ATTEMPTS],
+        [jobId ?? null, this.jobLeaseSeconds, JOB_MAX_ATTEMPTS],
       );
 
       if (result.rowCount === 0) {
@@ -4281,7 +4303,7 @@ export class PgGraphStore implements GraphStore {
 
       // Unique per claim, not per worker: a worker that reclaims its own
       // lease-expired row must not let the earlier attempt's finish through.
-      const claimant = `${process.env.TROVE_WORKER_ID ?? "inline-worker"}:${randomUUID()}`;
+      const claimant = `${WORKER_ID}:${randomUUID()}`;
       const claimed = await client.query(
         `update graph_job
          set status = 'running',
@@ -4309,6 +4331,8 @@ export class PgGraphStore implements GraphStore {
     return {
       store: this,
       reconcileJudge: this.reconcileJudge,
+      ...(this.reconcileJudgeBudget !== undefined ? { reconcileJudgeBudget: this.reconcileJudgeBudget } : {}),
+      ...(this.embeddingJobLimit !== undefined ? { embeddingJobLimit: this.embeddingJobLimit } : {}),
       dreamModel: this.dreamModel,
       prune: async () => ({ jobs: await this.pruneTerminalJobs(), events: await this.pruneEvents() }),
       refreshEmbeddings: (owner, limit) => this.refreshEmbeddings(owner, limit),
@@ -4323,7 +4347,7 @@ export class PgGraphStore implements GraphStore {
    */
   private async refreshEmbeddings(ownerId: string | null, limit: number): Promise<RefreshEmbeddingsResult> {
     const provider = this.embeddings;
-    const model = provider?.model ?? process.env.TROVE_EMBEDDING_MODEL ?? "unconfigured";
+    const model = provider?.model ?? "unconfigured";
 
     // Chunk whatever is still unchunked BEFORE counting, so the count sees the
     // rows this run is about to be asked to embed. Sources ingested before
@@ -4376,7 +4400,7 @@ export class PgGraphStore implements GraphStore {
     // Only once a source's chunks are all embedded do its per-line vectors go.
     const retiredTextUnitVectors = await this.retireTextUnitVectors(model, ownerId);
     return {
-      provider: process.env.TROVE_EMBEDDING_PROVIDER ?? "openai",
+      provider: provider.model === "fake" ? "fake" : (process.env.TROVE_EMBEDDING_PROVIDER?.trim().toLowerCase() || "openai"),
       model,
       status: "refreshed",
       ownerId,

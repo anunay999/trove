@@ -29,11 +29,11 @@ In the Clerk dashboard for the production instance (clerk.mytrove.in):
 2. **Generate access tokens as JWTs** may be ON or OFF — Trove accepts both formats.
 3. Ensure the `email` and `profile` scopes are available — that's all Trove requests for identity.
 
-Server env (Railway) must include, in addition to the existing `CLERK_SECRET_KEY`:
+Server env must include, in addition to `CLERK_SECRET_KEY`:
 
-- `CLERK_PUBLISHABLE_KEY` (or the build-time `VITE_CLERK_PUBLISHABLE_KEY`, which Trove also reads) — used to derive the Clerk authorization-server URL for the metadata document.
+- `CLERK_PUBLISHABLE_KEY` (legacy `VITE_CLERK_PUBLISHABLE_KEY` is still read as a fallback) — used both to derive the Clerk authorization-server URL for the metadata document and to serve runtime config to the web dashboard via `GET /v1/config` without rebuilding the image.
 
-No new database migration is needed; OAuth users land in the same `app_user` table via the waitlist.
+No new database migration is needed; OAuth users land in the same `app_user` table (active immediately by default, or waitlisted if `TROVE_WAITLIST=1` is set).
 
 ## Adding the connector
 
@@ -43,7 +43,7 @@ In claude.ai or Claude Desktop → **Settings → Connectors → Add custom conn
 - **Remote MCP server URL:** `https://mytrove.in/mcp`
 - **Advanced settings:** leave OAuth Client ID/Secret blank (DCR handles it). Fill them only if you disabled DCR and registered an app manually.
 
-Click **Add**, then **Connect** — you'll be sent to Clerk to sign in with GitHub, and returned with an active connection. First-time sign-ins are waitlisted; approve them on the Admin page before their agent gets read/write scopes.
+Click **Add**, then **Connect** — you'll be sent to Clerk to sign in with GitHub, and returned with an active connection. If `TROVE_WAITLIST=1` is set on the server, first-time sign-ins are waitlisted until approved on the Admin page.
 
 ## Verifying
 

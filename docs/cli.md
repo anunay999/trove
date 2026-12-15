@@ -7,10 +7,9 @@ The Trove CLI is a thin reference client for the hosted HTTP API. It is useful f
 ```bash
 export TROVE_BASE_URL=http://localhost:8787
 export TROVE_SERVICE_TOKEN=local-dev-token
-export TROVE_INTERFACE_ID=cli
 ```
 
-`TROVE_INTERFACE_ID` is stored on `graph_event.interface_id` for writes.
+Writes from the CLI are attributed to `interface_id = "cli"` on `graph_event`.
 
 ## Commands
 

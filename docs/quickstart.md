@@ -102,26 +102,29 @@ If you imported before that behavior (stubs like *"Imported from … evidence la
 
 ```bash
 # Hosted graph (production)
-TROVE_API_URL=https://mytrove.in npm run backfill:vault -- ~/Documents/obsidian/claude
+TROVE_BASE_URL=https://mytrove.in TROVE_SERVICE_TOKEN=<your-token> npm run backfill:vault -- ~/Documents/obsidian/claude
 
 # Direct Postgres
 DATABASE_URL=postgres://… npm run backfill:vault -- ~/path/to/vault
 
 # Optional: also re-annotate evidence text units (slower)
-TROVE_API_URL=https://mytrove.in npm run backfill:vault -- --with-evidence ~/path/to/vault
+TROVE_BASE_URL=https://mytrove.in TROVE_SERVICE_TOKEN=<your-token> npm run backfill:vault -- --with-evidence ~/path/to/vault
 ```
 
 Content-only is the default and is enough for accurate recall. Re-running only rewrites stubs (or pass `--force`).
 
-## Semantic search (optional)
+## Semantic search & AI (optional)
 
-Lexical search works out of the box. For semantic recall, add an embedding provider to `.env`:
+Lexical search works out of the box with zero keys. To enable 1536-dim semantic embeddings (`text-embedding-3-small`), graph chat answers, recall reranking, and write reconciliation all at once, add an OpenAI key to `.env` (or `docker-compose.selfhost.yml`):
 
 ```bash
-TROVE_EMBEDDING_PROVIDER=openai
-TROVE_EMBEDDING_MODEL=text-embedding-3-small
-TROVE_EMBEDDING_DIMENSIONS=1536
 OPENAI_API_KEY=sk-...
 ```
 
+Prefer semantic embeddings only (no LLM chat, rerank, or reconcile calls)? Set `TROVE_EMBEDDING_API_KEY=sk-...` instead. For custom gateways (Ollama, vLLM, DeepSeek) or OpenRouter/Baseten, see `.env.example` and [docs/deployment.md](deployment.md).
+
 New ingests are embedded automatically: a background worker in the server drains the job queue every 30 seconds. Nothing to run, nothing to schedule.
+
+## Multi-tenant self-hosting (optional)
+
+Want dashboard sign-in, per-user API keys, and team workspaces on your own server? Uncomment the Clerk block in `docker-compose.selfhost.yml` (`CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, `TROVE_ADMIN_EMAILS`) and set `TROVE_ALLOW_UNAUTHENTICATED=0`. No image rebuild is needed — Clerk config is loaded at runtime, billing and plan limits stay off, sign-ups stay open, and teams can create organizations in-app. See [docs/deployment.md](deployment.md).

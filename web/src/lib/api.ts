@@ -914,9 +914,10 @@ export const startCheckout = (interval?: BillingInterval): Promise<{ url: string
 export const openBillingPortal = (): Promise<{ url: string }> => sendJson<{ url: string }>("/v1/billing/portal");
 
 export type AdminBillingPlansResponse = {
+  enabled?: boolean;
   plans: PlanSummary[];
-  foundingEndsAt: string;
-  foundingPriceUsdMonthly: number;
+  foundingEndsAt?: string;
+  foundingPriceUsdMonthly?: number;
 };
 
 export type PlanPatch = {

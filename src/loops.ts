@@ -10,10 +10,9 @@
  *    into auth, waitlist approval, or billing webhook handlers.
  *  - Doubly idempotent: guarded locally via Postgres (`user_communication`) and
  *    remotely via the Loops `Idempotency-Key` header (<= 100 chars).
- *  - Template-optional: if a `LOOPS_TX_*_ID` env var is set, Trove sends the
- *    published transactional email directly; otherwise it falls back cleanly to
- *    a structured Loops event (`waitlist_approved`, `first_sign_in`,
- *    `plan_upgraded`, `weekly_digest`) so Loops Workflows can trigger on it.
+ *  - Event-driven: emits structured Loops events (`waitlist_approved`,
+ *    `first_sign_in`, `plan_upgraded`, `weekly_digest`) so Loops Workflows
+ *    trigger emails without per-template env vars.
  */
 
 import { createHash } from "node:crypto";
@@ -32,6 +31,7 @@ export type LoopsTransactionalVariable = string | number;
 export type LoopsConfig = {
   apiKey: string;
   baseUrl: string;
+  /** Always null; lifecycle notifications emit Loops events for Loops Workflows. */
   transactionalIds: {
     waitlistApproved: string | null;
     welcome: string | null;
@@ -40,24 +40,13 @@ export type LoopsConfig = {
   };
 };
 
-type LoopsEnv = Partial<Record<
-  | "LOOPS_API_KEY"
-  | "LOOPS_TX_WAITLIST_APPROVED_ID"
-  | "LOOPS_TX_WELCOME_ID"
-  | "LOOPS_TX_PLAN_UPGRADED_ID"
-  | "LOOPS_TX_WEEKLY_DIGEST_ID",
-  string | undefined
->>;
+type LoopsEnv = Partial<Record<"LOOPS_API_KEY", string | undefined>>;
 
-// Each variable is read by its full name so tests/env-surface.test.ts can see
-// every environment variable this module consumes.
+// Read by full name so tests/env-surface.test.ts can see the environment
+// variable this module consumes.
 function loopsEnvFromProcess(): LoopsEnv {
   return {
     LOOPS_API_KEY: process.env.LOOPS_API_KEY,
-    LOOPS_TX_WAITLIST_APPROVED_ID: process.env.LOOPS_TX_WAITLIST_APPROVED_ID,
-    LOOPS_TX_WELCOME_ID: process.env.LOOPS_TX_WELCOME_ID,
-    LOOPS_TX_PLAN_UPGRADED_ID: process.env.LOOPS_TX_PLAN_UPGRADED_ID,
-    LOOPS_TX_WEEKLY_DIGEST_ID: process.env.LOOPS_TX_WEEKLY_DIGEST_ID,
   };
 }
 
@@ -68,10 +57,10 @@ export function loopsConfigFromEnv(env: LoopsEnv = loopsEnvFromProcess()): Loops
     apiKey,
     baseUrl: LOOPS_API_BASE_URL,
     transactionalIds: {
-      waitlistApproved: env.LOOPS_TX_WAITLIST_APPROVED_ID?.trim() || null,
-      welcome: env.LOOPS_TX_WELCOME_ID?.trim() || null,
-      planUpgraded: env.LOOPS_TX_PLAN_UPGRADED_ID?.trim() || null,
-      weeklyDigest: env.LOOPS_TX_WEEKLY_DIGEST_ID?.trim() || null,
+      waitlistApproved: null,
+      welcome: null,
+      planUpgraded: null,
+      weeklyDigest: null,
     },
   };
 }
@@ -528,12 +517,10 @@ export async function notifyWaitlistApproved(
     },
   }, deps.requestOptions);
 
-  const result = await dispatchLoopsEmail(deps.config, {
+  const result = await sendLoopsEvent(deps.config, {
     email,
     userId: user.id,
     eventName: "waitlist_approved",
-    transactionalId: deps.config.transactionalIds.waitlistApproved,
-    addToAudience: true,
     idempotencyKey,
     contactProperties: {
       ...(firstName ? { firstName } : {}),
@@ -541,7 +528,7 @@ export async function notifyWaitlistApproved(
       userGroup: "active",
       waitlistStatus: "approved",
     },
-    dataVariables: {
+    eventProperties: {
       firstName: firstName ?? "there",
       appUrl,
       mcpUrl: `${frontDoorUrl(appUrl)}/mcp`,
@@ -602,12 +589,10 @@ export async function notifyFirstSignIn(
     },
   }, deps.requestOptions);
 
-  const result = await dispatchLoopsEmail(deps.config, {
+  const result = await sendLoopsEvent(deps.config, {
     email,
     userId: user.id,
     eventName: "first_sign_in",
-    transactionalId: deps.config.transactionalIds.welcome,
-    addToAudience: true,
     idempotencyKey,
     contactProperties: {
       ...(firstName ? { firstName } : {}),
@@ -615,7 +600,7 @@ export async function notifyFirstSignIn(
       userGroup: "active",
       plan: planName.toLowerCase(),
     },
-    dataVariables: {
+    eventProperties: {
       firstName: firstName ?? "there",
       plan: planName,
       appUrl,
@@ -683,12 +668,10 @@ export async function notifyPlanUpgraded(
     },
   }, deps.requestOptions);
 
-  const result = await dispatchLoopsEmail(deps.config, {
+  const result = await sendLoopsEvent(deps.config, {
     email,
     userId: user.id,
     eventName: "plan_upgraded",
-    transactionalId: deps.config.transactionalIds.planUpgraded,
-    addToAudience: true,
     idempotencyKey,
     contactProperties: {
       ...(firstName ? { firstName } : {}),
@@ -696,7 +679,7 @@ export async function notifyPlanUpgraded(
       userGroup: "pro",
       plan: "pro",
     },
-    dataVariables: {
+    eventProperties: {
       firstName: firstName ?? "there",
       planName: input.planName,
       billingCadence: input.billingCadence,

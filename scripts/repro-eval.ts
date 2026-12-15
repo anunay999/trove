@@ -26,7 +26,6 @@ if (dbUrl.hostname !== "localhost" || dbUrl.port !== "5433" || dbUrl.pathname !=
   throw new Error(`Refusing to touch non-scratch database host: ${dbUrl.host}${dbUrl.pathname}`);
 }
 if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY missing (needed for semantic items).");
-if (!process.env.TROVE_EMBEDDING_PROVIDER) throw new Error("TROVE_EMBEDDING_PROVIDER missing.");
 const REAL_OPENAI_KEY = process.env.OPENAI_API_KEY;
 const REAL_PROVIDER = process.env.TROVE_EMBEDDING_PROVIDER;
 
@@ -345,7 +344,7 @@ await section("R6", async () => {
   report(
     "R6",
     sem.nodes.length === 0 && relaxed.nodes.length > 0,
-    `unrelated query: ${sem.nodes.length} rows at the default 0.55 floor (nearest embedded revision distance=${nearest.rows[0].dist}); ${relaxed.nodes.length} rows with maxSemanticDistance=0.9 — the floor is the filter (input override works, env TROVE_SEMANTIC_MAX_DISTANCE also honored). Old behavior: 10/10 rows at distances 0.68-0.84.`,
+    `unrelated query: ${sem.nodes.length} rows at the default 0.55 floor (nearest embedded revision distance=${nearest.rows[0].dist}); ${relaxed.nodes.length} rows with maxSemanticDistance=0.9 — the floor is the filter (input override works). Old behavior: 10/10 rows at distances 0.68-0.84.`,
   );
 });
 
@@ -638,7 +637,8 @@ await section("R13", async () => {
       `neighborhood levels: A=${levelOf(a.id)} B=${levelOf(b.id)} C=${levelOf(c.id)}; recall hops: A=${hopsOf(a.id)} B=${hopsOf(b.id)} C=${hopsOf(c.id)} — truthful BFS depth (performRecall uses max(1, node.level), graphCore.ts). Old behavior: C labeled hops=1 at depth 2.`,
     );
   } finally {
-    process.env.TROVE_EMBEDDING_PROVIDER = REAL_PROVIDER;
+    if (REAL_PROVIDER === undefined) delete process.env.TROVE_EMBEDDING_PROVIDER;
+    else process.env.TROVE_EMBEDDING_PROVIDER = REAL_PROVIDER;
   }
 });
 

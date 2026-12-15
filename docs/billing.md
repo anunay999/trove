@@ -1,8 +1,10 @@
 # Paid plans (hosted service)
 
 Trove is MIT-licensed and free to self-host. A self-hosted instance has no plans: leave
-the variables below unset and every account is unlimited. This page is for the
-operator of a hosted deployment, such as mytrove.in.
+the variables below unset and billing, pricing UI, plan limits, and per-user SaaS rate
+limits stay off — every account is unlimited, Clerk sign-ups stay open (unless
+`TROVE_WAITLIST=1`), and in-app team organization creation is enabled. This page is for
+the operator of a hosted deployment, such as mytrove.in.
 
 ## The plans
 
@@ -16,7 +18,7 @@ Defaults live in `src/billing.ts` (`PLANS`) and are seeded into `billing_plan`
 by migration `039_billing.sql`. An admin can adjust plan limits or per-user
 overrides live without redeploying:
 
-- `GET /v1/admin/billing/plans` — view live plan limits and prices
+- `GET /v1/admin/billing/plans` — view live plan limits and prices (returns `{ enabled: false, plans: [] }` when billing is off)
 - `PUT /v1/admin/billing/plans/:id` — update `free` or `pro` limits/prices (`null` = unlimited)
 - `PUT /v1/admin/billing/users/:userId/overrides` — set sparse per-account overrides (`noteLimit`, `importBytesLimit`, `monthlyRecallLimit`)
 
@@ -57,8 +59,9 @@ period ends. An unexpired founding window (`founding_ends_at = 2027-03-31T23:59:
 is never downgraded by a non-active provider event; once a founding member
 subscribes to a paid plan (`active`), the paid subscription takes over cleanly.
 
-With billing on, sign-ups no longer wait for approval: new accounts start
-active on Free, and any waitlisted account is let in on its next sign-in.
+Sign-ups are open by default whether billing is on or off (set `TROVE_WAITLIST=1`
+to hold new accounts for approval in `/admin`). With billing on, new accounts
+start active on the Free plan.
 
 ## Security (Row-Level Security)
 

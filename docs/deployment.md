@@ -4,34 +4,49 @@ Trove can run as a compiled Node service or as a Docker Compose app service.
 
 ## Runtime Contract
 
-Required in hosted mode:
+Required to boot:
 
-- `DATABASE_URL`
-- `TROVE_SERVICE_TOKENS`
+- `DATABASE_URL` (or `TROVE_STORE=memory` for an ephemeral in-process store)
+- **One authentication mode**:
+  - `TROVE_ALLOW_UNAUTHENTICATED=1` — localhost-only solo use (required in Docker / `NODE_ENV=production`; local dev with `NODE_ENV` unset runs unauthenticated automatically when no auth keys are set)
+  - `TROVE_SERVICE_TOKENS` — static scoped bearer tokens for single-tenant or agent-only deployments
+  - `CLERK_SECRET_KEY` + `CLERK_PUBLISHABLE_KEY` — multi-tenant Clerk auth (dashboard sign-in, per-user API keys, teams, and the claude.ai OAuth connector)
 
 Optional:
 
 - `PORT`, default `8787`
-- `RAW_BLOB_BUCKET`, reserved for object storage integration
-- `TROVE_WORKER_ID`, default `inline-worker`
-- `TROVE_WORKER_MAX_JOBS`, default `10` for the worker command
-- `TROVE_EMBEDDING_PROVIDER=openai`, `TROVE_EMBEDDING_MODEL`, `TROVE_EMBEDDING_DIMENSIONS`, and `OPENAI_API_KEY` for real embedding refresh
+- `TROVE_ADMIN_EMAILS`, comma-separated admin emails for Clerk deployments
+- `TROVE_SERVICE_OWNER_EMAIL`, optional Clerk account that env service tokens write as
+- **AI & embeddings** (lexical search works with zero keys):
+  - `OPENAI_API_KEY` — all-in-one key that automatically enables 1536-dim pgvector embeddings (`text-embedding-3-small`), graph chat answers, recall reranking, and write-time reconciliation
+  - `TROVE_EMBEDDING_API_KEY` (plus optional `TROVE_EMBEDDING_BASE_URL`) — enables semantic embeddings alone without activating LLM chat/rerank/reconcile calls, or pairs OpenAI embeddings with a custom LLM gateway
+  - `TROVE_EMBEDDING_PROVIDER` — `openai` (default when a key is set) or `none` to disable embeddings
+  - `OPENAI_BASE_URL`, `TROVE_CHAT_MODEL`, `OPENROUTER_API_KEY`, `BASETEN_API_KEY`, `TROVE_LLM_PROVIDER` — configure LLM provider and model
+  - `TROVE_RECALL_RERANK=0` / `TROVE_RECONCILE_JUDGE=0` — disable default-on AI features; `TROVE_DREAM=1` — enable background consolidation every 6h
+- **Hosted SaaS integrations** (leave unset for self-hosting):
+  - Dodo Payments billing (`DODO_PAYMENTS_*`, `TROVE_PRO_*_PRODUCT_ID`) — see [billing.md](billing.md)
+  - R2 / S3 media storage (`RAW_BLOB_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`)
+  - Lifecycle emails & alerts (`LOOPS_API_KEY`, `TROVE_SLACK_WEBHOOK_URL`, `TROVE_WAITLIST`) — see [lifecycle.md](lifecycle.md)
+  - Observability & analytics (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `POSTHOG_PROJECT_TOKEN`)
 
 `.env.example` is the complete list of what a deployment sets, and
 `tests/env-surface.test.ts` enforces that: secrets, endpoints, identity,
 topology, and the switches that decide which features are on. Nothing else is an
-environment variable. Timeouts, intervals, retention windows, budgets and
-calibrated thresholds are named constants beside the code they govern — thirty
-of them were variables that no deployment had ever set, which is not
-configuration but a claim of configurability nothing honours, and it made
-"what is this set to in production?" answerable only from a dashboard.
+environment variable. Timeouts, intervals, retention windows, budgets, embedding
+dimensions, and calibrated thresholds are named constants beside the code they
+govern.
 
 One resolver (`src/llmProvider.ts`) picks the endpoint for every LLM call —
-graph chat, recall reranking and the reconcile judge. `OPENROUTER_API_KEY` wins
-when present; `OPENAI_API_KEY` is the fallback; `OPENAI_BASE_URL` names a
-specific gateway. **Embeddings deliberately do not use it**: the vectors already
-stored were produced by one model at one width, so pointing them elsewhere
-corrupts a column rather than switching providers.
+graph chat, recall reranking, the reconcile judge, and dreaming. Set
+`TROVE_LLM_PROVIDER` (`baseten` | `openrouter` | `openai`) to choose explicitly;
+when unset, `BASETEN_API_KEY` wins, then `OPENROUTER_API_KEY` (unless both
+`OPENAI_API_KEY` and `OPENAI_BASE_URL` are explicitly set), then
+`OPENAI_API_KEY`. On custom OpenAI-compatible gateways (`OPENAI_BASE_URL` set to
+Ollama, vLLM, DeepSeek, etc.), utility calls fall back to `TROVE_CHAT_MODEL`.
+**Embeddings deliberately stay separate** (`src/embeddings.ts`, fixed at
+`text-embedding-3-small` / 1536 dimensions): the vectors already stored were
+produced by one model at one width, so pointing them elsewhere corrupts a column
+rather than switching providers.
 
 Service tokens use:
 
@@ -45,46 +60,76 @@ Example:
 TROVE_SERVICE_TOKENS='agent-token|agent|graph:read,graph:write,graph:export;admin-token|admin-agent|graph:admin'
 ```
 
+## Self-Hosted Multi-Tenant (Clerk)
+
+You can run Trove for a team or multiple users straight from the prebuilt
+`ghcr.io/anunay999/trove:latest` image with **zero rebuild**:
+
+1. Set `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, and `TROVE_ADMIN_EMAILS` as
+   runtime environment variables (and remove or set `TROVE_ALLOW_UNAUTHENTICATED=0`).
+2. Leave all Dodo Payments variables unset.
+
+Trove serves `CLERK_PUBLISHABLE_KEY` (and optional `POSTHOG_PROJECT_TOKEN`) to
+the web dashboard at runtime via `GET /v1/config`. With billing keys unset:
+
+- Billing, pricing UI, plan limits, and per-user SaaS rate limits are disabled
+  (every account is unlimited).
+- Clerk sign-ups are open by default (set `TROVE_WAITLIST=1` only if you want
+  new accounts held for `/admin` approval).
+- In-app Clerk organization creation is enabled in the team switcher.
+- The claude.ai / Claude Desktop OAuth connector works out of the box (see
+  [oauth.md](oauth.md)).
+
 ## Health Checks
 
 - `GET /health` checks that the process is alive and reports store/auth mode.
 - `GET /ready` checks that the backing store is reachable.
+- `GET /v1/config` returns public runtime UI configuration (`clerkPublishableKey`, `billingEnabled`, `posthogToken`, `allowOrgCreation`, `selfHosted`).
 
 Use `/ready` for load balancer and container health checks.
 
 ## Local Production Build
 
+`docker-compose.yml` binds Postgres to host port `5433` by default (override with `TROVE_PG_PORT`):
+
 ```bash
 npm ci
 npm run build
-DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run db:migrate:prod
+DATABASE_URL=postgres://trove:trove@localhost:5433/trove npm run db:migrate:prod
 TROVE_SERVICE_TOKENS='agent-token|agent|graph:read,graph:write,graph:export;admin-token|admin-agent|graph:admin' \
-  DATABASE_URL=postgres://trove:trove@localhost:5432/trove \
+  DATABASE_URL=postgres://trove:trove@localhost:5433/trove \
   npm run start:prod
 ```
 
 ## Docker Compose
 
-Start Postgres only:
+For a ready-to-run self-hosted stack using the published multi-arch image, use
+`docker-compose.selfhost.yml`:
+
+```bash
+docker compose -f docker-compose.selfhost.yml up -d
+```
+
+For local source builds via `docker-compose.yml`, start Postgres only:
 
 ```bash
 docker compose up -d postgres
 ```
 
-Build and run the hosted service:
+Or build and run the app service:
 
 ```bash
 export TROVE_SERVICE_TOKENS='local-dev-token|local-agent|graph:admin'
 docker compose --profile app up -d --build app
 ```
 
-The container starts with:
+The container entrypoint (`Dockerfile`) runs:
 
 ```bash
-npm run db:migrate:prod && npm run start:prod
+node dist/scripts/applyMigrations.js && exec node dist/src/server.js
 ```
 
-This keeps migrations close to startup. The runner (`src/migrate.ts`) records each applied file in `schema_migrations` with its checksum, so a migration runs once per database and later boots skip it; the first boot against a database that predates the ledger re-applies every file once (they are idempotent) and records it. Concurrent starts serialise on an advisory lock. Postgres readiness is handled by the Compose health check.
+Using `exec` hands PID 1 directly to `node` once migrations succeed so `SIGTERM` shuts down the server and job worker cleanly. The runner (`src/migrate.ts`) records each applied file in `schema_migrations` with its checksum, so a migration runs once per database and later boots skip it; concurrent starts serialise on an advisory lock. Postgres readiness is handled by the Compose health check.
 
 Verify:
 
@@ -100,17 +145,19 @@ Graph writes enqueue durable `graph_job` rows for:
 - `refresh_obsidian_projection`
 - `lint_graph`
 - `refresh_embeddings`
-- `reconcile_node` (write-time reconciliation; conservative heuristic by default — the LLM judge runs once an LLM key exists, and `TROVE_RECONCILE_JUDGE=0` turns it off. Cost is bounded by construction: candidates beyond the calibrated `SKIP_DISTANCE` (0.45, a constant in `src/reconcile.ts`) are gated out, survivors are judged in one batched call per write, and `TROVE_RECONCILE_JUDGE_BUDGET` is a per-owner-per-hour backstop (default 100, 0 disables). The budget is **in-process**: each worker tracks its own window and it resets on restart, so across N workers the effective ceiling is N×100 and a crash-loop re-arms it. The distance gate, not the budget, is the real cost bound — the budget only catches pathological bursts)
+- `reconcile_node` (write-time reconciliation; conservative heuristic by default — the LLM judge runs once an LLM key exists, and `TROVE_RECONCILE_JUDGE=0` turns it off. Cost is bounded by construction: candidates beyond the calibrated `SKIP_DISTANCE` (0.45, a constant in `src/reconcile.ts`) are gated out, survivors are judged in one batched call per write, and an in-process per-owner-per-hour budget constant (`DEFAULT_RECONCILE_JUDGE_BUDGET = 100` in `src/reconcile.ts`) backstops bursts. Each worker tracks its own window and it resets on restart, so the distance gate — not the budget — is the real cost bound)
 - `recall_self_test` (daily per owner)
-- `dream` (offline consolidation, see `src/dream.ts`): per owner, at most every 6h, only with `TROVE_DREAM=1`. It writes supersedes edges and entity pages, never deletes, and retires unused notes only when a run's payload asks for it. Anyone can run it on demand with `enqueue_job` kind `dream`.
+- `dream` (offline consolidation, see `src/dream.ts`): at most every 6h when `TROVE_DREAM=1` (works in both single-tenant and multi-tenant modes). It writes supersedes edges and entity pages, never deletes, and retires unused notes only when a run's payload asks for it. Anyone can run it on demand with `enqueue_job` kind `dream`.
 
-Run a bounded worker pass:
+The API server runs an inline background worker by default (disable by passing `--no-autorun-jobs` to the server). To run a bounded one-off worker pass (default 10 jobs; pass a number to override):
 
 ```bash
-DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run jobs:run
+DATABASE_URL=postgres://trove:trove@localhost:5433/trove npm run jobs:run
+# or with a custom limit:
+DATABASE_URL=postgres://trove:trove@localhost:5433/trove npm run jobs:run -- 25
 ```
 
-In production, run `npm run jobs:run:prod` from a cron, platform scheduled job, or separate worker process. The worker claims pending jobs with database row locking, so multiple workers can run safely. Embedding jobs report missing coverage when no provider is configured; with `TROVE_EMBEDDING_PROVIDER=openai` and `OPENAI_API_KEY`, they batch missing node revisions and **text chunks** into `pgvector`.
+In production, you can also run `npm run jobs:run:prod` from a cron, platform scheduled job, or separate worker process. The worker claims pending jobs with database row locking, so multiple workers can run safely. Embedding jobs report missing coverage when no provider is configured; with `OPENAI_API_KEY` or `TROVE_EMBEDDING_API_KEY` set (and `TROVE_EMBEDDING_PROVIDER` not `"none"`), they batch missing node revisions and **text chunks** into `pgvector`.
 
 Stop only the app:
 

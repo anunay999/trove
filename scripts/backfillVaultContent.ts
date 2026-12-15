@@ -5,7 +5,7 @@
  *
  * Two modes:
  *   1. Direct Postgres: DATABASE_URL=... npm run backfill:vault -- ~/path/to/vault
- *   2. Hosted HTTP:    TROVE_API_URL=https://mytrove.in TROVE_API_TOKEN=... \
+ *   2. Hosted HTTP:    TROVE_BASE_URL=https://mytrove.in TROVE_SERVICE_TOKEN=... \
  *                      npm run backfill:vault -- ~/path/to/vault
  *
  * Flags:
@@ -185,8 +185,8 @@ function parseArgs(argv: string[]): CliOptions {
   let force = false;
   let withEvidence = false;
   let limit: number | null = null;
-  const apiUrl = process.env.TROVE_API_URL?.replace(/\/$/, "") || null;
-  const apiToken = process.env.TROVE_API_TOKEN || extractAdminTokenFromEnv() || null;
+  const apiUrl = process.env.TROVE_BASE_URL?.replace(/\/$/, "") || null;
+  const apiToken = process.env.TROVE_SERVICE_TOKEN || extractAdminTokenFromEnv() || null;
 
   for (const arg of argv) {
     if (arg === "--dry-run") dryRun = true;
@@ -197,14 +197,14 @@ function parseArgs(argv: string[]): CliOptions {
   }
 
   if (apiUrl && !apiToken) {
-    throw new Error("TROVE_API_URL set but no TROVE_API_TOKEN (or admin service token in .env).");
+    throw new Error("TROVE_BASE_URL set but no TROVE_SERVICE_TOKEN (or admin service token in .env).");
   }
 
   return { vaultRoot, dryRun, force, withEvidence, limit, apiUrl, apiToken };
 }
 
 function extractAdminTokenFromEnv(): string | null {
-  // Prefer TROVE_API_TOKEN; fall back to an admin entry in TROVE_SERVICE_TOKENS / .env.
+  // Prefer TROVE_SERVICE_TOKEN; fall back to an admin entry in TROVE_SERVICE_TOKENS / .env.
   const raw = process.env.TROVE_SERVICE_TOKENS ?? readEnvFileValue("TROVE_SERVICE_TOKENS") ?? "";
   for (const entry of raw.split(";")) {
     const [token, , scopesRaw] = entry.split("|").map((part) => part?.trim());
@@ -230,7 +230,7 @@ function readEnvFileValue(key: string): string | null {
 async function createDbBackend(): Promise<Backend> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
-    throw new Error("DATABASE_URL is required when TROVE_API_URL is not set.");
+    throw new Error("DATABASE_URL is required when TROVE_BASE_URL is not set.");
   }
   const store = new PgGraphStore({ connectionString: databaseUrl });
   const userStore = new UserStore({ connectionString: databaseUrl });
@@ -286,7 +286,7 @@ async function createDbBackend(): Promise<Backend> {
 }
 
 async function createHttpBackend(apiUrl: string, apiToken: string | null): Promise<Backend> {
-  if (!apiToken) throw new Error("TROVE_API_TOKEN required for HTTP backfill.");
+  if (!apiToken) throw new Error("TROVE_SERVICE_TOKEN required for HTTP backfill.");
   console.log(`HTTP backfill → ${apiUrl}`);
 
   const headers = {

@@ -20,6 +20,7 @@ import {
   type Scope,
   type Stats,
 } from "@/lib/api";
+import { getRuntimeConfig } from "@/lib/runtimeConfig";
 
 type UsageScope = Exclude<Scope, "all">;
 
@@ -223,10 +224,11 @@ export function UsageActivity({
   onScopeChange,
   hasAccountSettings = false,
 }: UsageActivityProps) {
+  const { billingEnabled: runtimeBillingEnabled } = getRuntimeConfig();
   const [billing, setBilling] = useState<BillingState | null>(null);
 
   useEffect(() => {
-    if (!hasAccountSettings) return;
+    if (!hasAccountSettings || !runtimeBillingEnabled) return;
     let live = true;
     const loadBilling = () => {
       void fetchBilling()
@@ -243,9 +245,9 @@ export function UsageActivity({
       live = false;
       window.removeEventListener(BILLING_UPDATED_EVENT, loadBilling);
     };
-  }, [hasAccountSettings]);
+  }, [hasAccountSettings, runtimeBillingEnabled]);
 
-  const effectiveBilling = hasAccountSettings ? billing : null;
+  const effectiveBilling = hasAccountSettings && runtimeBillingEnabled ? billing : null;
 
   const memoriesSeries = useMemo(
     () => (stats?.memoriesPerDay ?? []).map((row) => ({ date: row.date, count: row.memories })),
@@ -324,7 +326,7 @@ export function UsageActivity({
     [stats?.actions],
   );
 
-  const billingEnabled = effectiveBilling?.enabled === true;
+  const billingEnabled = runtimeBillingEnabled && effectiveBilling?.enabled === true;
 
   if (!stats && statsLoading) {
     return (
@@ -366,7 +368,9 @@ export function UsageActivity({
           <p className="mt-1.5 text-[13.5px] leading-snug text-muted-foreground">
             {scope === "team"
               ? "Shared team memory cadence, graph composition, and live activity log."
-              : "Memory cadence, daily activity pulse, graph composition, and workspace quotas."}
+              : runtimeBillingEnabled
+                ? "Memory cadence, daily activity pulse, graph composition, and workspace quotas."
+                : "Memory cadence, daily activity pulse, graph composition, and live activity log."}
           </p>
         </div>
       </div>

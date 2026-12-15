@@ -2,10 +2,10 @@ import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
+import { createGraphStore } from "../src/createStore.js";
 import { suiteStore, closeStore, isolateDatabase, hasPostgres, sleep, storeWithJobRunner } from "./helpers.js";
-import { followUpRequest } from "../src/jobs.js";
+import { followUpRequest, JOB_MAX_ATTEMPTS, maintenanceRequests } from "../src/jobs.js";
 import { UserStore } from "../src/users.js";
-import { JOB_MAX_ATTEMPTS } from "../src/jobs.js";
 import type { GraphJob, GraphOperationContext } from "../src/graphCore.js";
 
 // This suite asserts on queue state, and `runJob({})` claims whichever job is
@@ -42,12 +42,13 @@ async function sql<T extends Record<string, unknown>>(text: string, params: unkn
 /** Push a job's last update past any lease or retry backoff. */
 async function ageJob(store: unknown, jobId: string): Promise<void> {
   if (hasPostgres()) {
-    await sql("update graph_job set updated_at = now() - interval '2 days' where id = $1", [jobId]);
+    await sql("update graph_job set updated_at = now() - interval '2 days', finished_at = case when finished_at is not null then now() - interval '2 days' else null end where id = $1", [jobId]);
     return;
   }
   const jobs = (store as { graphJobs: Map<string, GraphJob> }).graphJobs;
   const job = jobs.get(jobId);
-  if (job) jobs.set(jobId, { ...job, updatedAt: new Date(Date.now() - 172_800_000).toISOString() });
+  const old = new Date(Date.now() - 172_800_000).toISOString();
+  if (job) jobs.set(jobId, { ...job, updatedAt: old, finishedAt: job.finishedAt ? old : null });
 }
 
 describe("jobs", () => {
@@ -61,16 +62,15 @@ describe("jobs", () => {
     // A one-second lease with a two-second job: without a heartbeat the
     // second claim below reclaims the row (attempts 2) and the first worker's
     // finish then overwrites a job another worker is running.
-    const previousLease = process.env.TROVE_JOB_LEASE_SECONDS;
-    process.env.TROVE_JOB_LEASE_SECONDS = "1";
-    const jobStore = storeWithJobRunner(async () => {
-      await sleep(2_000);
-      return { ownerId: null, lint: { nodes: 0, edges: 0, findings: [], errors: 0, warnings: 0 } };
+    const { store: jobStore } = createGraphStore({
+      jobLeaseSeconds: 1,
+      jobRunner: async () => {
+        await sleep(2_000);
+        return { ownerId: null, lint: { nodes: 0, edges: 0, findings: [], errors: 0, warnings: 0 } };
+      },
     });
     t.after(async () => {
       await closeStore(jobStore);
-      if (previousLease === undefined) delete process.env.TROVE_JOB_LEASE_SECONDS;
-      else process.env.TROVE_JOB_LEASE_SECONDS = previousLease;
     });
 
     const job = await jobStore.enqueueJob({
@@ -160,14 +160,7 @@ describe("jobs", () => {
     await sql("update graph_job set status = 'cancelled', finished_at = now(), updated_at = now() where id = $1", [job.id]);
   });
 
-  it("a lint that succeeded recently throttles the next write's lint enqueue", async (t) => {
-    const previous = process.env.TROVE_LINT_MIN_INTERVAL_SECONDS;
-    process.env.TROVE_LINT_MIN_INTERVAL_SECONDS = "600";
-    t.after(() => {
-      if (previous === undefined) delete process.env.TROVE_LINT_MIN_INTERVAL_SECONDS;
-      else process.env.TROVE_LINT_MIN_INTERVAL_SECONDS = previous;
-    });
-
+  it("a lint that succeeded recently throttles the next write's lint enqueue", async () => {
     const owner = await freshOwner("jobs-throttle");
     const asOwner: GraphOperationContext = { ...context, ownerId: owner };
     const key = `maintenance:lint_graph:${owner}`;
@@ -196,10 +189,15 @@ describe("jobs", () => {
     assert.equal(afterSecond.length, 1, "a write inside the interval enqueues no new lint");
     assert.ok(!afterSecond.some((job) => job.status === "pending"), "nothing pending while the last lint is fresh");
 
-    process.env.TROVE_LINT_MIN_INTERVAL_SECONDS = "0";
+    // Verify option override sets throttleSeconds=0.
+    const unthrottled = maintenanceRequests({ lint: true }, { scoped: true, ownerId: owner, readOwnerIds: [owner] }, { lintMinIntervalSeconds: 0 });
+    assert.equal(unthrottled.find((req) => req.kind === "lint_graph")?.throttleSeconds, 0);
+
+    // Once the interval has elapsed, a subsequent write enqueues lint again.
+    await ageJob(store, first.id);
     await write("Throttle third");
     const pending = (await lintsForOwner()).find((job) => job.status === "pending");
-    assert.ok(pending, "with the throttle off a write enqueues lint again");
+    assert.ok(pending, "once the throttle window passes a write enqueues lint again");
     await store.runJob({ jobId: pending.id }, context);
   });
 

@@ -106,6 +106,7 @@ export function resolveAuthMode(
   if (
     env.CLERK_SECRET_KEY?.trim()
     || env.CLERK_PUBLISHABLE_KEY?.trim()
+    || env.VITE_CLERK_PUBLISHABLE_KEY?.trim()
     || resolvers.resolveClerkToken
     || resolvers.resolveOAuthToken
   ) {
