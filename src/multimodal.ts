@@ -24,6 +24,7 @@ export const uploadUrlInputSchema = z.object({
 export const finalizeSourceInputSchema = z.object({
   objectKey: z.string().trim().min(1).max(512),
   title: z.string().trim().min(1).max(300),
+  filename: z.string().trim().min(1).max(255).optional(),
   mimeType: z.string().trim().min(1).max(128),
   contentText: z.string().trim().min(1).optional(),
   caption: z.string().trim().min(1).max(4000).optional(),
@@ -34,6 +35,27 @@ export const finalizeSourceInputSchema = z.object({
 
 export type UploadUrlInput = z.infer<typeof uploadUrlInputSchema>;
 export type FinalizeSourceInput = z.infer<typeof finalizeSourceInputSchema>;
+
+/**
+ * Resolve the effective filename to record on a finalized binary source:
+ * explicit `metadata.filename` wins when already specified; otherwise falls back
+ * to explicit `input.filename`, then the trailing segment of `objectKey`
+ * (`<ownerId>/<uploadId>/<filename>`).
+ */
+export function resolveFinalizeFilename(input: {
+  objectKey: string;
+  filename?: string | undefined;
+  metadata?: Record<string, unknown> | undefined;
+}): string | undefined {
+  const existing = input.metadata?.filename;
+  if (typeof existing === "string" && existing.trim().length > 0) {
+    return existing;
+  }
+  const explicit = input.filename?.trim();
+  if (explicit) return explicit;
+  const trailing = input.objectKey.split("/").filter(Boolean).at(-1)?.trim();
+  return trailing || undefined;
+}
 
 /**
  * Resolve which owner prefix a staged R2 upload belongs to, enforcing team-space

@@ -622,6 +622,15 @@ export async function remember(
     quality: result.guardrails.quality,
   });
 
+  const trimmedKind = typeof input.kind === "string" && input.kind.trim().length > 0 ? input.kind.trim() : undefined;
+  const nodeMetadata =
+    input.metadata !== undefined || trimmedKind !== undefined
+      ? {
+          ...(input.metadata ?? {}),
+          ...(trimmedKind !== undefined ? { kind: trimmedKind } : {}),
+        }
+      : undefined;
+
   if (!target) {
     const node = await store.capture({
       title: input.title,
@@ -630,6 +639,7 @@ export async function remember(
       content: input.content,
       evidence,
       links,
+      ...(nodeMetadata !== undefined ? { metadata: nodeMetadata } : {}),
     }, context);
     scoreSupport(node);
     await linkAcrossSpaces(node.id);
@@ -667,6 +677,7 @@ export async function remember(
     title: input.title,
     summary: input.summary,
     ...(input.content !== undefined ? { content: input.content } : {}),
+    ...(nodeMetadata !== undefined ? { metadata: nodeMetadata } : {}),
     evidence,
     links,
   };

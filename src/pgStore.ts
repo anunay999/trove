@@ -42,6 +42,7 @@ import {
 import {
   classifySkeletonNodeVitality,
   isTextUnit,
+  mergeCallerNodeMetadata,
   ownerScope,
   selectSkeletonNodeIds,
   UUID_PATTERN,
@@ -88,6 +89,7 @@ import {
   type RecallCallOptions,
   type RecallResult,
   type SearchResult,
+  type SourceSummary,
   type TextQuoteMatch,
   type TopicBriefCacheEntry,
 } from "./graphCore.js";
@@ -139,6 +141,7 @@ import { ServedUnitLog } from "./servedUnits.js";
 import { buildLintReport, LINT_FINDING_LIMIT } from "./lint.js";
 import { ActivationBuffer, type ActivationBump } from "./activation.js";
 import { createEmbeddingProviderFromEnv, vectorLiteral, type EmbeddingProvider } from "./embeddings.js";
+import { createLlmDreamModelFromEnv } from "./dreamModel.js";
 import { createRecallRerankerFromEnv, type Reranker } from "./rerank.js";
 import { createReconcileJudgeFromEnv, type ReconcileJudge } from "./reconcile.js";
 import { slugify } from "./slug.js";
@@ -162,18 +165,16 @@ const NEIGHBORHOOD_DEFAULT_MAX_NODES = 100;
 const JOB_COLUMNS = `id, kind, status, priority, payload, result, error, dedupe_key, attempts, owner_id,
               created_at, updated_at, started_at, finished_at`;
 
-function jobLeaseSeconds(): number {
-  const parsed = Number(process.env.TROVE_JOB_LEASE_SECONDS);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 900;
-}
+export const DEFAULT_JOB_LEASE_SECONDS = 900;
+const WORKER_ID = "inline-worker";
 
 /**
  * How often a running job renews its lease. A third of the lease keeps two
  * missed beats inside the window; the clamp keeps a test-sized lease from
  * hammering the pool and a huge one from waiting an hour between beats.
  */
-function leaseHeartbeatMs(): number {
-  return Math.max(250, Math.min(60_000, Math.floor((jobLeaseSeconds() * 1000) / 3)));
+function leaseHeartbeatMs(leaseSeconds: number): number {
+  return Math.max(250, Math.min(60_000, Math.floor((leaseSeconds * 1000) / 3)));
 }
 
 // Junk text units (short fragments, horizontal rules, markdown table
@@ -308,16 +309,59 @@ export function likePattern(literal: string): string {
 const likeOperatorFor = (operator: GrepOperator): "like" | "ilike" => (operator === "~" ? "like" : "ilike");
 
 /**
- * $1 pattern, $2 limit, $3/$4 owner scope, $5 the `%literal%` prefilter (bound
- * only when `prefilter` is true). The prefilter is a necessary condition for
- * the regex, so ANDing it in changes nothing about which rows match; it gives
- * the planner a trigram path even when pg_trgm cannot extract trigrams from
- * the regex itself.
+ * Normalize an optional metadata containment filter into a JSON string for `$n::jsonb`,
+ * or `null` when absent / empty (no-op filter).
  */
-export function grepNodeSql(operator: GrepOperator, prefilter: boolean): string {
+function activeMetadataFilter(filter: Record<string, unknown> | undefined): string | null {
+  if (!filter) return null;
+  const entries = Object.entries(filter).filter(([, value]) => value !== undefined);
+  if (entries.length === 0) return null;
+  return JSON.stringify(Object.fromEntries(entries));
+}
+
+/**
+ * Node metadata containment predicate using Postgres JSONB `@>`:
+ * a node matches when `node.metadata @> filter` OR at least one visible
+ * annotation (direct `source_id` or via `text_unit_id -> text_unit.source_id`)
+ * points to a visible source whose `source.metadata @> filter`.
+ */
+function nodeMetadataFilterSql(
+  nodeAlias: string,
+  filterParam: string,
+  unscopedParam: string,
+  ownersParam: string,
+): string {
+  return `(
+    ${nodeAlias}.metadata @> ${filterParam}::jsonb
+    or exists (
+      select 1
+      from annotation a
+      left join text_unit tu_m on tu_m.id = a.text_unit_id
+      join source s_m on s_m.id = coalesce(a.source_id, tu_m.source_id)
+      where a.node_id = ${nodeAlias}.id
+        and (${unscopedParam} or a.owner_id = any(${ownersParam}::uuid[]))
+        and (${unscopedParam} or s_m.owner_id = any(${ownersParam}::uuid[]))
+        and s_m.metadata @> ${filterParam}::jsonb
+    )
+  )`;
+}
+
+/**
+ * $1 pattern, $2 limit, $3/$4 owner scope, $5 the `%literal%` prefilter (bound
+ * only when `prefilter` is true), plus an optional JSONB metadata filter param
+ * ($6 when `prefilter` is true, $5 otherwise) when `hasMetadataFilter` is true.
+ * The prefilter is a necessary condition for the regex, so ANDing it in changes
+ * nothing about which rows match; it gives the planner a trigram path even when
+ * pg_trgm cannot extract trigrams from the regex itself.
+ */
+export function grepNodeSql(operator: GrepOperator, prefilter: boolean, hasMetadataFilter = false): string {
   const like = likeOperatorFor(operator);
   const nodeGuard = prefilter ? ` and (n.title ${like} $5 or n.summary ${like} $5)` : "";
   const revisionGuard = prefilter ? ` and nr.content ${like} $5` : "";
+  const metadataParam = prefilter ? "$6" : "$5";
+  const metadataGuard = hasMetadataFilter
+    ? `\n          and ${nodeMetadataFilterSql("n", metadataParam, "$3", "$4")}`
+    : "";
   // `hits` is a superset prefilter: one branch per table so each is a BitmapOr
   // over that table's trigram indexes. The revision branch matches ANY revision;
   // the outer predicate re-checks the current one, so the result set is exactly
@@ -336,19 +380,23 @@ export function grepNodeSql(operator: GrepOperator, prefilter: boolean): string 
         from hits
         join node n on n.id = hits.id
         left join node_revision nr on nr.id = n.current_revision_id
-        where n.deleted_at is null and ($3 or n.owner_id = any($4::uuid[]))
+        where n.deleted_at is null and ($3 or n.owner_id = any($4::uuid[]))${metadataGuard}
           and (n.title ${operator} $1 or coalesce(n.summary, '') ${operator} $1 or coalesce(nr.content, '') ${operator} $1)
         order by n.updated_at desc
         limit $2`;
 }
 
-export function grepUnitSql(operator: GrepOperator, prefilter: boolean): string {
+export function grepUnitSql(operator: GrepOperator, prefilter: boolean, hasMetadataFilter = false): string {
   const guard = prefilter ? ` and tu.text ${likeOperatorFor(operator)} $5` : "";
+  const metadataParam = prefilter ? "$6" : "$5";
+  const metadataGuard = hasMetadataFilter
+    ? ` and ($3 or s.owner_id = any($4::uuid[])) and s.metadata @> ${metadataParam}::jsonb`
+    : "";
   return `
-        select tu.id, tu.source_id, tu.ordinal, tu.text, s.title
+        select tu.id, tu.source_id, tu.ordinal, tu.text, s.title, s.uri, s.metadata
         from text_unit tu
         join source s on s.id = tu.source_id
-        where ($3 or tu.owner_id = any($4::uuid[])) and tu.text ${operator} $1${guard}
+        where ($3 or tu.owner_id = any($4::uuid[])) and tu.text ${operator} $1${guard}${metadataGuard}
         order by tu.created_at desc, tu.ordinal
         limit $2`;
 }
@@ -380,7 +428,11 @@ export const SEARCH_VECTORS_FILLED_SQL = `select not exists (select 1 from text_
 /** The question names this note by its title: $8 is namedTitlePatterns(query). */
 const TITLE_NAMED_SQL = `n.title ilike any($8::text[])`;
 
-export const lexicalNodeSearchSql = (vectors: SearchVectors): string => `with q as (select $7::tsquery as query),
+export const lexicalNodeSearchSql = (vectors: SearchVectors, hasMetadataFilter = false): string => {
+  const metadataGuard = hasMetadataFilter
+    ? `\n         and ${nodeMetadataFilterSql("n", "$9", "$5", "$6")}`
+    : "";
+  return `with q as (select $7::tsquery as query),
        hits as (
          select n.id
          from node n
@@ -400,7 +452,7 @@ export const lexicalNodeSearchSql = (vectors: SearchVectors): string => `with q 
          where ${revisionVector(vectors)} @@ q.query
             or nr.content ilike $4
        )
-       select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
+       select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
               greatest(
                 ts_rank_cd(${nodeVector(vectors)}, q.query),
                 ts_rank_cd(${revisionVector(vectors)}, q.query),
@@ -416,7 +468,7 @@ export const lexicalNodeSearchSql = (vectors: SearchVectors): string => `with q 
        cross join q
        where n.deleted_at is null
          and ($5 or n.owner_id = any($6::uuid[]))
-         and ($2::node_type[] is null or n.type = any($2::node_type[]))
+         and ($2::node_type[] is null or n.type = any($2::node_type[]))${metadataGuard}
          and (
            -- Giant catalog/log pages starve recall packs; only a title or slug
            -- match lets them surface in search. Grep/read/neighborhood keep them.
@@ -436,21 +488,28 @@ export const lexicalNodeSearchSql = (vectors: SearchVectors): string => `with q 
          )
        order by rank desc, n.updated_at desc
        limit $3`;
+};
 
-export const lexicalUnitSearchSql = (vectors: SearchVectors): string => `with q as (select $5::tsquery as query)
-       select id, source_id, ordinal, section_path, char_start, char_end, text, content_sha256,
+export const lexicalUnitSearchSql = (vectors: SearchVectors, hasMetadataFilter = false): string => {
+  const sourceJoin = hasMetadataFilter ? "\n       join source s on s.id = tu.source_id" : "";
+  const metadataGuard = hasMetadataFilter
+    ? "\n         and ($3 or s.owner_id = any($4::uuid[]))\n         and s.metadata @> $6::jsonb"
+    : "";
+  return `with q as (select $5::tsquery as query)
+       select tu.id, tu.source_id, tu.ordinal, tu.section_path, tu.char_start, tu.char_end, tu.text, tu.content_sha256,
               greatest(
-                ts_rank_cd(${unitVector(vectors)}, q.query),
-                case when text ilike $2 then 0.05 else 0 end
+                ts_rank_cd(${unitVector(vectors, "tu.")}, q.query),
+                case when tu.text ilike $2 then 0.05 else 0 end
               ) as rank
-       from text_unit
+       from text_unit tu${sourceJoin}
        cross join q
-       where ($3 or owner_id = any($4::uuid[])) and (
-         ${unitVector(vectors)} @@ q.query
-          or text ilike $2
+       where ($3 or tu.owner_id = any($4::uuid[]))${metadataGuard} and (
+         ${unitVector(vectors, "tu.")} @@ q.query
+          or tu.text ilike $2
        )
-       order by rank desc, created_at desc, ordinal
+       order by rank desc, tu.created_at desc, tu.ordinal
        limit $1`;
+};
 
 /**
  * The physical shape of the embedding table, which differs before and after the
@@ -492,7 +551,8 @@ export const UNOWNED_TENANT = "00000000-0000-0000-0000-000000000000";
 /**
  * The semantic node arm. Vectors occupy $1..$N; everything else is numbered
  * after them: model, type filter, limit, unscoped, owner, max distance,
- * %query%, query, candidate limit.
+ * %query%, query, candidate limit, and (when `hasMetadataFilter` is true)
+ * metadata JSONB filter at p(10).
  *
  * Probe the HNSW index FIRST, then join and filter — never filter-then-sort.
  * Each per-vector branch is `order by embedding <=> $n limit K`, the only shape
@@ -511,19 +571,34 @@ export const UNOWNED_TENANT = "00000000-0000-0000-0000-000000000000";
  * survived of a candidate window the large tenant had already filled, which was
  * usually nothing.
  */
-export function semanticNodeSearchSql(vectorCount: number, layout: EmbeddingLayout = LEGACY_EMBEDDING_LAYOUT): string {
+export function semanticNodeSearchSql(
+  vectorCount: number,
+  layout: EmbeddingLayout = LEGACY_EMBEDDING_LAYOUT,
+  hasMetadataFilter = false,
+): string {
   const p = (offset: number): string => `$${vectorCount + offset}`;
   const vt = layout.vectorType;
-  const scoped = layout.tenantReady
+  const needsNodeJoinInProbe = !layout.tenantReady || hasMetadataFilter;
+  const scoped = needsNodeJoinInProbe
     ? {
-        joins: "",
-        filter: `and (${p(4)} or e.tenant_id = any(${p(5)}::uuid[]))`,
-      }
-    : {
         joins: `
            join node_revision nr on nr.id = e.owner_id
            join node n on n.id = nr.node_id`,
-        filter: `and (${p(4)} or n.owner_id = any(${p(5)}::uuid[]))`,
+        filter: [
+          layout.tenantReady
+            ? `and (${p(4)} or e.tenant_id = any(${p(5)}::uuid[]))`
+            : `and (${p(4)} or n.owner_id = any(${p(5)}::uuid[]))`,
+          ...(hasMetadataFilter
+            ? [
+                "and n.deleted_at is null and nr.id = n.current_revision_id",
+                `and ${nodeMetadataFilterSql("n", p(10), p(4), p(5))}`,
+              ]
+            : []),
+        ].join("\n             "),
+      }
+    : {
+        joins: "",
+        filter: `and (${p(4)} or e.tenant_id = any(${p(5)}::uuid[]))`,
       };
   const branches = Array.from({ length: vectorCount }, (_, index) => `(
            select e.owner_id, e.embedding <=> $${index + 1}::${vt} as distance
@@ -535,7 +610,7 @@ export function semanticNodeSearchSql(vectorCount: number, layout: EmbeddingLayo
          )`).join(" union all ");
   return `with candidates as (${branches}),
             best as (select owner_id, min(distance) as distance from candidates group by owner_id)
-       select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id,
+       select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id,
               n.updated_at, n.access_count, n.last_accessed_at, best.distance
        from best
        join node_revision nr on nr.id = best.owner_id
@@ -554,7 +629,8 @@ export function semanticNodeSearchSql(vectorCount: number, layout: EmbeddingLayo
 
 /**
  * The semantic text-unit arm, one probe per query vector. $1 vector, $2 model,
- * $3 unscoped, $4 owner, $5 limit, $6 max distance.
+ * $3 unscoped, $4 owner, $5 limit, $6 max distance, plus optional $7 metadata
+ * JSONB filter when `hasMetadataFilter` is true.
  *
  * The probe runs over CHUNKS (migration 020) and the result is expanded back to
  * TEXT UNITS, which is the whole design: the chunk is what carries enough
@@ -575,7 +651,10 @@ export function semanticNodeSearchSql(vectorCount: number, layout: EmbeddingLayo
  * junk lines along (dropping them would break the contiguous ordinal range),
  * and a horizontal rule was never served as evidence before this change either.
  */
-export function semanticUnitSearchSql(layout: EmbeddingLayout = LEGACY_EMBEDDING_LAYOUT): string {
+export function semanticUnitSearchSql(
+  layout: EmbeddingLayout = LEGACY_EMBEDDING_LAYOUT,
+  hasMetadataFilter = false,
+): string {
   const vt = layout.vectorType;
   // After the conversion the tenant is a column on the embedding row, so the
   // chunk join becomes a pure pkey lookup on rows the limit has already chosen
@@ -583,14 +662,18 @@ export function semanticUnitSearchSql(layout: EmbeddingLayout = LEGACY_EMBEDDING
   const filter = layout.tenantReady
     ? `and ($3 or e.tenant_id = any($4::uuid[]))`
     : "and ($3 or tc.owner_id = any($4::uuid[]))";
+  const sourceJoin = hasMetadataFilter ? "\n         join source s on s.id = tc.source_id" : "";
+  const metadataFilter = hasMetadataFilter
+    ? "\n           and ($3 or s.owner_id = any($4::uuid[]))\n           and s.metadata @> $7::jsonb"
+    : "";
   return `select tu.id, tu.source_id, tu.ordinal, tu.section_path, tu.char_start, tu.char_end, tu.text, tu.content_sha256, chunk.distance
        from (
          select tc.source_id, tc.first_ordinal, tc.last_ordinal,
                 (e.embedding <=> $1::${vt}) as distance
          from embedding e
-         join text_chunk tc on tc.id = e.owner_id and e.owner_table = 'text_chunk'
+         join text_chunk tc on tc.id = e.owner_id and e.owner_table = 'text_chunk'${sourceJoin}
          where e.model = $2
-           ${filter}
+           ${filter}${metadataFilter}
          order by e.embedding <=> $1::${vt}
          limit $5
        ) chunk
@@ -614,11 +697,19 @@ type PgStoreOptions = {
    * unconfigured). Pass `null` explicitly to force the heuristic.
    */
   reconcileJudge?: ReconcileJudge | null;
+  /** Optional per-owner hourly reconcile judge budget override (default 100). */
+  reconcileJudgeBudget?: number;
+  /** Optional default batch size for embedding refresh jobs (default 256). */
+  embeddingJobLimit?: number;
+  /** Optional minimum seconds between maintenance lint runs per scope (default 600). */
+  lintMinIntervalSeconds?: number;
+  /** Optional job lease duration in seconds before another worker may reclaim (default 900). */
+  jobLeaseSeconds?: number;
   /** Recall reranker; defaults to the environment's. */
   reranker?: Reranker | null;
   /** Embedding provider; defaults to the environment's. */
   embeddings?: EmbeddingProvider | null;
-  /** Optional pluggable LLM hook for Hybrid Dream v2. */
+  /** Optional pluggable LLM hook for Hybrid Dream v2; defaults to the environment's. */
   dreamModel?: DreamModel | null;
   jobRunner?: JobRunner;
 };
@@ -626,6 +717,10 @@ type PgStoreOptions = {
 export class PgGraphStore implements GraphStore {
   private pool: pg.Pool;
   private reconcileJudge: ReconcileJudge | null;
+  private reconcileJudgeBudget: number | undefined;
+  private embeddingJobLimit: number | undefined;
+  private lintMinIntervalSeconds: number | undefined;
+  private jobLeaseSeconds: number;
   private reranker: Reranker | null;
   private embeddings: EmbeddingProvider | null;
   private dreamModel: DreamModel | null;
@@ -665,9 +760,16 @@ export class PgGraphStore implements GraphStore {
       idleTimeoutMillis: 30_000,
     });
     this.reconcileJudge = options.reconcileJudge === undefined ? createReconcileJudgeFromEnv() : options.reconcileJudge;
+    this.reconcileJudgeBudget = options.reconcileJudgeBudget;
+    this.embeddingJobLimit = options.embeddingJobLimit;
+    this.lintMinIntervalSeconds = options.lintMinIntervalSeconds;
+    this.jobLeaseSeconds =
+      typeof options.jobLeaseSeconds === "number" && Number.isFinite(options.jobLeaseSeconds) && options.jobLeaseSeconds > 0
+        ? Math.floor(options.jobLeaseSeconds)
+        : DEFAULT_JOB_LEASE_SECONDS;
     this.reranker = options.reranker === undefined ? createRecallRerankerFromEnv() : options.reranker;
     this.embeddings = options.embeddings === undefined ? createEmbeddingProviderFromEnv() : options.embeddings;
-    this.dreamModel = options.dreamModel ?? null;
+    this.dreamModel = options.dreamModel === undefined ? createLlmDreamModelFromEnv() : options.dreamModel;
     this.jobRunner = options.jobRunner ?? runJobKind;
     // Idle clients dropped by the pooler (e.g. Supabase) emit 'error'; without
     // a listener that unhandled event kills the whole process.
@@ -782,7 +884,7 @@ export class PgGraphStore implements GraphStore {
            storage_uri = coalesce(excluded.storage_uri, source.storage_uri),
            mime_type = coalesce(excluded.mime_type, source.mime_type),
            byte_size = coalesce(excluded.byte_size, source.byte_size)
-         returning id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, created_at`,
+         returning id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, metadata, created_at`,
         [
           sourceId,
           input.kind,
@@ -916,6 +1018,24 @@ export class PgGraphStore implements GraphStore {
     };
   }
 
+  async readSourcesByIds(ids: string[], context?: GraphOperationContext): Promise<Record<string, SourceSummary>> {
+    const uniqueIds = [...new Set(ids.filter((id) => UUID_PATTERN.test(id)))];
+    if (uniqueIds.length === 0) return {};
+    const scope = ownerScope(context);
+    const result = await this.pool.query(
+      `select id, kind, title, uri, mime_type, byte_size, storage_uri, metadata
+       from source
+       where id = any($1::uuid[]) and ($2 or owner_id = any($3::uuid[]))`,
+      [uniqueIds, !scope.scoped, scope.readOwnerIds],
+    );
+    const out: Record<string, SourceSummary> = {};
+    for (const row of result.rows) {
+      const summary = mapSourceSummary(row);
+      out[summary.id] = summary;
+    }
+    return out;
+  }
+
   async readDocument(input: { uri: string }, context?: GraphOperationContext): Promise<{ uri: string; title: string; contentText: string; segmentCount: number } | null> {
     const scope = ownerScope(context);
     const episodes = await this.pool.query(
@@ -960,20 +1080,34 @@ export class PgGraphStore implements GraphStore {
     const regex = compileGrepPattern(input.pattern, caseSensitive);
     const literalRegex = compileGrepPattern(input.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive);
     const likeLiteral = likePattern(input.pattern);
+    const metadataJson = activeMetadataFilter(input.metadata);
+    const hasMetadata = metadataJson !== null;
     // A literal run every match must contain lets the trigram index prefilter
     // the regex scan; patterns without one fall back to the plain regex.
     const indexLiteral = grepIndexLiteral(input.pattern);
-    const regexParams = [input.pattern, limit + 1, ...ownerParams, ...(indexLiteral === null ? [] : [likePattern(indexLiteral)])];
+    const regexParams = [
+      input.pattern,
+      limit + 1,
+      ...ownerParams,
+      ...(indexLiteral === null ? [] : [likePattern(indexLiteral)]),
+      ...(metadataJson === null ? [] : [metadataJson]),
+    ];
+    const fallbackParams = [
+      likeLiteral,
+      limit + 1,
+      ...ownerParams,
+      ...(metadataJson === null ? [] : [metadataJson]),
+    ];
     const matches: GrepMatch[] = [];
     const excerptFor = (text: string): string | null => grepExcerpt(text, regex) ?? grepExcerpt(text, literalRegex);
 
     const fetchNodes = async () => {
       let rows: Array<Record<string, unknown>>;
       try {
-        rows = (await this.pool.query(grepNodeSql(operator, indexLiteral !== null), regexParams)).rows;
+        rows = (await this.pool.query(grepNodeSql(operator, indexLiteral !== null, hasMetadata), regexParams)).rows;
       } catch {
         // JS accepted the pattern but Postgres POSIX regex rejected it — fall back to a literal scan.
-        rows = (await this.pool.query(grepNodeSql("ilike", false), [likeLiteral, limit + 1, ...ownerParams])).rows;
+        rows = (await this.pool.query(grepNodeSql("ilike", false, hasMetadata), fallbackParams)).rows;
       }
       const out: GrepMatch[] = [];
       for (const row of rows) {
@@ -997,9 +1131,9 @@ export class PgGraphStore implements GraphStore {
     const fetchSources = async () => {
       let rows: Array<Record<string, unknown>>;
       try {
-        rows = (await this.pool.query(grepUnitSql(operator, indexLiteral !== null), regexParams)).rows;
+        rows = (await this.pool.query(grepUnitSql(operator, indexLiteral !== null, hasMetadata), regexParams)).rows;
       } catch {
-        rows = (await this.pool.query(grepUnitSql("ilike", false), [likeLiteral, limit + 1, ...ownerParams])).rows;
+        rows = (await this.pool.query(grepUnitSql("ilike", false, hasMetadata), fallbackParams)).rows;
       }
       return rows.map((row): GrepMatch => {
         const text = String(row.text ?? "");
@@ -1009,6 +1143,8 @@ export class PgGraphStore implements GraphStore {
           textUnitId: String(row.id),
           ordinal: Number(row.ordinal),
           title: String(row.title),
+          uri: row.uri === null || row.uri === undefined ? null : String(row.uri),
+          metadata: asRecord(row.metadata),
           field: "text",
           excerpt: excerptFor(text) ?? text.slice(0, 240),
         };
@@ -1072,8 +1208,10 @@ export class PgGraphStore implements GraphStore {
         textUnits: reciprocalRankFusion(lexical.textUnits, semantic.textUnits),
       };
     }
+    const sourceIds = [...new Set(result.textUnits.map((unit) => unit.sourceId))];
+    const sources = sourceIds.length > 0 ? await this.readSourcesByIds(sourceIds, context) : {};
     this.servedUnits.mark(result.textUnits.map((unit) => unit.id), context);
-    return result;
+    return { ...result, sources };
   }
 
   private async lexicalSearch(input: SearchInput, scope: OwnerScope): Promise<SearchResult> {
@@ -1106,11 +1244,14 @@ export class PgGraphStore implements GraphStore {
     }
 
     const typeFilter = input.types && input.types.length > 0 ? input.types : null;
+    const metadataJson = activeMetadataFilter(input.metadata);
+    const hasMetadata = metadataJson !== null;
     const vectors = await this.searchVectors();
     const runNodeSearch = (effectiveTsquery: string) =>
-      this.pool.query(lexicalNodeSearchSql(vectors), [
+      this.pool.query(lexicalNodeSearchSql(vectors, hasMetadata), [
         input.query, typeFilter, input.limit, `%${input.query}%`, !scope.scoped, scope.readOwnerIds, effectiveTsquery,
         namedTitlePatterns(input.query),
+        ...(metadataJson === null ? [] : [metadataJson]),
       ]);
     // Strict AND first so precision is preserved whenever every term co-occurs;
     // the looser OR form only runs when AND found nothing at all.
@@ -1119,8 +1260,9 @@ export class PgGraphStore implements GraphStore {
       return strict.rows.length > 0 || !hasOrFallback ? strict : run(orQueryText);
     };
     const runUnitSearch = (effectiveTsquery: string) =>
-      this.pool.query(lexicalUnitSearchSql(vectors), [
+      this.pool.query(lexicalUnitSearchSql(vectors, hasMetadata), [
         input.limit, `%${input.query}%`, !scope.scoped, scope.readOwnerIds, effectiveTsquery,
+        ...(metadataJson === null ? [] : [metadataJson]),
       ]);
     const [nodeResult, textUnitResult] = await Promise.all([
       withOrFallback(runNodeSearch),
@@ -1149,6 +1291,8 @@ export class PgGraphStore implements GraphStore {
     if (vectors.length === 0) return { nodes: [], textUnits: [] };
     const typeFilter = input.types && input.types.length > 0 ? input.types : null;
     const maxDistance = maxSemanticDistanceFor(input);
+    const metadataJson = activeMetadataFilter(input.metadata);
+    const hasMetadata = metadataJson !== null;
 
     // The probe (see semanticNodeSearchSql) fetches a few times the limit
     // because the type filter and the giant-page rule still run after it.
@@ -1170,6 +1314,7 @@ export class PgGraphStore implements GraphStore {
       `%${input.query}%`,
       input.query,
       candidateLimit,
+      ...(metadataJson === null ? [] : [metadataJson]),
     ];
 
     // One indexable probe PER vector, merged in JS — never `least(...)` here.
@@ -1211,11 +1356,19 @@ export class PgGraphStore implements GraphStore {
           ? "set local enable_hashjoin = off; set local enable_mergejoin = off; set local hnsw.iterative_scan = relaxed_order; set local hnsw.max_scan_tuples = 40000"
           : "set local enable_hashjoin = off; set local enable_mergejoin = off",
       );
-      nodeResult = await client.query(semanticNodeSearchSql(vectors.length, layout), nodeParams);
+      nodeResult = await client.query(semanticNodeSearchSql(vectors.length, layout, hasMetadata), nodeParams);
       if (input.includeTextUnits) {
         for (const vector of vectors) {
           unitRowsByVector.push(
-            await client.query(semanticUnitSearchSql(layout), [vector, provider.model, !scope.scoped, scope.readOwnerIds, input.limit, maxDistance]),
+            await client.query(semanticUnitSearchSql(layout, hasMetadata), [
+              vector,
+              provider.model,
+              !scope.scoped,
+              scope.readOwnerIds,
+              input.limit,
+              maxDistance,
+              ...(metadataJson === null ? [] : [metadataJson]),
+            ]),
           );
         }
       }
@@ -1265,6 +1418,7 @@ export class PgGraphStore implements GraphStore {
       `select n.id, n.type, n.slug,
               coalesce(nr.title, n.title) as title,
               case when nr.title is null then n.summary else nr.summary end as summary,
+              n.metadata,
               nr.content, nr.id as current_revision_id,
               case when $4::timestamptz is null then n.updated_at else nr.created_at end as updated_at,
               n.access_count, n.last_accessed_at
@@ -1302,12 +1456,18 @@ export class PgGraphStore implements GraphStore {
     const unitsById = new Map(
       evidenceMap.get(node.id)?.map((unit) => [unit.id, unit] as const) ?? [],
     );
-    const sourceOnlyIds = [...new Set(
-      annotations
-        .filter((annotation) => !annotation.textUnitId && annotation.sourceId)
-        .map((annotation) => annotation.sourceId as string),
-    )];
-    const sourcesById = await this.sourcesByIds(sourceOnlyIds, scope);
+    const referencedSourceIds = new Set<string>();
+    for (const annotation of annotations) {
+      if (annotation.sourceId) referencedSourceIds.add(annotation.sourceId);
+      if (annotation.textUnitId) {
+        const unit = unitsById.get(annotation.textUnitId);
+        if (unit) referencedSourceIds.add(unit.sourceId);
+      }
+    }
+    for (const unit of unitsById.values()) {
+      referencedSourceIds.add(unit.sourceId);
+    }
+    const sourcesById = await this.sourcesByIds([...referencedSourceIds], scope);
 
     const evidence: Array<TextUnit | GraphSource> = [];
     for (const annotation of annotations) {
@@ -1322,12 +1482,17 @@ export class PgGraphStore implements GraphStore {
       }
     }
 
+    const sources: Record<string, SourceSummary> = {};
+    for (const [id, source] of sourcesById) {
+      sources[id] = toSourceSummary(source);
+    }
+
     // A tracked read is an agent-facing one — its evidence was actually shown,
     // so it counts as served. Internal reads (trackAccess: false) show nothing.
     if (opts?.trackAccess ?? true) {
       this.servedUnits.mark(evidence.filter(isTextUnit).map((unit) => unit.id), context);
     }
-    return { ...node, evidence, annotations };
+    return { ...node, evidence, annotations, sources };
   }
 
   async getEvidenceForNodes(
@@ -1552,12 +1717,12 @@ export class PgGraphStore implements GraphStore {
                and (e.expired_at is null or e.expired_at > $4::timestamptz)))
            and not next_node.id = any(walk.path)
        )
-       select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
+       select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
               min(walk.depth) as level
        from walk
        join node n on n.id = walk.node_id
        left join node_revision nr on nr.id = n.current_revision_id
-       group by n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+       group by n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
        order by level, n.id
        limit $9`,
       [input.nodeId, input.depth ?? 1, input.predicates ?? null, input.asOf ?? null, input.includeExpired ?? false, !scope.scoped, scope.readOwnerIds, validAt, maxNodes],
@@ -1927,7 +2092,7 @@ export class PgGraphStore implements GraphStore {
       await client.query("set local pg_trgm.similarity_threshold = 0.25");
       // `%` engages node_title_trgm_idx (GIN); `similarity() > 0.25` cannot.
       const result = await client.query(
-        `select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
+        `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
                 greatest(
                   similarity(n.title, $1),
                   case when lower(trim(n.title)) = lower(trim($1)) then 1.0 else 0 end
@@ -1983,11 +2148,12 @@ export class PgGraphStore implements GraphStore {
       const revisionId = randomUUID();
       const slug = await this.uniqueSlug(slugify(input.title), client, scope);
       const content = input.content ?? null;
+      const metadata = mergeCallerNodeMetadata(undefined, input.metadata);
 
       await client.query(
         `insert into node (id, type, slug, title, summary, metadata, owner_id)
-         values ($1, $2, $3, $4, $5, '{}'::jsonb, $6)`,
-        [id, input.type, slug, input.title, input.summary, ownerId],
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+        [id, input.type, slug, input.title, input.summary, JSON.stringify(metadata), ownerId],
       );
       await client.query(
         `insert into node_revision (
@@ -2051,7 +2217,7 @@ export class PgGraphStore implements GraphStore {
       const actorUuid = await this.actorUuidForContext(client, context);
       const uScope = ownerScope(context);
       const current = await client.query(
-        `select n.id, n.title, n.summary, n.current_revision_id, nr.content
+        `select n.id, n.title, n.summary, n.metadata, n.current_revision_id, nr.content
          from node n
          left join node_revision nr on nr.id = n.current_revision_id
          where n.id = $1 and n.deleted_at is null and ($2 or n.owner_id = $3)
@@ -2071,6 +2237,10 @@ export class PgGraphStore implements GraphStore {
       const currentTitle = String(current.rows[0].title);
       const currentSummary = current.rows[0].summary == null ? null : String(current.rows[0].summary);
       const currentContent = current.rows[0].content ?? null;
+      const currentMetadata = asRecord(current.rows[0].metadata);
+      const nextMetadata = input.metadata !== undefined
+        ? JSON.stringify(mergeCallerNodeMetadata(currentMetadata, input.metadata))
+        : null;
       const nextTitle = input.title ?? currentTitle;
       const nextSummary = input.summary ?? currentSummary;
       const nextContent = input.content ?? currentContent;
@@ -2121,9 +2291,10 @@ export class PgGraphStore implements GraphStore {
              summary = coalesce($2, summary),
              slug = coalesce($3, slug),
              current_revision_id = $4,
+             metadata = coalesce($6::jsonb, metadata),
              updated_at = now()
          where id = $5`,
-        [input.title ?? null, input.summary ?? null, nextSlug, revisionId, input.nodeId],
+        [input.title ?? null, input.summary ?? null, nextSlug, revisionId, input.nodeId, nextMetadata],
       );
       if (revisionId !== currentRevisionId) {
         // Superseded revisions lose their embeddings so semantic search can
@@ -2770,12 +2941,12 @@ export class PgGraphStore implements GraphStore {
     const includeViews = options?.includeViews ?? true;
     const p: [boolean, string | null] = [!scope.scoped, scope.ownerId];
     const nodeQuery = includeContent
-      ? `select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+      ? `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
          from node n
          left join node_revision nr on nr.id = n.current_revision_id
          where n.deleted_at is null and ($1 or n.owner_id = $2)
          order by n.slug`
-      : `select n.id, n.type, n.slug, n.title, n.summary, null::text as content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+      : `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, null::text as content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
          from node n
          where n.deleted_at is null and ($1 or n.owner_id = $2)
          order by n.slug`;
@@ -3612,7 +3783,7 @@ export class PgGraphStore implements GraphStore {
       }).finally(() => {
         inFlight = false;
       });
-    }, leaseHeartbeatMs());
+    }, leaseHeartbeatMs(this.jobLeaseSeconds));
     timer.unref?.();
     return {
       stop: () => {
@@ -3988,7 +4159,7 @@ export class PgGraphStore implements GraphStore {
    * Lint is also throttled here, at the one place every mutation funnels
    * through: dedupe collapses a burst into one row, but steady state was
    * still a full lint after every single write. A scope whose lint succeeded
-   * within TROVE_LINT_MIN_INTERVAL_SECONDS (default 600) gets no new lint;
+   * within `lintMinIntervalSeconds` (default 600s) gets no new lint;
    * the first write past the window does. The check is keyed on the same
    * dedupe key the job would take, so operator-triggered lints with their own
    * keys never count.
@@ -4000,7 +4171,11 @@ export class PgGraphStore implements GraphStore {
     actorUuid: string | null,
   ): Promise<void> {
     for (const request of requests) {
-      if (request.throttleSeconds > 0 && await this.succeededWithin(client, request.kind, request.dedupeKey, request.throttleSeconds)) continue;
+      const throttleSeconds =
+        request.kind === "lint_graph" && this.lintMinIntervalSeconds !== undefined
+          ? Math.max(0, Math.floor(this.lintMinIntervalSeconds))
+          : request.throttleSeconds;
+      if (throttleSeconds > 0 && await this.succeededWithin(client, request.kind, request.dedupeKey, throttleSeconds)) continue;
       const { throttleSeconds: _throttle, ...input } = request;
       await this.enqueueJobWithClient(client, input, context, actorUuid);
     }
@@ -4196,7 +4371,7 @@ export class PgGraphStore implements GraphStore {
           where status = 'running'
             and attempts >= $1
             and updated_at < now() - make_interval(secs => $2::numeric)`,
-        [JOB_MAX_ATTEMPTS, jobLeaseSeconds()],
+        [JOB_MAX_ATTEMPTS, this.jobLeaseSeconds],
       );
       // Retire failed rows that a live row of the same kind and dedupe key
       // already covers. The retry branch below would otherwise flip such a row
@@ -4266,7 +4441,7 @@ export class PgGraphStore implements GraphStore {
          order by priority desc, created_at
          for update skip locked
          limit 1`,
-        [jobId ?? null, jobLeaseSeconds(), JOB_MAX_ATTEMPTS],
+        [jobId ?? null, this.jobLeaseSeconds, JOB_MAX_ATTEMPTS],
       );
 
       if (result.rowCount === 0) {
@@ -4281,7 +4456,7 @@ export class PgGraphStore implements GraphStore {
 
       // Unique per claim, not per worker: a worker that reclaims its own
       // lease-expired row must not let the earlier attempt's finish through.
-      const claimant = `${process.env.TROVE_WORKER_ID ?? "inline-worker"}:${randomUUID()}`;
+      const claimant = `${WORKER_ID}:${randomUUID()}`;
       const claimed = await client.query(
         `update graph_job
          set status = 'running',
@@ -4309,6 +4484,8 @@ export class PgGraphStore implements GraphStore {
     return {
       store: this,
       reconcileJudge: this.reconcileJudge,
+      ...(this.reconcileJudgeBudget !== undefined ? { reconcileJudgeBudget: this.reconcileJudgeBudget } : {}),
+      ...(this.embeddingJobLimit !== undefined ? { embeddingJobLimit: this.embeddingJobLimit } : {}),
       dreamModel: this.dreamModel,
       prune: async () => ({ jobs: await this.pruneTerminalJobs(), events: await this.pruneEvents() }),
       refreshEmbeddings: (owner, limit) => this.refreshEmbeddings(owner, limit),
@@ -4323,7 +4500,7 @@ export class PgGraphStore implements GraphStore {
    */
   private async refreshEmbeddings(ownerId: string | null, limit: number): Promise<RefreshEmbeddingsResult> {
     const provider = this.embeddings;
-    const model = provider?.model ?? process.env.TROVE_EMBEDDING_MODEL ?? "unconfigured";
+    const model = provider?.model ?? "unconfigured";
 
     // Chunk whatever is still unchunked BEFORE counting, so the count sees the
     // rows this run is about to be asked to embed. Sources ingested before
@@ -4376,7 +4553,7 @@ export class PgGraphStore implements GraphStore {
     // Only once a source's chunks are all embedded do its per-line vectors go.
     const retiredTextUnitVectors = await this.retireTextUnitVectors(model, ownerId);
     return {
-      provider: process.env.TROVE_EMBEDDING_PROVIDER ?? "openai",
+      provider: provider.model === "fake" ? "fake" : (process.env.TROVE_EMBEDDING_PROVIDER?.trim().toLowerCase() || "openai"),
       model,
       status: "refreshed",
       ownerId,
@@ -5306,7 +5483,7 @@ export class PgGraphStore implements GraphStore {
 
   private async snapshotForView(view: GraphView, scope: OwnerScope): Promise<GraphViewSnapshot> {
     const nodeResult = view.includedNodeIds.length === 0 ? { rows: [] } : await this.pool.query(
-      `select n.id, n.type, n.slug, n.title, n.summary, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+      `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
        from node n
        left join node_revision nr on nr.id = n.current_revision_id
        where n.deleted_at is null and n.id = any($1::uuid[])
@@ -5394,12 +5571,13 @@ export class PgGraphStore implements GraphStore {
   }
 
   private async sourcesByIds(ids: string[], scope: OwnerScope): Promise<Map<string, GraphSource>> {
-    if (ids.length === 0) return new Map();
+    const uniqueIds = [...new Set(ids.filter((id) => UUID_PATTERN.test(id)))];
+    if (uniqueIds.length === 0) return new Map();
     const result = await this.pool.query(
-      `select id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, created_at
+      `select id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, metadata, created_at
        from source
        where id = any($1::uuid[]) and ($2 or owner_id = any($3::uuid[]))`,
-      [ids, !scope.scoped, scope.readOwnerIds],
+      [uniqueIds, !scope.scoped, scope.readOwnerIds],
     );
     return new Map(result.rows.map((row) => [String(row.id), mapSource(row)]));
   }
@@ -5416,6 +5594,33 @@ function mapSource(row: Record<string, unknown>): GraphSource {
     ...(row.storage_uri != null ? { storageUri: String(row.storage_uri) } : {}),
     ...(row.mime_type != null ? { mimeType: String(row.mime_type) } : {}),
     ...(row.byte_size != null ? { byteSize: Number(row.byte_size) } : {}),
+    ...(row.metadata !== undefined ? { metadata: asRecord(row.metadata) } : {}),
+  };
+}
+
+function mapSourceSummary(row: Record<string, unknown>): SourceSummary {
+  return {
+    id: String(row.id),
+    kind: row.kind as SourceSummary["kind"],
+    title: String(row.title),
+    uri: row.uri === null || row.uri === undefined ? null : String(row.uri),
+    ...(row.mime_type != null ? { mimeType: String(row.mime_type) } : {}),
+    ...(row.byte_size != null ? { byteSize: Number(row.byte_size) } : {}),
+    ...(row.storage_uri != null ? { storageUri: String(row.storage_uri) } : {}),
+    metadata: asRecord(row.metadata),
+  };
+}
+
+function toSourceSummary(source: GraphSource): SourceSummary {
+  return {
+    id: source.id,
+    kind: source.kind,
+    title: source.title,
+    uri: source.uri,
+    ...(source.mimeType !== undefined ? { mimeType: source.mimeType } : {}),
+    ...(source.byteSize !== undefined ? { byteSize: source.byteSize } : {}),
+    ...(source.storageUri !== undefined ? { storageUri: source.storageUri } : {}),
+    metadata: source.metadata ? { ...source.metadata } : {},
   };
 }
 
@@ -5466,6 +5671,7 @@ function mapNode(row: Record<string, unknown>): GraphNode {
     lastAccessedAt: row.last_accessed_at === null || row.last_accessed_at === undefined
       ? null
       : toIso(row.last_accessed_at),
+    ...(row.metadata !== undefined ? { metadata: asRecord(row.metadata) } : {}),
   };
 }
 
@@ -5552,7 +5758,7 @@ function mapView(row: Record<string, unknown>): GraphView {
 }
 
 function stripReadResult(read: ReadResult): GraphNode {
-  const { evidence: _evidence, annotations: _annotations, ...node } = read;
+  const { evidence: _evidence, annotations: _annotations, sources: _sources, ...node } = read;
   return node;
 }
 

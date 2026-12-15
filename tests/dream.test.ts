@@ -2,7 +2,9 @@ import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { remember } from "../src/agentOps.js";
 import { DREAM_PAGE_MARKER, newerSpanChangesValue, performDream } from "../src/dream.js";
+import { createLlmDreamModelFromEnv } from "../src/dreamModel.js";
 import { jobResultAs } from "../src/jobResults.js";
+import { runJobKind, type DreamModel, type JobHost } from "../src/jobs.js";
 import { UserStore } from "../src/users.js";
 import { closeStore, hasPostgres, isolateDatabase, sleep, suiteStore } from "./helpers.js";
 
@@ -181,6 +183,87 @@ describe("dream (offline consolidation)", () => {
       if (previous === undefined) delete process.env.TROVE_DREAM;
       else process.env.TROVE_DREAM = previous;
     }
+  });
+
+  it("schedules dream in single-tenant self-hosted mode (owner === null) when TROVE_DREAM=1", async () => {
+    const previous = process.env.TROVE_DREAM;
+    try {
+      delete process.env.TROVE_DREAM;
+      await remember(store, { title: `dreamselfhost off ${stamp}`, type: "claim", summary: "off by default" }, context);
+      let jobs = await store.jobs({ kind: "dream", limit: 50 });
+      assert.equal(jobs.some((job) => job.dedupeKey === "maintenance:dream:__default__"), false);
+
+      process.env.TROVE_DREAM = "1";
+      await remember(store, { title: `dreamselfhost on ${stamp}`, type: "claim", summary: "scheduled for default self-hosted graph" }, context);
+      jobs = await store.jobs({ kind: "dream", limit: 50 });
+      const scheduled = jobs.find((job) => job.dedupeKey === "maintenance:dream:__default__" && job.status === "pending");
+      assert.ok(scheduled, "expected maintenance:dream:__default__ job to be enqueued");
+      assert.equal(scheduled.ownerId, null);
+      assert.equal(scheduled.payload.ownerId, null);
+      assert.equal(scheduled.payload.pages, false);
+      assert.equal(scheduled.payload.retireSupersededAfterDays, 7);
+      assert.equal(scheduled.payload.keepSeries, 3);
+    } finally {
+      if (previous === undefined) delete process.env.TROVE_DREAM;
+      else process.env.TROVE_DREAM = previous;
+    }
+  });
+
+  it("wires createLlmDreamModelFromEnv and passes host.dreamModel into dream job execution", async () => {
+    const savedKey = process.env.OPENAI_API_KEY;
+    try {
+      delete process.env.OPENAI_API_KEY;
+      assert.equal(createLlmDreamModelFromEnv(), null, "offline when no LLM key is configured");
+
+      process.env.OPENAI_API_KEY = "sk-test";
+      const fromEnv = createLlmDreamModelFromEnv();
+      assert.ok(fromEnv, "returns a DreamModel when an LLM provider is configured");
+      assert.equal(fromEnv.model, "gpt-4o-mini");
+    } finally {
+      if (savedKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = savedKey;
+    }
+
+    const marker = `dreamstage2${stamp}`;
+    const hub = await remember(store, { title: `${marker} platform`, type: "project", summary: `The ${marker} platform.` }, context);
+    for (let i = 0; i < 3; i += 1) {
+      await remember(store, {
+        title: `${marker} fact ${i}`,
+        type: "claim",
+        summary: `${marker} convention ${i}`,
+        links: [{ toSlug: hub.node.slug, predicate: "part_of" }],
+      }, context);
+    }
+
+    let dreamModelCalls = 0;
+    const fakeDreamModel: DreamModel = {
+      model: "fake-dream-llm",
+      async complete({ prompt }) {
+        dreamModelCalls += 1;
+        if (prompt.includes("ELI5 overview")) {
+          return JSON.stringify({ narrative: `Overview for ${marker} platform.` });
+        }
+        return JSON.stringify({ skip: true });
+      },
+    };
+    const host: JobHost = {
+      store,
+      reconcileJudge: null,
+      dreamModel: fakeDreamModel,
+      prune: async () => ({ jobs: 0, events: 0 }),
+      refreshEmbeddings: async (ownerId) => ({
+        provider: "none",
+        model: "unconfigured",
+        status: "skipped_no_embedding_provider",
+        ownerId,
+        chunkedSources: 0,
+        missing: { nodeRevisions: 0, textChunks: 0 },
+      }),
+    };
+
+    const result = await runJobKind(host, { id: `dream-job-${stamp}`, kind: "dream", payload: { pages: true, budget: 10 } });
+    assert.ok(dreamModelCalls > 0, "BUILTIN_RUNNERS.dream must forward host.dreamModel to performDream");
+    assert.ok(Number((result as { llmCallsUsed?: number }).llmCallsUsed) > 0);
   });
 
   it("runs as a durable job", async () => {

@@ -42,7 +42,7 @@ function jsonLd(): string {
         applicationCategory: "DeveloperApplication",
         applicationSubCategory: "MCP memory server",
         operatingSystem: "Any",
-        license: "https://www.gnu.org/licenses/agpl-3.0.html",
+        license: "https://opensource.org/licenses/MIT",
         isAccessibleForFree: true,
         codeRepository: SITE.github,
         featureList: PILLARS.map((p) => `${p.term}: ${p.body}`),

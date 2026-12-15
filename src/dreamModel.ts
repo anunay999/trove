@@ -315,28 +315,12 @@ export function adaptDreamModel(
   };
 }
 
-/**
- * Create a budgeted LLM-backed `HybridDreamModel` (also satisfying `DreamModel`
- * in `src/jobs.ts`) using Trove's shared `src/llmProvider.ts`.
- *
- * Gracefully returns `null` when no LLM API key/provider is configured.
- * Enforces a hard per-run call budget (`default maxCallsPerRun = 18`) and
- * parses all JSON outputs fail-open so a bad LLM response never crashes a dream.
- */
-export function createLlmDreamModel(
-  options?: LlmDreamModelOptions,
-): (HybridDreamModel & DreamModel) | null {
-  const provider = options?.provider !== undefined ? options.provider : resolveLlmProvider();
-  if (!provider) return null;
-
-  const modelId = options?.model?.trim() || defaultUtilityModel(provider);
-  const maxCalls = Math.max(0, Math.trunc(options?.maxCallsPerRun ?? DREAM_MODEL_DEFAULT_MAX_CALLS));
-  const timeoutMs = Math.max(1_000, Math.trunc(options?.timeoutMs ?? DREAM_LLM_TIMEOUT_MS));
-  let callsUsed = 0;
-
-  const complete: DreamModel["complete"] = async (input) => {
-    if (callsUsed >= maxCalls) return "";
-    callsUsed += 1;
+function createRawLlmDreamCompleter(
+  provider: LlmProvider,
+  modelId: string,
+  timeoutMs: number,
+): DreamModel["complete"] {
+  return async (input) => {
     try {
       const body: Record<string, unknown> = {
         temperature: 0,
@@ -360,6 +344,50 @@ export function createLlmDreamModel(
     } catch {
       return "";
     }
+  };
+}
+
+/**
+ * Build a stateless LLM-backed `DreamModel` from the environment using
+ * `resolveLlmProvider()`, or return `null` when no LLM provider is configured.
+ *
+ * Each `performDream()` run adapts this via `adaptDreamModel(..., { maxCallsPerRun })`,
+ * giving every dream run its own fresh per-run LLM call budget.
+ */
+export function createLlmDreamModelFromEnv(): DreamModel | null {
+  const provider = resolveLlmProvider();
+  if (!provider) return null;
+  const modelId = defaultUtilityModel(provider);
+  return {
+    model: modelId,
+    complete: createRawLlmDreamCompleter(provider, modelId, DREAM_LLM_TIMEOUT_MS),
+  };
+}
+
+/**
+ * Create a budgeted LLM-backed `HybridDreamModel` (also satisfying `DreamModel`
+ * in `src/jobs.ts`) using Trove's shared `src/llmProvider.ts`.
+ *
+ * Gracefully returns `null` when no LLM API key/provider is configured.
+ * Enforces a hard per-run call budget (`default maxCallsPerRun = 18`) and
+ * parses all JSON outputs fail-open so a bad LLM response never crashes a dream.
+ */
+export function createLlmDreamModel(
+  options?: LlmDreamModelOptions,
+): (HybridDreamModel & DreamModel) | null {
+  const provider = options?.provider !== undefined ? options.provider : resolveLlmProvider();
+  if (!provider) return null;
+
+  const modelId = options?.model?.trim() || defaultUtilityModel(provider);
+  const maxCalls = Math.max(0, Math.trunc(options?.maxCallsPerRun ?? DREAM_MODEL_DEFAULT_MAX_CALLS));
+  const timeoutMs = Math.max(1_000, Math.trunc(options?.timeoutMs ?? DREAM_LLM_TIMEOUT_MS));
+  const rawComplete = createRawLlmDreamCompleter(provider, modelId, timeoutMs);
+  let callsUsed = 0;
+
+  const complete: DreamModel["complete"] = async (input) => {
+    if (callsUsed >= maxCalls) return "";
+    callsUsed += 1;
+    return rawComplete(input);
   };
 
   return {

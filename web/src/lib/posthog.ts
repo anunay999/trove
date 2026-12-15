@@ -1,23 +1,16 @@
 import posthog from 'posthog-js'
 
-const token = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN as string | undefined
-const host = import.meta.env.VITE_POSTHOG_HOST as string | undefined
-
-function missing(name: string): void {
-  if (import.meta.env.DEV) {
-    throw new Error(
-      `${name} variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once ${name} is configured`,
-    )
-  }
-}
+const POSTHOG_API_HOST = '/pulse'
 
 /** Initializes PostHog once; import `posthog` from this module everywhere else. */
-export function initPostHog(): void {
-  if (!token) return missing('VITE_POSTHOG_PROJECT_TOKEN')
-  if (!host) return missing('VITE_POSTHOG_HOST')
+export function initPostHog(runtimeToken?: string | null): void {
+  const rawToken =
+    runtimeToken ?? (import.meta.env.VITE_POSTHOG_PROJECT_TOKEN as string | undefined)
+  const token = rawToken?.trim()
+  if (!token) return
   if (posthog.__loaded) return
   posthog.init(token, {
-    api_host: host,
+    api_host: POSTHOG_API_HOST,
     ui_host: 'https://us.posthog.com',
     defaults: '2026-01-30',
     // Global handler: wraps window.onerror and unhandledrejection to send $exception events

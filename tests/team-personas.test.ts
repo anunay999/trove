@@ -73,14 +73,13 @@ describe("team personas over HTTP and MCP", { skip: databaseUrl ? false : "requi
 
     const port = await freePort();
     baseUrl = `http://127.0.0.1:${port}`;
-    server = spawn(process.execPath, ["--import", "tsx", "src/server.ts"], {
+    server = spawn(process.execPath, ["--import", "tsx", "src/server.ts", "--no-autorun-jobs"], {
       cwd: new URL("..", import.meta.url).pathname,
       env: {
         ...process.env,
         PORT: String(port),
         DATABASE_URL: databaseUrl,
         TROVE_SERVICE_TOKENS: `svc-${stamp}|svc|graph:read`,
-        TROVE_AUTORUN_JOBS: "0",
         TROVE_EMBEDDING_PROVIDER: "fake",
         CLERK_SECRET_KEY: "",
         CLERK_PUBLISHABLE_KEY: "",

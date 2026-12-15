@@ -96,11 +96,10 @@ export const RERANK_MAX_CANDIDATES = 30;
  * 8s is a ceiling, not a target: one batched call scoring up to 30 candidates
  * against a small model. If traces show the p95 well under it, bring it down.
  */
-const RERANK_TIMEOUT_MS_DEFAULT = 8_000;
+export const RERANK_TIMEOUT_MS = 8_000;
 
 export function rerankTimeoutMs(): number {
-  const parsed = Number(process.env.TROVE_RECALL_RERANK_TIMEOUT_MS);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : RERANK_TIMEOUT_MS_DEFAULT;
+  return RERANK_TIMEOUT_MS;
 }
 
 /**
@@ -185,8 +184,7 @@ export function parseRerankScores(reply: string, count: number): number[] | null
 
 /**
  * Build the LLM reranker from the environment, or return null when it is not
- * configured. The model defaults to a small utility model and is overridable
- * via TROVE_RECALL_RERANK_MODEL.
+ * configured. Uses `defaultUtilityModel(provider)`.
  *
  * ON once a provider exists; `TROVE_RECALL_RERANK=0` turns it off. It shipped
  * opt-in because it puts an LLM call inside an interactive read and had no
@@ -205,7 +203,7 @@ export function createRecallRerankerFromEnv(): Reranker | null {
   if (!featureEnabled(process.env.TROVE_RECALL_RERANK)) return null;
   const provider = resolveLlmProvider();
   if (!provider) return null;
-  const model = process.env.TROVE_RECALL_RERANK_MODEL ?? defaultUtilityModel(provider);
+  const model = defaultUtilityModel(provider);
 
   return async ({ query, candidates }) => {
     if (candidates.length === 0) return [];

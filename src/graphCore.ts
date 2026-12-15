@@ -12,6 +12,7 @@ import type {
   GraphJobStatus,
   GraphNode,
   GraphSource,
+  GraphSourceSummary,
   GraphView,
   GrepInput,
   IngestInput,
@@ -235,6 +236,8 @@ export type TextQuoteMatch = {
   score: number;
 };
 
+export type SourceSummary = GraphSourceSummary;
+
 export type GraphSourceOverview = GraphSource & {
   metadata: Record<string, unknown>;
 };
@@ -254,6 +257,7 @@ export type GraphDocument = {
 export type ReadResult = GraphNode & {
   evidence: Array<TextUnit | GraphSource>;
   annotations: GraphAnnotation[];
+  sources?: Record<string, SourceSummary>;
 };
 
 /**
@@ -270,6 +274,7 @@ export type SearchResultNode = GraphNode & { distance?: number };
 export type SearchResult = {
   nodes: SearchResultNode[];
   textUnits: TextUnit[];
+  sources?: Record<string, SourceSummary>;
 };
 
 /**
@@ -311,6 +316,8 @@ export type GrepMatch = {
   textUnitId?: string;
   ordinal?: number;
   title: string;
+  uri?: string | null;
+  metadata?: Record<string, unknown>;
   field: "title" | "summary" | "content" | "text";
   excerpt: string;
 };
@@ -492,6 +499,8 @@ export type RecallResult = {
   receiptId?: string;
   /** Deep-link to 1-click causal replay in the graph view (`/graph?receipt=<id>`). */
   replayUrl?: string;
+  /** Inline source/file provenance summaries keyed by sourceId. */
+  sources?: Record<string, SourceSummary>;
 };
 
 /**
@@ -604,6 +613,8 @@ export type GraphStore = {
   ingest(input: IngestInput, context?: GraphOperationContext): MaybePromise<{ source: GraphSource; textUnits: TextUnit[] }>;
   sources(input?: { limit?: number }, context?: GraphOperationContext): MaybePromise<GraphSourceOverview[]>;
   readSource(input: { sourceId: string }, context?: GraphOperationContext): MaybePromise<GraphSourceDocument | null>;
+  /** Batch-load source provenance summaries by source ID (deduped, owner-scoped). */
+  readSourcesByIds(ids: string[], context?: GraphOperationContext): Promise<Record<string, SourceSummary>>;
   readDocument(input: { uri: string }, context?: GraphOperationContext): MaybePromise<GraphDocument | null>;
   /** `observer` is optional instrumentation only; it cannot change the result. */
   search(input: SearchInput, context?: GraphOperationContext, observer?: SearchObserver): MaybePromise<SearchResult>;
@@ -743,6 +754,84 @@ export function sha256(input: string): string {
 }
 
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Internal node metadata keys owned by sharing/privacy flows; callers cannot overwrite or spoof them. */
+export const RESERVED_NODE_METADATA_KEYS = ["keptPrivateAt", "sharedFrom", "sharedAt"] as const;
+
+const RESERVED_NODE_METADATA_KEY_SET: ReadonlySet<string> = new Set(RESERVED_NODE_METADATA_KEYS);
+
+/**
+ * Merge caller-supplied node metadata onto existing node metadata while
+ * preserving reserved internal keys (`keptPrivateAt`, `sharedFrom`, `sharedAt`)
+ * and any untouched existing keys (such as workspace-policy `kind` unless
+ * explicitly provided by the caller).
+ */
+export function mergeCallerNodeMetadata(
+  existing: Record<string, unknown> | undefined,
+  incoming: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = existing ? { ...existing } : {};
+  if (!incoming) return merged;
+  for (const [key, value] of Object.entries(incoming)) {
+    if (
+      RESERVED_NODE_METADATA_KEY_SET.has(key) ||
+      key === "__proto__" ||
+      key === "constructor" ||
+      key === "prototype" ||
+      value === undefined
+    ) {
+      continue;
+    }
+    merged[key] = value;
+  }
+  return merged;
+}
+
+function isPlainMetadataObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function jsonbContainsValue(actual: unknown, expected: unknown): boolean {
+  if (expected === null || typeof expected !== "object") {
+    return actual === expected;
+  }
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual)) return false;
+    return expected.every((expectedItem) =>
+      actual.some((actualItem) => jsonbContainsValue(actualItem, expectedItem)),
+    );
+  }
+  if (!isPlainMetadataObject(actual)) return false;
+  for (const [key, expectedVal] of Object.entries(expected as Record<string, unknown>)) {
+    if (expectedVal === undefined) continue;
+    if (!Object.prototype.hasOwnProperty.call(actual, key)) return false;
+    if (!jsonbContainsValue(actual[key], expectedVal)) return false;
+  }
+  return true;
+}
+
+/**
+ * Postgres JSONB `@>` containment semantics in TypeScript:
+ * - Empty or undefined filter matches everything (`true`).
+ * - Missing metadata does not match a non-empty filter (`false`).
+ * - Every own key in `filter` must exist as an own key on `metadata` whose value
+ *   contains the expected value (recursive for plain objects; array containment
+ *   requires every expected element to be contained by at least one actual
+ *   element; strict `===` for primitives and `null`).
+ */
+export function matchesMetadataFilter(
+  metadata: Record<string, unknown> | undefined,
+  filter: Record<string, unknown> | undefined,
+): boolean {
+  if (!filter) return true;
+  const entries = Object.entries(filter).filter(([, value]) => value !== undefined);
+  if (entries.length === 0) return true;
+  if (!metadata || !isPlainMetadataObject(metadata)) return false;
+  return entries.every(
+    ([key, expected]) =>
+      Object.prototype.hasOwnProperty.call(metadata, key) && jsonbContainsValue(metadata[key], expected),
+  );
+}
 
 export type LightweightVitalityNode = {
   id: string;

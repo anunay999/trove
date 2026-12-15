@@ -221,7 +221,7 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
                 rel="noreferrer noopener"
                 className="underline decoration-[var(--border)] underline-offset-4 transition-colors hover:text-foreground hover:decoration-current"
               >
-                AGPL-3.0
+                MIT
               </a>
             </span>
           </div>

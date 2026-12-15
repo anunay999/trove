@@ -4,9 +4,12 @@ import { createGraphStore } from "./createStore.js";
 import { createTroveMcpServer } from "./mcpTools.js";
 import { loadMcpSkillCatalog } from "./skills.js";
 
+const STDIO_ACTOR_ID = "local-stdio-agent";
+const STDIO_REQUEST_ID = "stdio-session";
+
 const { store, driver } = createGraphStore();
 const localStdioAuthContext: AuthContext = {
-  actorId: process.env.TROVE_ACTOR_ID ?? "local-stdio-agent",
+  actorId: STDIO_ACTOR_ID,
   scopes: [
     "graph:admin",
     "graph:read",
@@ -19,7 +22,7 @@ const localStdioAuthContext: AuthContext = {
   ],
   mode: "disabled",
   interfaceId: "stdio-mcp",
-  requestId: process.env.TROVE_REQUEST_ID ?? "stdio-session",
+  requestId: STDIO_REQUEST_ID,
 };
 
 async function main(): Promise<void> {

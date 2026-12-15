@@ -25,6 +25,9 @@ export const JOB_MAX_ATTEMPTS = 5;
  */
 export const TERMINAL_JOB_RETENTION_DAYS = 30;
 
+/** Default minimum seconds between two maintenance lints of one scope. */
+export const DEFAULT_LINT_MIN_INTERVAL_SECONDS = 600;
+
 /**
  * Minimum seconds between two maintenance lints of one scope. A write inside
  * this window after a successful lint enqueues no new lint; the next write
@@ -32,9 +35,10 @@ export const TERMINAL_JOB_RETENTION_DAYS = 30;
  * bounded is lint runs per unit time, and a per-owner counter would need its
  * own table. 0 disables the throttle (tests).
  */
-export function lintMinIntervalSeconds(): number {
-  const parsed = Number(process.env.TROVE_LINT_MIN_INTERVAL_SECONDS);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 600;
+export function lintMinIntervalSeconds(override?: number): number {
+  return typeof override === "number" && Number.isFinite(override) && override >= 0
+    ? Math.floor(override)
+    : DEFAULT_LINT_MIN_INTERVAL_SECONDS;
 }
 
 /**
@@ -104,18 +108,39 @@ const maintenance = (kind: GraphJobKind, owner: string | null, throttleSeconds: 
  * their findings belong to the tenant whose write caused them; embedding
  * refresh stays global, because its result is counts and one drain over every
  * owner's missing rows is cheaper than one per tenant. Dreaming writes on its
- * own, so it is scheduled only per owner and only with TROVE_DREAM=1.
+ * own, so it is scheduled only with TROVE_DREAM=1 (per owner when scoped, or
+ * under `maintenance:dream:__default__` in single-tenant self-hosted mode).
  */
 /** A scheduled dream writes no pages (they add notes) and retires what something newer replaced. */
 const SCHEDULED_DREAM = { pages: false, retireSupersededAfterDays: 7, keepSeries: 3 };
 
-export function maintenanceRequests(changes: { lint?: boolean; embeddings?: boolean }, scope: OwnerScope): JobRequest[] {
+export type MaintenanceOptions = {
+  lintMinIntervalSeconds?: number;
+};
+
+export function maintenanceRequests(
+  changes: { lint?: boolean; embeddings?: boolean },
+  scope: OwnerScope,
+  options?: MaintenanceOptions,
+): JobRequest[] {
   const owner = scope.scoped ? scope.ownerId : null;
   const requests: JobRequest[] = [];
-  if (changes.lint) requests.push(maintenance("lint_graph", owner, lintMinIntervalSeconds()));
+  if (changes.lint) requests.push(maintenance("lint_graph", owner, lintMinIntervalSeconds(options?.lintMinIntervalSeconds)));
   if (changes.embeddings) requests.push(maintenance("refresh_embeddings", null, 0));
   requests.push(maintenance("recall_self_test", owner, selfTestMinIntervalSeconds()));
-  if (owner && optedIn(process.env.TROVE_DREAM)) requests.push(maintenance("dream", owner, DREAM_MIN_INTERVAL_SECONDS, SCHEDULED_DREAM));
+  if (optedIn(process.env.TROVE_DREAM)) {
+    if (owner) {
+      requests.push(maintenance("dream", owner, DREAM_MIN_INTERVAL_SECONDS, SCHEDULED_DREAM));
+    } else {
+      requests.push({
+        kind: "dream",
+        payload: { reason: "graph_mutation", ownerId: null, ...SCHEDULED_DREAM },
+        priority: JOB_PRIORITY.dream,
+        dedupeKey: "maintenance:dream:__default__",
+        throttleSeconds: DREAM_MIN_INTERVAL_SECONDS,
+      });
+    }
+  }
   return requests;
 }
 
@@ -180,6 +205,10 @@ export type DreamModel = {
 export type JobHost = {
   store: GraphStore;
   reconcileJudge: ReconcileJudge | null;
+  /** Optional per-owner hourly reconcile judge budget override (default 100). */
+  reconcileJudgeBudget?: number;
+  /** Optional default batch size for embedding refresh jobs (default 256). */
+  embeddingJobLimit?: number;
   /** Optional pluggable LLM hook for Hybrid Dream v2 passes. */
   dreamModel?: DreamModel | null;
   prune(): Promise<{ jobs: number; events: number }>;
@@ -210,19 +239,28 @@ const BUILTIN_RUNNERS: { [K in GraphJobKind]: (host: JobHost, owner: string | nu
     return { ownerId: owner, lint: { ...report.summary, findings: report.findings.slice(0, 200) }, prunedJobs: pruned.jobs, prunedEvents: pruned.events };
   },
   async refresh_embeddings(host, owner, payload) {
-    const limit = positiveNumber(payload.limit) ?? Number(process.env.TROVE_EMBEDDING_JOB_LIMIT ?? EMBEDDING_JOB_DEFAULT_LIMIT);
-    return host.refreshEmbeddings(owner, Number.isFinite(limit) && limit > 0 ? limit : EMBEDDING_JOB_DEFAULT_LIMIT);
+    const limit = positiveNumber(payload.limit) ?? positiveNumber(host.embeddingJobLimit) ?? EMBEDDING_JOB_DEFAULT_LIMIT;
+    return host.refreshEmbeddings(owner, limit);
   },
   async reconcile_node(host, owner, payload) {
     if (typeof payload.nodeId !== "string") throw new Error("reconcile_node: payload.nodeId is required");
-    return performReconcileNode(host.store, { nodeId: payload.nodeId, ownerId: owner }, host.reconcileJudge);
+    const judgeBudget = host.reconcileJudgeBudget;
+    return performReconcileNode(
+      host.store,
+      { nodeId: payload.nodeId, ownerId: owner, ...(judgeBudget !== undefined ? { judgeBudget } : {}) },
+      host.reconcileJudge,
+    );
   },
   async recall_self_test(host, owner, payload) {
     const sampleSize = positiveNumber(payload.sampleSize);
     return runRecallSelfTest(host.store, sampleSize === undefined ? {} : { sampleSize }, owner ? { ownerId: owner } : undefined);
   },
   async dream(host, owner, payload) {
-    return performDream(host.store, { ...dreamOptionsFromPayload(payload), ownerId: owner });
+    return performDream(host.store, {
+      ...dreamOptionsFromPayload(payload),
+      ownerId: owner,
+      ...(host.dreamModel ? { dreamModel: host.dreamModel } : {}),
+    });
   },
 };
 
@@ -292,6 +330,10 @@ export function listJobKinds(): string[] {
 /** What a store is built with. Anything left out comes from the environment (memory: no reranker or judge). */
 export type StoreOptions = {
   reconcileJudge?: ReconcileJudge | null;
+  reconcileJudgeBudget?: number;
+  embeddingJobLimit?: number;
+  lintMinIntervalSeconds?: number;
+  jobLeaseSeconds?: number;
   reranker?: Reranker | null;
   embeddings?: EmbeddingProvider | null;
   dreamModel?: DreamModel | null;

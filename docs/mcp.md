@@ -1,254 +1,244 @@
-# MCP Access
+# MCP Access & Setup
 
-Trove exposes the same evidence graph through MCP so agents can read, write, link, and project knowledge without touching storage directly.
+Trove exposes its full memory graph over the **Model Context Protocol (MCP)** so any MCP client — Claude Code, Claude Desktop, Cursor, Codex, claude.ai, or custom agents — can recall, remember, link, and curate shared knowledge without touching storage directly.
 
-**How agents should use the tools** (session loop, grep/read/recall routing, continuous capture): see **[agent-usage.md](agent-usage.md)**.
+- **How agents should use these tools:** [How Agents Use Trove](agent-usage.md)
+- **OAuth setup for claude.ai / Claude Desktop Connectors:** [docs/oauth.md](oauth.md)
+- **Server, transport & ranking internals:** [docs/architecture.md](architecture.md)
 
-Use stdio when an agent runs on the same machine and can spawn Trove as a child process. Use Streamable HTTP when Trove is hosted and multiple agents or interfaces need one shared service endpoint.
+---
 
-Relevant MCP references:
+## 1. Quick Copy-Paste Setup
 
-- https://modelcontextprotocol.io/specification/2026-07-28 (current; stateless core, MRTR, extensions)
-- https://modelcontextprotocol.io/specification/2025-11-25/basic/transports (fallback era)
-- https://ts.sdk.modelcontextprotocol.io/v2/ (TypeScript SDK v2)
+Pick the setup that matches your client. Replace `https://mytrove.in/mcp` with `http://127.0.0.1:8787/mcp` if you are self-hosting locally with Docker (see [quickstart.md](quickstart.md)).
 
-## Protocol Eras and the Tasks Extension
-
-Trove serves **both MCP protocol eras from one endpoint** (`/mcp`):
-
-- **2026-07-28 (stateless)** — no `initialize` handshake, no `Mcp-Session-Id`; every request carries its protocol version and capabilities in `_meta`. `Mcp-Method`/`Mcp-Name` headers are required on POSTs and header/body disagreement is rejected with `-32020`. Tools/resources/prompts are served with cache hints (`ttlMs` + `cacheScope`), so clients skip redundant list round-trips.
-- **2025-era (initialize handshake)** — served per-request statelessly for older clients; behavior is byte-compatible with the pre-migration server.
-
-The **tasks extension** (`io.modelcontextprotocol/tasks`) is advertised on the 2026 era. A client that declares the extension per-request gets `export_obsidian` as a polled task: `tools/call` returns `resultType: "task"` with a durable `taskId` (state lives in the `mcp_task` table, so any instance serves `tasks/get`), the client polls until `completed`, and the final `CallToolResult` arrives inlined in the task. Clients that do not declare the extension — including all 2025-era clients — keep the blocking behavior. The three extension methods are dispatched at the HTTP seam; see `src/mcpTasks.ts` for why they cannot live inside the SDK request table today (typescript-sdk #2598).
-
-## Local Stdio Server
-
-Run against the local Postgres store:
+### Claude Code (HTTP — Hosted or Self-Hosted)
 
 ```bash
-DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run mcp
+claude mcp add trove --transport http https://mytrove.in/mcp \
+  --header "Authorization: Bearer <your-token>"
 ```
 
-Run against the in-memory development store:
+*(If running locally with auth disabled via `TROVE_ALLOW_UNAUTHENTICATED=1`, omit the `--header` flag.)*
+
+### Claude Code (Local stdio — No HTTP Server Needed)
 
 ```bash
-npm run mcp
+claude mcp add trove -- npx tsx /path/to/trove/src/mcpServer.ts
 ```
 
-## Connector Command
+### claude.ai & Claude Desktop (Account Connectors — OAuth)
 
-For an agent client that spawns stdio MCP servers:
+Open **Settings → Connectors → Add custom connector**:
+
+- **Name:** `Trove`
+- **Remote MCP server URL:** `https://mytrove.in/mcp`
+- **Advanced settings:** Leave Client ID/Secret blank (Dynamic Client Registration handles it).
+
+Click **Add**, then **Connect** and sign in. See [docs/oauth.md](oauth.md) for self-hosted OAuth setup.
+
+### Claude Desktop (Local stdio via `claude_desktop_config.json`)
 
 ```json
 {
-  "command": "npx",
-  "args": ["tsx", "/Users/anunay/dev/trove/src/mcpServer.ts"],
-  "env": {
-    "DATABASE_URL": "postgres://trove:trove@localhost:5432/trove"
+  "mcpServers": {
+    "trove": {
+      "command": "npx",
+      "args": ["tsx", "/path/to/trove/src/mcpServer.ts"],
+      "env": {
+        "DATABASE_URL": "postgres://trove:trove@localhost:5432/trove"
+      }
+    }
   }
 }
 ```
 
-## Hosted Streamable HTTP
+*(Omit `DATABASE_URL` to run against the ephemeral in-memory store for a quick tryout.)*
 
-Start the API:
+### Cursor (`.cursor/mcp.json`)
+
+**Hosted or self-hosted HTTP:**
+
+```json
+{
+  "mcpServers": {
+    "trove": {
+      "url": "https://mytrove.in/mcp",
+      "headers": {
+        "Authorization": "Bearer <your-token>"
+      }
+    }
+  }
+}
+```
+
+**Or local stdio:**
+
+```json
+{
+  "mcpServers": {
+    "trove": {
+      "command": "npx",
+      "args": ["tsx", "/path/to/trove/src/mcpServer.ts"],
+      "env": {
+        "DATABASE_URL": "postgres://trove:trove@localhost:5432/trove"
+      }
+    }
+  }
+}
+```
+
+### Codex & Other MCP Clients
+
+Point any Streamable HTTP MCP client at:
+
+- **URL:** `https://mytrove.in/mcp` (or `http://127.0.0.1:8787/mcp` for local Docker)
+- **Header:** `Authorization: Bearer <your-token>`
+
+To run a local stdio process manually:
 
 ```bash
-DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm start
+# With local Postgres
+DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run mcp
+
+# In-memory dev store (zero DB)
+npm run mcp
 ```
 
-Then point remote MCP clients at:
+---
 
-```text
-http://localhost:8787/mcp
-```
+## 2. Authentication & Scopes
 
-For production, put this endpoint behind TLS plus OAuth or scoped service tokens. The MCP endpoint and the JSON API share the same store and validation layer.
+Trove resolves `Authorization: Bearer <token>` automatically across four credential types:
 
-Trove resolves a `Authorization: Bearer <token>` in four ways, by prefix: env **service tokens** (agents/ops), `oat_` **Clerk OAuth access tokens** (browser connectors — see [oauth.md](oauth.md)), `trove_` **per-user API keys** (dashboard-managed), and Clerk **session JWTs** (dashboard). CLI/stdio clients use service tokens or per-user keys; the claude.ai/Claude Desktop Connectors panel uses the OAuth flow.
+| Credential type | Where it comes from | Best for |
+|---|---|---|
+| **Per-user API key (`trove_…`)** | Dashboard → API Keys | Claude Code, Cursor, Codex, scripts |
+| **Service token** | `TROVE_SERVICE_TOKENS` env var | Self-hosted Docker, CI, ops agents |
+| **Clerk OAuth token (`oat_…` / JWT)** | OAuth flow ([docs/oauth.md](oauth.md)) | claude.ai & Claude Desktop Connectors |
+| **Clerk session JWT** | Dashboard login | Web UI |
 
-### Service Tokens
+### Configuring Self-Hosted Service Tokens
 
-Local development runs without auth if `TROVE_SERVICE_TOKENS` is unset. Hosted deployments should set it.
-
-Token format:
+Entries in `TROVE_SERVICE_TOKENS` use `token|actor_id|scope,scope` separated by `;`:
 
 ```bash
-TROVE_SERVICE_TOKENS='read-token|reader|graph:read;agent-token|agent|graph:read,graph:write,graph:export;admin-token|admin-agent|graph:admin'
+TROVE_SERVICE_TOKENS='read-token|reader|graph:read;agent-token|agent|graph:read,graph:write,graph:export;admin-token|ops|graph:admin'
 ```
 
-Each entry is:
+| Scope | What it unlocks |
+|---|---|
+| `graph:read` | `orient`, `recall`, `report_outcome`, `grep`, `read`, `neighborhood`, `project`, read-only resources |
+| `graph:write` | All write tools (`remember`, `connect`, `forget`, `ingest`, `annotate`, `share*`, `configure_policy`, views) |
+| `graph:write:capture` | `remember` (create path) |
+| `graph:write:update` | `remember` (revise path), `annotate`, views |
+| `graph:write:link` | `connect`, `forget` |
+| `graph:write:ingest` | `ingest` |
+| `graph:export` | `export_obsidian` |
+| `graph:admin` | Everything, including `events`, `lint`, `jobs`, `enqueue_job`, `run_job` |
 
-```text
-token|actor_id|scope,scope
-```
+Optional attribution headers (`X-Trove-Interface`, `X-Request-Id`) are recorded on `graph_event`. MCP HTTP defaults to `interface_id = "mcp"`; local stdio defaults to `"stdio-mcp"`.
 
-Clients send:
+---
 
-```http
-Authorization: Bearer agent-token
-```
+## 3. Tool Cheat Sheet
 
-Optional attribution headers:
+Tool visibility is automatically tiered by your credential's scopes (**core** for every credential, **curator** for write scopes, **operator** for `graph:admin`).
 
-```http
-X-Trove-Interface: obsidian-plugin
-X-Request-Id: request-123
-```
+### Core Tools (Everyday Agent Loop)
 
-The service stores these on `graph_event.interface_id` and `graph_event.request_id`. MCP Streamable HTTP defaults to `interface_id = mcp`; plain JSON HTTP defaults to `interface_id = http`.
+| Tool | What it does | Highlights |
+|---|---|---|
+| `orient` | Fast, zero-LLM workspace primer | Returns top hub slugs, active patterns/rules, common predicates, and starter hints |
+| `recall` | Token-budgeted brief for **open questions** | Default `tokenBudget: 8000`; supports `metadata` JSONB `@>` filter (no neighbor/evidence leakage); returns hydrated `sources` map + inline `[source:…]` titles/URIs + `receiptId`; present belief only (no `asOf`) |
+| `grep` | Fast exact / regex lookup | Prefer over `recall` for ticket IDs, errors, ports, or flags; supports `metadata` filter; returns `uri` + `metadata` on source hits |
+| `read` | Full body of one note or raw source | Lookup by `id` or `slug`; supports `asOf` for node revision history; returns `metadata` + hydrated `sources` map |
+| `remember` | Create or revise a distilled note | Matches exact title/slug; accepts caller `metadata` (merges safely, strips reserved keys `keptPrivateAt`/`sharedFrom`/`sharedAt`), `kind`, `space`, `links`, `evidence` quotes, `inferred`, `idempotencyKey`; returns `similar` |
+| `connect` | Add a typed edge between notes | Supports bitemporal `validFrom`/`validUntil` and `supersedesEdgeId` to replace an old link without deleting history |
+| `forget` | Retire outdated beliefs on the record | `query` previews first (`dryRun: true`); explicit `slugs`/`nodeIds`/`edgeIds` apply immediately; `restore: true` brings nodes back |
+| `report_outcome` | Give feedback on a `recall` receipt | Pass `receiptId` + which atoms helped or misled so future recalls rank better |
 
-Supported scopes:
+### Curator Tools (Write Scopes)
 
-- `graph:read` - recall, grep, read, neighborhood, project
-- `graph:write` - all write tools
-- `graph:write:capture` - remember (create path)
-- `graph:write:update` - remember (revise path), annotations, views
-- `graph:write:link` - connect and forget
-- `graph:write:ingest` - ingest sources
-- `graph:export` - export Obsidian projections
-- `graph:admin` - all operations
+| Tool | What it does |
+|---|---|
+| `ingest` | Store raw long-form material as addressable `text_unit` spans (then `remember` short facts citing them). Supports `metadata`, `space`, and `idempotencyKey`. |
+| `annotate` | Tag a source span (`supports`, `contradicts`, `mentions`, `todo`, `important_quote`) without creating a note. |
+| `neighborhood` | Expand a bounded graph neighborhood (`depth`, `maxNodes`, `asOf`, `validAt`, `includeExpired`). |
+| `project` | Render a node as markdown, a mind map, or an agent context pack. |
+| `shareable` / `share` / `unshare` | List private notes eligible for your team workspace, promote approved notes (or mark `keepPrivate: true`), or move them back. |
+| `configure_policy` | Inspect or update the Living Workspace Policy (`enforcement`, custom `kinds`, `predicates`, `anchors`, `rules`, `retention`) and approve/dismiss proposals. |
+| `views` / `read_view` / `create_view` / `delete_view` | Manage durable saved mind-map views. |
 
-## Agent operating doctrine (any LLM)
+### Operator Tools (`graph:admin`)
 
-MCP clients do **not** need Claude skills. Doctrine is baked into the server:
+| Tool | What it does |
+|---|---|
+| `events` | Cursor-paginated graph mutation feed for interface sync. |
+| `lint` | Detect orphan nodes, missing evidence, duplicate titles, and dangling edges. |
+| `jobs` / `enqueue_job` / `run_job` | Inspect and drive the durable maintenance queue (including `dream` consolidation, `lint_graph`, projection & embedding refresh). |
+| `export_obsidian` | Generate a deterministic Obsidian vault export (`files` map + SHA-256 `manifest`). |
 
-1. **Server `instructions`** — returned on the 2025-era initialize handshake and on the 2026-era `server/discover`; hosts that surface them inject the full loop (grep/read/recall + ingest→remember→connect + mid-session capture).
-2. **Resource `trove://doctrine`** — same text; agents can `resources/read` it at session start if instructions are ignored.
-3. **Tool descriptions** — each tool states when to use it (shared source: `src/toolDefinitions.ts`, used by both MCP and `GET /v1/tools`).
-4. **Prompts** — `trove-recall`, `trove-remember`, `trove-session` for structured workflows.
-5. **Skills extension** — every `skills/<name>/SKILL.md` is served over MCP itself (see [Skills](#skills)), so a client that speaks the extension gets the companion skills without `npx skills add`.
+---
 
-**Session loop:** load before re-deriving → work → capture crystallised beliefs mid-session (several small linked atoms) → supersede corrections → close with 3–8 atoms, never one mega-node.
+## 4. Resources, Prompts & Skills
 
-**Read routing:** exact string → `grep` → optional `read` · known slug → `read` · open question → `recall` (~8000 tokens) → `read` if pack is thin.
+### Read-Only Resources
 
-**Write routing:** long material → `ingest` then `remember` 3–7 atoms with evidence then `connect` · single fact → `remember` + links · check `similar` on remember.
+| URI | Contents |
+|---|---|
+| `trove://doctrine` | Agent operating playbook (also sent in server `instructions`) |
+| `trove://workspace-guide` | Live workspace primer (top hubs, conventions, health counts) |
+| `trove://index` | Session-start memory index (markdown, max 200 lines / 25 KB) |
+| `trove://briefing/latest` | Deterministic morning briefing (recent activity, vitality, top hubs) |
+| `trove://brief/{slug}` | Cited living markdown brief for any topic hub or node |
+| `trove://source/{id}/asset` | Binary media asset associated with a stored source |
+| `trove://health` · `trove://lint` · `trove://events` · `trove://jobs` · `trove://views` · `trove://graph` | Store health, lint report, event feed, job queue, saved views, and graph snapshot |
 
-Optional Claude skills (`npx skills add anunay999/trove -g`) add progressive-disclosure workflow docs; they are not required for MCP hosts.
+### Prompts
 
-## Tools
+| Prompt | Workflow |
+|---|---|
+| `trove-recall` | Answer a question using `grep`/`read`/`recall` routing + citations |
+| `trove-remember` | Save knowledge using `ingest` → `remember` → `connect` discipline |
+| `trove-session` | Full boot → work → capture → close session loop |
+| `trove-curate` | Bounded, reversible graph cleanup (duplicates, orphans, supersessions) |
 
-Tool visibility is tiered by credential scope: core tools are shown to every credential, curator tools require a write scope, operator tools require `graph:admin`. Call-time scope checks apply regardless of visibility.
+### Built-In MCP Skills Extension
 
-Core (the everyday agent vocabulary):
+Trove also serves every `skills/<name>/SKILL.md` directly over the MCP Skills extension (`skills/list`, `skills/get`, and `skill://<name>/SKILL.md`), so compatible clients receive Trove's companion skills automatically without running `npx skills add`.
 
-- `remember` - distilled belief (not raw dump); revises on exact title/slug; check `similar`; mid-session small atoms + links
-- `recall` - open questions only; token-budgeted pack (default 8000) whose whole response fits the budget; bodies are in `context`, atoms name the notes (`bodies: true` for the older shape); `weakMatch` flags a question the graph does not answer; follow with `read` if thin; present belief only (no `asOf`)
-- `grep` - prefer over recall for ports/IPs/errors/flags; then `read` for full doc
-- `read` - full node body or raw source by id/slug; node reads accept `asOf` for recorded fact history
-- `connect` - typed edges; `supersedesEdgeId` replaces a belief on the record
-- `forget` - retire beliefs; query mode previews (dryRun) first, explicit edgeIds apply immediately
+---
 
-Curator (ingestion and curation flows):
+## 5. Obsidian Projection
 
-- `ingest` - raw evidence text units only — then remember distilled facts citing them
-- `annotate` - attach meaning to evidence without rewriting it
-- `neighborhood` - expand graph neighbors, optionally `asOf` a past time
-- `project` - render markdown, mind map, or agent context
-- `views` / `read_view` / `create_view` / `delete_view` - saved mind-map views
-
-Operator (admin credentials only):
-
-- `events` - cursor-paginated graph mutation events for interface sync
-- `lint` - graph health issues
-- `jobs` / `enqueue_job` / `run_job` - durable maintenance queue (kinds include `dream`, the offline consolidation pass; payload `budget`, `pages`, `retireAfterDays`)
-- `export_obsidian` - Obsidian vault projection with files and a manifest
-
-## Resources
-
-Trove exposes read-only MCP resources for stable agent context:
-
-- `trove://doctrine` - **agent operating model** (read at session start if needed)
-- `trove://index` - **session-start memory index** for the caller: hubs, entity pages, most-used and recently changed notes (markdown, at most 200 lines / 25 KB)
-- `trove://health` - store health
-- `trove://lint` - current graph health report
-- `trove://events` - first page of the cursor event feed
-- `trove://jobs` - recent durable maintenance jobs
-- `trove://views` - saved mind-map and projection views
-- `trove://graph` - current node and edge snapshot
-- `trove://projection/obsidian/manifest` - current Obsidian projection manifest
-
-Agents should prefer resources for read-only context and tools for operations that need input, write access, or large exports.
-
-## Prompts
-
-- `trove-recall` - answer a question with grep/read/recall routing + citations
-- `trove-remember` - save with ingest→remember→connect discipline
-- `trove-session` - full boot→work→capture→close loop for a task
-
-## Skills
-
-The server speaks the MCP Skills extension (SEP-2640, `io.modelcontextprotocol/skills`, SDK 2.4 `ext/skills`, marked experimental upstream). The catalog is the repo's `skills/` folder (override with `TROVE_SKILLS_DIR`), loaded once at startup — the same files behind `npx skills add`, `/skills/<name>.md` and the `trove-curate` prompt, so the copies cannot drift.
-
-- `skills/list` — one entry per skill: `skill://<name>/SKILL.md`, its frontmatter, and each file's size and SHA-256 digest.
-- `skills/get` and `resources/read` on `skill://<name>/SKILL.md` — the file verbatim.
-- Cache hint: `ttlMs` 1 hour, `cacheScope: "public"` (skills are identical for every caller).
-- Visible to every credential, read-only keys included. A missing folder logs a warning and the server starts without the extension.
-
-## Obsidian Projection
-
-`export_obsidian` and `GET /v1/export/obsidian` return:
-
-- `files`: a deterministic map of vault-relative paths to content
-- `manifest`: `formatVersion`, generation time, file count, content hash, and per-file hashes
-
-The generated files include:
-
-- `Trove Index.md`
-- `Trove Log.md`
-- `Trove.canvas`
-- `Trove Views.md`
-- `views/*.canvas`
-- `nodes/*.md`
-- `.trove/manifest.json`
-
-To write the projection to disk:
+Export your entire Trove graph as a clean, deterministic Obsidian vault (`Trove Index.md`, `Trove Log.md`, `Trove.canvas`, `Trove Views.md`, `views/*.canvas`, `nodes/*.md`, `.trove/manifest.json`):
 
 ```bash
 DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run export:obsidian -- exports/obsidian
 ```
 
-The writer uses the previous manifest to remove stale generated files without touching unrelated files in the target folder.
+The writer uses `.trove/manifest.json` to remove stale generated files without touching your own local Obsidian notes.
 
-## Smoke Test
+---
 
-The store, MCP-stdio, and Obsidian suites run with `npm test` (add `DATABASE_URL` to exercise Postgres):
+## 6. Protocol Support & Verification
+
+Trove serves **both MCP protocol eras** from `/mcp`:
+
+- **2026-07-28 (stateless)** — no session handshake, cache hints on list responses, and the `io.modelcontextprotocol/tasks` extension for polled async `export_obsidian` runs.
+- **2025-era** — full backward compatibility for existing clients.
+
+For MCP protocol/task internals, see [docs/architecture.md](architecture.md).
+
+### Quick Smoke Test
 
 ```bash
+# Unit + stdio MCP + Obsidian export tests (add DATABASE_URL to exercise Postgres)
 DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm test
-```
 
-The HTTP-transport, token-auth, 2026-era, and tasks-extension suites need a running server and are opt-in via `TROVE_E2E=1` (which `test:e2e` sets):
-
-```bash
-TROVE_SERVICE_TOKENS='read-token|reader|graph:read;write-token|agent|graph:read,graph:write,graph:export;admin-token|ops|graph:admin' \
-  DATABASE_URL=postgres://trove:trove@localhost:5432/trove \
-  npm start
-
-# in another shell, against the running server:
+# End-to-end HTTP MCP + auth + 2026 tasks tests against a running server
 TROVE_READ_TOKEN=read-token TROVE_WRITE_TOKEN=write-token TROVE_ADMIN_TOKEN=admin-token \
   TROVE_SERVICE_TOKEN=write-token TROVE_MCP_URL=http://localhost:8787/mcp \
   npm run test:e2e
 ```
-
-`tests/mcp-tasks.test.ts` drives the 2026-07-28 era over raw JSON-RPC fetch (no SDK client in between) and covers `server/discover`, header mismatch rejection (`-32020`), cache hints, the blocking-vs-polled `export_obsidian` split, `-32021`/`-32602` task errors, and cooperative cancel.
-
-Expected result:
-
-- MCP server starts on stdio.
-- Tool list includes the core, curator, and operator tools for an admin credential.
-- Resource list includes `trove://lint` and other stable graph URIs.
-- Prompt list includes the `trove-*` workflows.
-- `grep` returns results from the configured store.
-- `events` returns a cursor-paginated feed with `nextCursor` and `hasMore`.
-- Lexical search uses Postgres full text ranking over nodes, revisions, and text units; semantic/hybrid search uses pgvector over node revisions and text chunks, only when real embeddings exist. A chunk hit is returned as the text units it covers, so citations are unchanged.
-- `jobs` and `trove://jobs` expose queue state.
-- `views` and `trove://views` expose saved mind maps.
-- A read-only token sees only core tools and cannot remember or export.
-- HTTP and MCP writes appear in the event feed with actor, interface, and request attribution.
-- Obsidian projection includes index, log, canvas mind map, node files, and a hash manifest.
-
-## Design Rule
-
-Agents should call MCP tools, not mutate Postgres, Obsidian files, or Kuzu projections directly. The service owns write validation, evidence annotations, event logging, and projection rebuilds.

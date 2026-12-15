@@ -25,7 +25,7 @@ import {
 } from "./contracts.js";
 import { assertScopes, operationContextFromAuth, type AuthContext, type TroveScope } from "./auth.js";
 import { connect, exportGraphSpaces, forget, ingest, lintSpaces, readAny, remember } from "./agentOps.js";
-import { isTextUnit, ownerScope, type GraphOperationContext, type GraphStore } from "./graphCore.js";
+import { isTextUnit, ownerScope, type GraphOperationContext, type GraphStore, type SourceSummary } from "./graphCore.js";
 import { blobConfigFromEnv, parseStorageUri, presignGetUrl } from "./blobStore.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
@@ -384,8 +384,14 @@ export function createTroveMcpServer(
         ...result.citations.flatMap((c) => (c.sourceId ? [c.sourceId] : [])),
         ...result.evidence.map((e) => e.sourceId),
       ];
-      const mediaAssets = await collectMediaAssets(store, sourceIds, operationContext);
-      return jsonToolResult(mediaAssets.length > 0 ? { ...result, mediaAssets } : result);
+      const sources = result.sources
+        ?? (sourceIds.length > 0 ? await store.readSourcesByIds(sourceIds, operationContext) : {});
+      const mediaAssets = mediaAssetsFromSources(sources, sourceIds);
+      return jsonToolResult({
+        ...result,
+        sources,
+        ...(mediaAssets.length > 0 ? { mediaAssets } : {}),
+      });
     }),
   );
 
@@ -465,8 +471,15 @@ export function createTroveMcpServer(
       for (const annotation of result.node.annotations) {
         if (annotation.sourceId) sourceIds.push(annotation.sourceId);
       }
-      const mediaAssets = await collectMediaAssets(store, sourceIds, operationContext);
-      return jsonToolResult(mediaAssets.length > 0 ? { ...result, mediaAssets } : result);
+      const sources = result.node.sources
+        ?? (sourceIds.length > 0 ? await store.readSourcesByIds(sourceIds, operationContext) : {});
+      const mediaAssets = mediaAssetsFromSources(sources, sourceIds);
+      return jsonToolResult({
+        ...result,
+        node: result.node.sources ? result.node : { ...result.node, sources },
+        sources,
+        ...(mediaAssets.length > 0 ? { mediaAssets } : {}),
+      });
     }),
   );
 
@@ -1282,18 +1295,21 @@ function mediaAssetLinkFor(source: {
   };
 }
 
-async function collectMediaAssets(
-  store: GraphStore,
-  sourceIds: string[],
-  context?: GraphOperationContext,
-): Promise<MediaAssetLink[]> {
-  const uniqueIds = [...new Set(sourceIds)];
-  if (uniqueIds.length === 0) return [];
+function mediaAssetsFromSources(
+  sources: Record<string, SourceSummary>,
+  preferredOrder?: string[],
+): MediaAssetLink[] {
+  const seen = new Set<string>();
   const assets: MediaAssetLink[] = [];
-  for (const sourceId of uniqueIds) {
-    const source = await store.readSource({ sourceId }, context);
-    if (source?.storageUri) assets.push(mediaAssetLinkFor(source));
+  const visit = (source: SourceSummary | undefined): void => {
+    if (!source || seen.has(source.id)) return;
+    seen.add(source.id);
+    if (source.storageUri) assets.push(mediaAssetLinkFor(source));
+  };
+  if (preferredOrder) {
+    for (const sourceId of preferredOrder) visit(sources[sourceId]);
   }
+  for (const source of Object.values(sources)) visit(source);
   return assets;
 }
 

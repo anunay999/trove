@@ -21,6 +21,7 @@ import pg from "pg";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { applyMigrations } from "../src/migrate.js";
+import { DEFAULT_EMBEDDING_MODEL } from "../src/embeddings.js";
 import { PgGraphStore } from "../src/pgStore.js";
 import { performReconcileNode, type ReconcileJudge } from "../src/reconcile.js";
 import type { GraphOperationContext } from "../src/graphCore.js";
@@ -32,7 +33,7 @@ if (!BASE_URL) throw new Error("DATABASE_URL required (admin access to create th
 if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY required — calibrating against a fake provider is meaningless");
 
 const SCRATCH_DB = "trove_reconcile_cal";
-const MODEL = process.env.TROVE_EMBEDDING_MODEL ?? "text-embedding-3-small";
+const MODEL = DEFAULT_EMBEDDING_MODEL;
 
 async function createScratch(): Promise<string> {
   const admin = new pg.Client({ connectionString: BASE_URL });

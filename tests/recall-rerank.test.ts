@@ -86,15 +86,11 @@ describe("recall reranking", () => {
   });
 
   it("falls back to today's ranking when the reranker times out", async () => {
-    const saved = process.env.TROVE_RECALL_RERANK_TIMEOUT_MS;
-    process.env.TROVE_RECALL_RERANK_TIMEOUT_MS = "25";
-    try {
-      const reranker: Reranker = () => new Promise<number[]>(() => {});
-      sameRanking(await performRecall(store, recallInput, context, { reranker }), "a hung reranker changed the ranking");
-    } finally {
-      if (saved === undefined) delete process.env.TROVE_RECALL_RERANK_TIMEOUT_MS;
-      else process.env.TROVE_RECALL_RERANK_TIMEOUT_MS = saved;
-    }
+    const reranker: Reranker = () => new Promise<number[]>(() => {});
+    sameRanking(
+      await performRecall(store, recallInput, context, { reranker, rerankTimeoutMs: 25 }),
+      "a hung reranker changed the ranking",
+    );
   });
 
   it("falls back to today's ranking when the reranker returns an unusable answer", async () => {

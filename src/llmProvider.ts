@@ -60,7 +60,7 @@ export function resolveLlmProvider(): LlmProvider | null {
   const openAiKey = process.env.OPENAI_API_KEY?.trim();
   const explicitBase = process.env.OPENAI_BASE_URL?.trim();
   const baseten = (): LlmProvider | null => (basetenKey ? { apiKey: basetenKey, baseUrl: BASETEN_BASE, openRouter: false, baseten: true } : null);
-  const openRouter = (base = OPENROUTER_BASE): LlmProvider | null => (openRouterKey ? { apiKey: openRouterKey, baseUrl: base.replace(/\/$/, ""), openRouter: true } : null);
+  const openRouter = (): LlmProvider | null => (openRouterKey ? { apiKey: openRouterKey, baseUrl: OPENROUTER_BASE, openRouter: true } : null);
   const openAi = (): LlmProvider | null => (openAiKey ? { apiKey: openAiKey, baseUrl: (explicitBase || OPENAI_BASE).replace(/\/$/, ""), openRouter: false } : null);
 
   if (choice === "baseten") return baseten();
@@ -70,21 +70,26 @@ export function resolveLlmProvider(): LlmProvider | null {
 
   if (basetenKey) return baseten();
   const useOpenRouter = Boolean(openRouterKey) && (!openAiKey || !explicitBase);
-  return useOpenRouter ? openRouter(explicitBase || OPENROUTER_BASE) : openAi();
+  return useOpenRouter ? openRouter() : openAi();
 }
 
 /**
  * The same small utility model, named the way the resolved provider names it.
  *
- * Used as the default for the two JSON-shaped calls — reranking and the judge —
- * which want a cheap, fast, non-reasoning model and are both fail-open, so a
- * provider that does not serve this id degrades to "no reranking" or "heuristic
- * judging" rather than to an error. Override per caller when you want something
- * else.
+ * Used as the default for the JSON-shaped utility calls — reranking, the
+ * reconcile judge, vision OCR, and dream — which want a cheap, fast,
+ * non-reasoning model and are all fail-open, so a provider that does not serve
+ * this id degrades rather than failing. For custom OpenAI-compatible gateways
+ * (non-default `OPENAI_BASE_URL` such as Ollama, vLLM, or DeepSeek), falls back
+ * to `TROVE_CHAT_MODEL` when set so utility calls do not 404 on `"gpt-4o-mini"`.
  */
 export function defaultUtilityModel(provider: LlmProvider): string {
   if (provider.baseten) return "deepseek-ai/DeepSeek-V4.1-Flash";
-  return provider.openRouter ? "openai/gpt-4o-mini" : "gpt-4o-mini";
+  if (provider.openRouter) return "openai/gpt-4o-mini";
+  const isCustomGateway = provider.baseUrl.replace(/\/+$/, "") !== OPENAI_BASE;
+  const chatModel = process.env.TROVE_CHAT_MODEL?.trim();
+  if (isCustomGateway && chatModel) return chatModel;
+  return "gpt-4o-mini";
 }
 
 const LLM_RETRY_DELAYS_MS = [250, 750];
@@ -124,10 +129,7 @@ export async function llmFetch(
         headers: {
           "content-type": "application/json",
           authorization: `Bearer ${provider.apiKey}`,
-          // OpenRouter attributes requests to an app when these are present and
-          // ignores them otherwise, so they cost nothing to send unconditionally.
-          "http-referer": "https://mytrove.in",
-          "x-title": "Trove",
+          ...(provider.openRouter ? { "x-title": "Trove" } : {}),
         },
         signal: request.signal ? AbortSignal.any([request.signal, deadline]) : deadline,
         body: payload,

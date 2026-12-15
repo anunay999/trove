@@ -27,6 +27,7 @@ export type GraphNode = {
   lastAccessedAt: string | null;
   degree?: number;
   vitality?: VitalityState;
+  metadata?: Record<string, unknown>;
 };
 
 export type GraphEdge = {
@@ -168,6 +169,28 @@ export type Stats = {
 
 export type StatsResponse = Stats;
 
+export type SourceSummary = {
+  id: string;
+  kind: string;
+  title: string;
+  uri: string | null;
+  mimeType?: string | null;
+  byteSize?: number | null;
+  storageUri?: string | null;
+  metadata: Record<string, unknown>;
+};
+
+export type GraphSource = {
+  id: string;
+  kind: string;
+  title: string;
+  uri?: string | null;
+  mimeType?: string | null;
+  byteSize?: number | null;
+  storageUri?: string | null;
+  metadata?: Record<string, unknown>;
+};
+
 export type TextUnitEvidence = {
   id: string;
   sourceId: string;
@@ -179,9 +202,11 @@ export type NodeDetail = {
     summary: string | null;
     content: string | null;
     revisionId: string;
-    evidence: Array<TextUnitEvidence | { id: string; title: string; kind: string }>;
+    evidence: Array<TextUnitEvidence | GraphSource>;
     annotations: Array<{ id: string; motivation: string; sourceId: string | null; textUnitId: string | null }>;
+    sources?: Record<string, SourceSummary>;
   };
+  sources?: Record<string, SourceSummary>;
 };
 
 // When the user is signed in with Clerk, the App registers a provider that
@@ -613,6 +638,7 @@ export type GraphChatEvent =
     finish: "ok" | "no_model" | "no_results" | "error";
     citations: Array<{ nodeId: string | null; sourceId: string | null; textUnitId: string | null }>;
     citedNodeIds: string[];
+    sources?: Record<string, SourceSummary>;
     answer: string;
     elapsedMs: number;
   };
@@ -914,9 +940,10 @@ export const startCheckout = (interval?: BillingInterval): Promise<{ url: string
 export const openBillingPortal = (): Promise<{ url: string }> => sendJson<{ url: string }>("/v1/billing/portal");
 
 export type AdminBillingPlansResponse = {
+  enabled?: boolean;
   plans: PlanSummary[];
-  foundingEndsAt: string;
-  foundingPriceUsdMonthly: number;
+  foundingEndsAt?: string;
+  foundingPriceUsdMonthly?: number;
 };
 
 export type PlanPatch = {

@@ -9,8 +9,8 @@
  * - PROVIDER INTERFACE. `GraphChatModel` is a tiny object with a name and a
  *   token stream, injected at the call site, so tests answer questions with
  *   zero network (tests/graph-chat.test.ts).
- * - OPT-IN. `TROVE_GRAPH_CHAT=1` plus an `OPENAI_API_KEY`. Off by default: no
- *   deployment starts spending on an LLM because someone opened the graph.
+ * - AUTO-ENABLED WITH AN LLM KEY. Whenever `resolveLlmProvider()` finds a
+ *   configured provider key, graph chat works out of the box.
  * - FAIL VISIBLE, NOT FAIL OPEN. Unlike the reranker, a missing model here is
  *   not something to paper over — the endpoint still runs the real recall,
  *   still streams the whole traversal, and still returns the pack, and says in
@@ -36,7 +36,6 @@
 import type { GraphChatHistoryMessage } from "./contracts.js";
 import type { RecallResult } from "./graphCore.js";
 import { llmFetch, resolveLlmProvider } from "./llmProvider.js";
-import { optedIn } from "./flags.js";
 
 export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
@@ -64,48 +63,19 @@ export function chatTimeoutMs(): number {
 }
 
 /**
- * Reasoning models and the older chat models disagree about the request body,
- * and the disagreement is a hard 400 rather than something to discover in
- * production: a reasoning model rejects `max_tokens` ("use
- * max_completion_tokens instead") and rejects `temperature` outright, while
- * DeepSeek, GLM and every other OpenAI-compatible endpoint built against the
- * older shape only understand `max_tokens`.
- *
- * So it is configuration, not detection — a model-name prefix test would be
- * wrong the first time a provider named something differently.
- * TROVE_CHAT_REASONING_EFFORT defaults to "none" — the classic
- * `max_tokens` + `temperature` body that DeepSeek, GLM and gpt-4o-mini all
- * accept. Set it to minimal|low|medium|high when pointing at a reasoning
- * model, which then gets `max_completion_tokens` + `reasoning_effort`.
- */
-export function chatReasoningEffort(): "minimal" | "low" | "medium" | "high" | null {
-  const raw = (process.env.TROVE_CHAT_REASONING_EFFORT ?? "none").trim().toLowerCase();
-  if (raw === "none" || raw === "off" || raw === "") return null;
-  return ["minimal", "low", "medium", "high"].includes(raw)
-    ? (raw as "minimal" | "low" | "medium" | "high")
-    : "low";
-}
-
-/**
  * Why an answer came back empty, said usefully.
  *
  * `length` with nothing written means the output cap was consumed before the
- * first visible token, which on a reasoning model is the cap being too small
- * for the thinking rather than the answer being long. That is a setting, and
- * the message names it rather than leaving a blank panel.
+ * first visible token (for example, a reasoning model spending its output
+ * budget thinking).
  */
 export function emptyAnswerMessage(
   model: string,
   finishReason: string | null,
-  effort: string | null,
 ): string {
   if (finishReason === "length") {
-    return effort
-      ? `${model} spent its whole output budget reasoning and wrote nothing. `
-        + "Raise TROVE_CHAT_REASONING_EFFORT's headroom or lower the recall tokenBudget."
-      : `${model} spent its whole output budget reasoning and wrote nothing. `
-        + "It is a reasoning model: set TROVE_CHAT_REASONING_EFFORT (minimal|low|medium|high) "
-        + "so it is given the larger completion budget reasoning needs.";
+    return `${model} spent its whole output budget before writing any answer text. `
+      + "Use a non-reasoning model via TROVE_CHAT_MODEL or lower the recall tokenBudget.";
   }
   return `${model} returned no answer text${finishReason ? ` (finished: ${finishReason})` : ""}.`;
 }
@@ -250,21 +220,18 @@ export function parseChatDelta(frame: string): string | null {
 }
 
 /**
- * Build the answering model from the environment, or null when it is not
- * configured. Same key and base URL as embeddings, the reconcile judge and the
- * reranker; the opt-in flag is its own.
+ * Build the answering model from the environment, or null when no LLM provider
+ * is configured.
  */
 export function createGraphChatModelFromEnv(): GraphChatModel | null {
-  if (!optedIn(process.env.TROVE_GRAPH_CHAT)) return null;
   // Which endpoint, and the OpenRouter-first rule, live in src/llmProvider.ts —
   // shared with the reranker and the judge so the three cannot drift apart.
   // The default MODEL stays here: chat wants a conversational model, and the
   // other two want a small JSON-shaped one.
   const provider = resolveLlmProvider();
   if (!provider) return null;
-  const model = process.env.TROVE_CHAT_MODEL
-    ?? (provider.baseten ? "zai-org/GLM-5.3-Flash" : provider.openRouter ? "meta/muse-spark-1.3-contributor" : "gpt-4o-mini");
-  const effort = chatReasoningEffort();
+  const model = process.env.TROVE_CHAT_MODEL?.trim()
+    || (provider.baseten ? "zai-org/GLM-5.3-Flash" : provider.openRouter ? "meta/muse-spark-1.3-contributor" : "gpt-4o-mini");
 
   return {
     name: model,
@@ -279,12 +246,8 @@ export function createGraphChatModelFromEnv(): GraphChatModel | null {
         body: {
           stream: true,
           messages,
-          // The reasoning budget is spent before the first visible token, so a
-          // reasoning model needs headroom above the answer length or it
-          // finishes on the cap having written nothing.
-          ...(effort
-            ? { max_completion_tokens: CHAT_MAX_OUTPUT_TOKENS * 4, reasoning_effort: effort }
-            : { max_tokens: CHAT_MAX_OUTPUT_TOKENS, temperature: 0.2 }),
+          max_tokens: CHAT_MAX_OUTPUT_TOKENS,
+          temperature: 0.2,
         },
       });
       if (!response.body) throw new Error(`graph chat: ${model} returned no body`);
@@ -322,7 +285,7 @@ export function createGraphChatModelFromEnv(): GraphChatModel | null {
             yield parsed.delta;
           }
         }
-        if (emitted === 0) throw new Error(emptyAnswerMessage(model, finishReason, effort));
+        if (emitted === 0) throw new Error(emptyAnswerMessage(model, finishReason));
       } finally {
         // Reached on a normal end AND on generator.return() — the consumer
         // going away must close the upstream connection, not orphan it.

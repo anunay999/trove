@@ -1,173 +1,272 @@
-# Deployment
+# Deployment & Self-Hosting
 
-Trove can run as a compiled Node service or as a Docker Compose app service.
+Run Trove on your own server, Docker host, or Railway using the prebuilt multi-arch image (`ghcr.io/anunay999/trove:latest` — `linux/amd64` and `linux/arm64`, API + Web UI bundled together) or from source.
 
-## Runtime Contract
+> Looking for deep technical internals (outbox worker mechanics, HNSW query plans, vector indexing, or database schema)? See **[docs/architecture.md](architecture.md)**.
 
-Required in hosted mode:
+---
 
-- `DATABASE_URL`
-- `TROVE_SERVICE_TOKENS`
+## 1. Quick Pick: Choose Your Auth Mode
 
-Optional:
+Trove requires **one** authentication mode at startup. In Docker or `NODE_ENV=production`, Trove refuses to boot unauthenticated unless you explicitly opt in.
 
-- `PORT`, default `8787`
-- `RAW_BLOB_BUCKET`, reserved for object storage integration
-- `TROVE_WORKER_ID`, default `inline-worker`
-- `TROVE_WORKER_MAX_JOBS`, default `10` for the worker command
-- `TROVE_EMBEDDING_PROVIDER=openai`, `TROVE_EMBEDDING_MODEL`, `TROVE_EMBEDDING_DIMENSIONS`, and `OPENAI_API_KEY` for real embedding refresh
+| Mode | Best for | What to set |
+|---|---|---|
+| **A. Unauthenticated (Localhost)** | Solo local use bound to `127.0.0.1` | `TROVE_ALLOW_UNAUTHENTICATED=1` |
+| **B. Static Bearer Tokens** | Single-tenant server or agent-only deployments | `TROVE_SERVICE_TOKENS` (and remove/set `TROVE_ALLOW_UNAUTHENTICATED=0`) |
+| **C. Multi-Tenant Clerk** | Teams, dashboard login, per-user API keys, claude.ai OAuth | `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, `TROVE_ADMIN_EMAILS` |
 
-`.env.example` is the complete list of what a deployment sets, and
-`tests/env-surface.test.ts` enforces that: secrets, endpoints, identity,
-topology, and the switches that decide which features are on. Nothing else is an
-environment variable. Timeouts, intervals, retention windows, budgets and
-calibrated thresholds are named constants beside the code they govern — thirty
-of them were variables that no deployment had ever set, which is not
-configuration but a claim of configurability nothing honours, and it made
-"what is this set to in production?" answerable only from a dashboard.
+### Mode A — Localhost-Only Unauthenticated
 
-One resolver (`src/llmProvider.ts`) picks the endpoint for every LLM call —
-graph chat, recall reranking and the reconcile judge. `OPENROUTER_API_KEY` wins
-when present; `OPENAI_API_KEY` is the fallback; `OPENAI_BASE_URL` names a
-specific gateway. **Embeddings deliberately do not use it**: the vectors already
-stored were produced by one model at one width, so pointing them elsewhere
-corrupts a column rather than switching providers.
-
-Service tokens use:
-
-```text
-token|actor_id|scope,scope
-```
-
-Example:
+Default in `docker-compose.selfhost.yml` (safe **only** while bound to `127.0.0.1`):
 
 ```bash
-TROVE_SERVICE_TOKENS='agent-token|agent|graph:read,graph:write,graph:export;admin-token|admin-agent|graph:admin'
+TROVE_ALLOW_UNAUTHENTICATED=1
 ```
 
-## Health Checks
+*(In local dev with `NODE_ENV` unset, leaving both `TROVE_SERVICE_TOKENS` and Clerk keys unset automatically runs with auth disabled.)*
 
-- `GET /health` checks that the process is alive and reports store/auth mode.
-- `GET /ready` checks that the backing store is reachable.
+### Mode B — Static Bearer Tokens
 
-Use `/ready` for load balancer and container health checks.
+Generate a token with `openssl rand -hex 16` and pass semicolon-separated `token|actor_id|scope,scope` entries:
 
-## Local Production Build
+```bash
+TROVE_ALLOW_UNAUTHENTICATED=0
+TROVE_SERVICE_TOKENS='trove_<agent-token>|my-agent|graph:read,graph:write,graph:export;trove_<admin-token>|admin|graph:admin'
+```
+
+Available scopes: `graph:read`, `graph:write`, `graph:export`, `graph:admin`.
+
+### Mode C — Multi-Tenant Clerk Auth (Teams & Dashboard Login)
+
+Run multi-user Trove straight from the prebuilt `ghcr.io/anunay999/trove:latest` image with **zero image rebuild**:
+
+```bash
+TROVE_ALLOW_UNAUTHENTICATED=0
+CLERK_SECRET_KEY=sk_live_...
+CLERK_PUBLISHABLE_KEY=pk_live_...
+TROVE_ADMIN_EMAILS=you@example.com
+```
+
+How runtime Clerk self-hosting works:
+- Trove delivers `CLERK_PUBLISHABLE_KEY` to the Web UI at runtime via `GET /v1/config` — no frontend rebuild needed.
+- Leave all Dodo Payments variables unset, and Trove automatically keeps **billing, pricing UI, plan limits, and SaaS rate limits OFF** (every account is unlimited).
+- **Sign-ups stay open** by default (set `TROVE_WAITLIST=1` only if you want new users held for `/admin` approval).
+- **In-app organization creation** is enabled in the dashboard team switcher so users can create teams and invite members directly (see [docs/workspaces.md](workspaces.md)).
+- The **claude.ai / Claude Desktop OAuth connector** works out of the box (see [docs/oauth.md](oauth.md)).
+
+---
+
+## 2. Environment Variables Reference
+
+[`.env.example`](../.env.example) is the complete list of environment variables Trove reads (enforced by `tests/env-surface.test.ts`). Operational constants like timeouts, intervals, and calibrated thresholds live beside the code they govern rather than as env vars.
+
+### Required to Boot & Auth
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | — | Postgres connection string (with `pgvector`). Required unless `TROVE_STORE=memory`. |
+| `TROVE_STORE` | `postgres` (if `DATABASE_URL` set) else `memory` | Storage driver: `postgres` for persistent data, or `memory` for an ephemeral in-process store. |
+| `PORT` | `8787` | HTTP port for API, MCP (`/mcp`), and Web UI. |
+| `TROVE_ALLOW_UNAUTHENTICATED` | unset | Set to `1` to allow unauthenticated localhost-only access in Docker / `NODE_ENV=production`. |
+| `TROVE_SERVICE_TOKENS` | unset | Static bearer tokens (`token\|actor_id\|scope,scope;...`). |
+| `CLERK_SECRET_KEY` | unset | Clerk backend secret key (enables Mode C multi-tenant auth). |
+| `CLERK_PUBLISHABLE_KEY` | unset | Clerk frontend publishable key (served at runtime via `GET /v1/config`). |
+| `TROVE_ADMIN_EMAILS` | unset | Comma-separated admin email addresses for Clerk deployments. |
+| `TROVE_SERVICE_OWNER_EMAIL` | unset | Optional Clerk account email that `TROVE_SERVICE_TOKENS` write on behalf of. |
+
+### Optional — AI, Embeddings & Search
+
+Keyword search, regex `grep`, metadata filtering, and graph traversal work with **zero AI keys**. Add any of the variables below to enable semantic search or LLM features:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPENAI_API_KEY` | unset | All-in-one key: enables 1536-dim embeddings, Graph Chat, recall reranking, and write reconciliation. |
+| `OPENAI_BASE_URL` | OpenAI default | Custom OpenAI-compatible gateway URL (Ollama, vLLM, DeepSeek, etc.). |
+| `TROVE_CHAT_MODEL` | provider default | Chat / utility model name (used on custom gateways and Graph Chat). |
+| `OPENROUTER_API_KEY` | unset | OpenRouter API key for LLM calls. |
+| `BASETEN_API_KEY` | unset | Baseten API key for LLM calls. |
+| `TROVE_LLM_PROVIDER` | auto | Force LLM provider: `baseten`, `openrouter`, or `openai`. |
+| `TROVE_EMBEDDING_API_KEY` | unset | Dedicated OpenAI key for embeddings only (does not turn on LLM chat/rerank/reconcile). |
+| `TROVE_EMBEDDING_BASE_URL` | `https://api.openai.com/v1` | Base URL for the embeddings endpoint. |
+| `TROVE_EMBEDDING_PROVIDER` | auto when key set | `openai` or `none` (use `none` to disable embeddings even when `OPENAI_API_KEY` is set). |
+| `TROVE_RECALL_RERANK` | on when LLM key set | Set to `0` (`false`/`off`) to disable read-time LLM reranking. |
+| `TROVE_RECONCILE_JUDGE` | on when LLM key set | Set to `0` (`false`/`off`) to disable write-time LLM supersession checks. |
+| `TROVE_DREAM` | off | Set to `1` to enable background graph consolidation (runs at most every 6 hours). |
+
+### Optional — Hosted SaaS Integrations (Leave Unset for Self-Hosting)
+
+You do **not** need any of these for self-hosting:
+
+| Group | Variables | Purpose |
+|---|---|---|
+| **Billing (Dodo Payments)** | `DODO_PAYMENTS_API_KEY`, `DODO_PAYMENTS_WEBHOOK_KEY`, `DODO_PAYMENTS_ENVIRONMENT` (`test_mode`\|`live_mode`), `TROVE_PRO_PRODUCT_ID`, `TROVE_PRO_ANNUAL_PRODUCT_ID`, `TROVE_PRO_FOUNDING_PRODUCT_ID` | Optional SaaS plans & quotas (off unless API key, webhook key, and Pro product ID are all set). See [billing.md](billing.md). |
+| **Binary Media Storage (R2 / S3)** | `RAW_BLOB_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Optional object storage for PDF, image, and audio uploads (returns `501 storage_not_configured` when unset). |
+| **Lifecycle Emails, Alerts & Waitlist** | `LOOPS_API_KEY`, `TROVE_SLACK_WEBHOOK_URL`, `TROVE_WAITLIST` | Optional Loops transactional/lifecycle events, Slack alerts, and signup approval waitlist (`TROVE_WAITLIST=1`). See [lifecycle.md](lifecycle.md). |
+| **Observability & Analytics** | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `POSTHOG_PROJECT_TOKEN` | Optional Langfuse LLM tracing and runtime PostHog analytics (served via `/v1/config` and proxied through `/pulse/*`). |
+
+---
+
+## 3. Copy-Paste AI & Embeddings Recipes
+
+Embeddings always use `text-embedding-3-small` (1536 dimensions) to match the `pgvector` column width, and stay intentionally separate from your chat LLM provider.
+
+### Recipe A — OpenAI All-in-One (Simplest)
+
+Turns on semantic search, Graph Chat, recall reranking, and write reconciliation in one line:
+
+```bash
+OPENAI_API_KEY=sk-...
+```
+
+### Recipe B — Semantic Embeddings Only (Zero LLM Spend)
+
+Turns on 1536-dim semantic search without enabling Graph Chat, recall reranking, or write-time LLM reconciliation:
+
+```bash
+TROVE_EMBEDDING_API_KEY=sk-...
+```
+
+### Recipe C — OpenRouter or Baseten + OpenAI Embeddings
+
+Use OpenRouter (or Baseten) for Graph Chat / reranking / reconciliation while keeping OpenAI for 1536-dim embeddings:
+
+```bash
+OPENROUTER_API_KEY=sk-or-...
+# or: BASETEN_API_KEY=...
+# optional explicit override: TROVE_LLM_PROVIDER=openrouter
+TROVE_EMBEDDING_API_KEY=sk-...
+```
+
+### Recipe D — Custom Gateway (Ollama, vLLM, DeepSeek)
+
+Point LLM calls at any OpenAI-compatible gateway and pick your model. Either pair with OpenAI embeddings or disable embeddings with `TROVE_EMBEDDING_PROVIDER=none`:
+
+```bash
+OPENAI_API_KEY=ollama
+OPENAI_BASE_URL=http://host.docker.internal:11434/v1
+TROVE_CHAT_MODEL=llama3.1
+
+# Option 1: Pair with OpenAI embeddings
+TROVE_EMBEDDING_API_KEY=sk-...
+TROVE_EMBEDDING_BASE_URL=https://api.openai.com/v1
+
+# Option 2: No embeddings (lexical search + local LLM chat only)
+# TROVE_EMBEDDING_PROVIDER=none
+```
+
+*(See [docs/architecture.md](architecture.md) for the exact LLM provider precedence order.)*
+
+---
+
+## 4. Running in Production
+
+### Docker Compose (Recommended)
+
+Use `docker-compose.selfhost.yml` to run the prebuilt `ghcr.io/anunay999/trove:latest` image alongside `pgvector/pgvector:pg18`:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compose.selfhost.yml
+# Edit auth mode & optional AI keys in docker-compose.selfhost.yml, then start:
+docker compose -f docker-compose.selfhost.yml up -d
+```
+
+To build from a local source checkout instead:
+
+```bash
+# Postgres only (binds to host port 5433 by default)
+docker compose up -d postgres
+
+# Or build and run the app container
+export TROVE_SERVICE_TOKENS='trove_<token>|my-agent|graph:admin'
+docker compose --profile app up -d --build app
+```
+
+### Railway
+
+Trove includes [`railway.json`](../railway.json) preconfigured to build from `Dockerfile` and poll `/ready` (120-second healthcheck timeout).
+
+1. Create a new Railway project from this repository and attach a **Postgres** service with the `pgvector` extension enabled.
+2. Set `DATABASE_URL` (linked from Postgres), your chosen auth variables (`TROVE_SERVICE_TOKENS` or Clerk keys), and any optional AI keys.
+3. Deploy — migrations run automatically on boot before the HTTP server starts accepting traffic.
+
+### Compiled Node Build (Bare Metal / VM)
 
 ```bash
 npm ci
 npm run build
-DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run db:migrate:prod
-TROVE_SERVICE_TOKENS='agent-token|agent|graph:read,graph:write,graph:export;admin-token|admin-agent|graph:admin' \
-  DATABASE_URL=postgres://trove:trove@localhost:5432/trove \
+DATABASE_URL=postgres://trove:trove@localhost:5433/trove npm run db:migrate:prod
+TROVE_SERVICE_TOKENS='trove_<token>|agent|graph:read,graph:write,graph:export' \
+  DATABASE_URL=postgres://trove:trove@localhost:5433/trove \
   npm run start:prod
 ```
 
-## Docker Compose
+---
 
-Start Postgres only:
+## 5. Migrations, Health Checks, Jobs & Backups
 
-```bash
-docker compose up -d postgres
-```
+### Automatic Database Migrations
 
-Build and run the hosted service:
+The Docker container entrypoint runs:
 
 ```bash
-export TROVE_SERVICE_TOKENS='local-dev-token|local-agent|graph:admin'
-docker compose --profile app up -d --build app
+node dist/scripts/applyMigrations.js && exec node dist/src/server.js
 ```
 
-The container starts with:
+- Each migration is checksummed in `schema_migrations` and serialized with a Postgres advisory lock, so concurrent restarts are safe and already-applied migrations are skipped.
+- `exec` hands PID 1 directly to `node` so `SIGTERM` drains the HTTP server and background worker cleanly.
+- To run migrations manually outside Docker: `DATABASE_URL=... npm run db:migrate:prod`.
 
-```bash
-npm run db:migrate:prod && npm run start:prod
-```
+### Health Checks & Runtime Config
 
-This keeps migrations close to startup. The runner (`src/migrate.ts`) records each applied file in `schema_migrations` with its checksum, so a migration runs once per database and later boots skip it; the first boot against a database that predates the ledger re-applies every file once (they are idempotent) and records it. Concurrent starts serialise on an advisory lock. Postgres readiness is handled by the Compose health check.
+| Endpoint | Purpose |
+|---|---|
+| `GET /ready` | **Use for load balancers & containers.** Verifies the backing database is reachable. |
+| `GET /health` | Process liveness check plus active store and auth mode. |
+| `GET /v1/config` | Public runtime UI config (`clerkPublishableKey`, `billingEnabled`, `posthogToken`, `allowOrgCreation`, `selfHosted`). |
 
-Verify:
+Quick post-deploy verification:
 
 ```bash
 curl http://localhost:8787/ready
-TROVE_SERVICE_TOKEN=local-dev-token TROVE_MCP_URL=http://localhost:8787/mcp npm run test:e2e
+TROVE_SERVICE_TOKEN=<your-admin-token> TROVE_MCP_URL=http://localhost:8787/mcp npm run test:e2e
 ```
 
-## Worker
+### Background Worker
 
-Graph writes enqueue durable `graph_job` rows for:
+The API server runs an inline background worker by default (embedding new writes, linting, write-time reconciliation, and optional `TROVE_DREAM=1` consolidation).
 
-- `refresh_obsidian_projection`
-- `lint_graph`
-- `refresh_embeddings`
-- `reconcile_node` (write-time reconciliation; conservative heuristic by default — the LLM judge runs once an LLM key exists, and `TROVE_RECONCILE_JUDGE=0` turns it off. Cost is bounded by construction: candidates beyond the calibrated `SKIP_DISTANCE` (0.45, a constant in `src/reconcile.ts`) are gated out, survivors are judged in one batched call per write, and `TROVE_RECONCILE_JUDGE_BUDGET` is a per-owner-per-hour backstop (default 100, 0 disables). The budget is **in-process**: each worker tracks its own window and it resets on restart, so across N workers the effective ceiling is N×100 and a crash-loop re-arms it. The distance gate, not the budget, is the real cost bound — the budget only catches pathological bursts)
-- `recall_self_test` (daily per owner)
-- `dream` (offline consolidation, see `src/dream.ts`): per owner, at most every 6h, only with `TROVE_DREAM=1`. It writes supersedes edges and entity pages, never deletes, and retires unused notes only when a run's payload asks for it. Anyone can run it on demand with `enqueue_job` kind `dream`.
+- To run workers separately (cron or dedicated container), start the API with `--no-autorun-jobs` and execute:
+  ```bash
+  DATABASE_URL=... npm run jobs:run:prod
+  # Or pass a custom batch limit in dev:
+  DATABASE_URL=... npm run jobs:run -- 25
+  ```
+- Inspect or enqueue jobs via `GET /v1/jobs`, `POST /v1/jobs`, or `POST /v1/jobs/run` (admin scope).
 
-Run a bounded worker pass:
+### Backups & Production Checklist
 
-```bash
-DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run jobs:run
-```
+- **Terminate TLS** in front of Trove (Caddy, Nginx, Cloudflare, Railway, or Fly.io) and never expose `TROVE_ALLOW_UNAUTHENTICATED=1` outside `127.0.0.1`.
+- **Store secrets in a secret manager** rather than committing `.env` files.
+- **Back up Postgres** with automated snapshots and point-in-time recovery (`pg_dump` / managed Postgres backups). The Postgres volume (`trove-postgres` in Compose) is your single source of truth.
+- **Readable markdown snapshots (optional):** Export an Obsidian-compatible projection anytime with `GET /v1/export/obsidian` or `npm run export:obsidian` (keep Postgres as the canonical store).
+- **MCP clients** should connect over Streamable HTTP at `/mcp`.
 
-In production, run `npm run jobs:run:prod` from a cron, platform scheduled job, or separate worker process. The worker claims pending jobs with database row locking, so multiple workers can run safely. Embedding jobs report missing coverage when no provider is configured; with `TROVE_EMBEDDING_PROVIDER=openai` and `OPENAI_API_KEY`, they batch missing node revisions and **text chunks** into `pgvector`.
+<details>
+<summary>Upgrading a legacy pre-chunk database to halfvec(1536) embeddings</summary>
 
-Stop only the app:
+Fresh databases are already created with `halfvec(1536)` + `tenant_id` on `embedding` — you can skip this entirely for new deployments.
 
-```bash
-docker compose --profile app stop app
-```
+If you are upgrading an older database that stored per-line `vector(1536)` embeddings:
+1. Deploy the new release first and let the background `refresh_embeddings` worker finish chunking and retiring per-line vectors (`retiredTextUnitVectors` reaches `0`).
+2. Pause writers, preview the conversion plan, and apply during a short maintenance window:
+   ```bash
+   # Dry run (read-only plan)
+   DATABASE_URL=... npm run db:convert:embeddings
+   # Apply (use --parallel=0 inside small containers with 62 MB /dev/shm; --parallel=2 on managed Postgres)
+   DATABASE_URL=... npm run db:convert:embeddings -- --apply --parallel=2
+   ```
 
-## Embedding Storage
+The server automatically detects both layouts at runtime without downtime before conversion. For full lock and sizing internals, see [docs/architecture.md](architecture.md).
 
-The vector index is built on `text_chunk`, not `text_unit`: a chunk is a contiguous run of text units inside one section, capped by `CHUNK_TARGET_CHARS` (1200) and embedded with a written context prefix. Text units remain the citation grain — a semantic hit expands back to the units its chunk covers. One vector per line was 98% of the vector bytes and the direct cause of the 3 September disk-full outage.
-
-### 1. Chunk backfill — no window needed
-
-Nothing to run by hand. Every `refresh_embeddings` job chunks up to 50 un-chunked sources, embeds what is missing, then retires up to 500 per-line vectors whose source is fully chunked and embedded. The background worker drains it; watch `chunkedSources`, `embedded.textChunks` and `retiredTextUnitVectors` in the job results and wait for them to reach zero. Measured on the 188-file Scribe vault: 13,756 embeddable lines become 3,184 chunks, 76.9% fewer vectors.
-
-Deleting rows does not shrink the table. The space comes back with the rewrite in step 2.
-
-### 2. halfvec + tenant conversion — maintenance window
-
-`scripts/convertEmbeddingStorage.ts` converts `embedding.embedding` to `halfvec(1536)` and stamps `embedding.tenant_id` on every row. Measured on 5,000 real-shaped 1536-dimension vectors: 16,669 → 8,404 bytes per row including the index, HNSW build 17.5 s → 7.6 s, recall unchanged. It is not a migration because the rewrite plus the HNSW rebuild cannot finish inside Railway's 120-second healthcheck window, and a retried boot would restart it.
-
-**Run it after step 1 has drained** — the conversion is proportional to row count, so converting the smaller table is the whole point of the ordering.
-
-```bash
-# 1. Deploy first. Migration 021 adds the empty tenant_id column (catalog-only,
-#    milliseconds), so every new vector is stamped from that moment on and the
-#    script only has history to backfill.
-# 2. Stop writers: pause the worker, put the API in maintenance.
-# 3. Dry run — prints the plan, changes nothing.
-DATABASE_URL=... npm run db:convert:embeddings
-# 4. Apply.
-DATABASE_URL=... npm run db:convert:embeddings -- --apply --parallel=2
-```
-
-What it does, and what it locks:
-
-| Step | Lock | Notes |
-| --- | --- | --- |
-| `drop index embedding_hnsw_idx` | `ACCESS EXCLUSIVE`, instant | Semantic search falls back to an exact scan for the rest of the window: correct, just slower, and after step 1 the table is small enough to bear it. Migration 016 measured the tenant backfill *with* the index in place at 176 s, and the index doubling 481 MB → 996 MB with no way back but a REINDEX. Dropping first avoids both, and the index has to be rebuilt at the end regardless. |
-| batched `update … set tenant_id` | row locks only | Resumable: the predicate (`tenant_id is null`) is the progress marker, so an interrupted run continues rather than restarting. `--batch=N`, default 5000. |
-| `alter column … type halfvec(1536)` | `ACCESS EXCLUSIVE` for the whole rewrite | The long step. One pass reclaims the dead tuples the batch update just made *and* the space left by the per-line vectors step 1 retired. |
-| `create index … halfvec_cosine_ops` | `ACCESS EXCLUSIVE` | ~18k vectors rebuild in seconds. `analyze` follows. |
-
-Sizing the rebuild: an HNSW build wants `maintenance_work_mem` (`--maintenance-work-mem=`, default `256MB`) and, for parallel workers, shared memory. **The Trove container has only 62 MB of `/dev/shm`, so a build there needs `max_parallel_maintenance_workers = 0`** — the script's default. Production is Supabase, not the container, and has room; `--parallel=2` is safe there.
-
-Safe to re-run: every step checks the catalog first, so a second run reports `already converted` and changes nothing.
-
-### Before the script has run
-
-Nothing breaks. `PgGraphStore` reads the embedding column's type and whether every row is stamped from the catalog at startup (`EmbeddingLayout` in `src/pgStore.ts`) and builds its probes to match: `::vector` with the tenant filter reached through the owning row before, `::halfvec` with a filter on `embedding.tenant_id` after. It re-checks an unconverted layout at most once a minute, so a server that was up while the script ran picks the conversion up without a restart. A fresh database (local, CI, a new deployment) is born converted: migration 021 does the same rewrite when the table is empty, where it is catalog-only.
-
-## Production Notes
-
-- Put the service behind TLS.
-- Replace local service tokens with managed secrets.
-- Keep Postgres backups and point-in-time recovery enabled.
-- Use `GET /v1/export/obsidian` or `npm run export:obsidian` for Obsidian projections; do not sync generated markdown as canonical truth.
-- Agents should use MCP Streamable HTTP at `/mcp`.
-- Use `GET /v1/jobs`, `POST /v1/jobs`, `POST /v1/jobs/run`, or the MCP job tools for maintenance visibility and admin operations.
-- Interfaces should use `GET /v1/events?afterCursor=...` or `events` for incremental sync checkpoints.
+</details>

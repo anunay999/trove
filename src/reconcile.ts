@@ -41,12 +41,12 @@
  *    two similar atoms is the prior version; judged in isolation it cannot.
  *    Worst case is now 1 call per write, and writes with no near neighbour
  *    make 0.
- * 3. BUDGET — TROVE_RECONCILE_JUDGE_BUDGET caps judge calls per owner per
- *    hour (default 100; 0 disables) as a backstop against pathological write
- *    volume. In-process by design (same precedent as ServedUnitLog): each
- *    process keeps its own window, so multi-process deployments should set
- *    the number with that in mind. Overflow is recorded via="budget" and the
- *    job still succeeds — retrying immediately would just re-hit the budget.
+ * 3. BUDGET — DEFAULT_RECONCILE_JUDGE_BUDGET caps judge calls per owner per
+ *    hour (100; 0 disables when overridden via judgeBudget) as a backstop
+ *    against pathological write volume. In-process by design (same precedent as
+ *    ServedUnitLog): each process keeps its own window. Overflow is recorded
+ *    via="budget" and the job still succeeds — retrying immediately would just
+ *    re-hit the budget.
  *
  * The whole pass is idempotent: re-running it re-judges and the edge insert is
  * conflict-guarded by the store's link() dedupe.
@@ -152,17 +152,17 @@ export function partitionReconcileCandidates<T extends { distance: number | unde
 // ---------------------------------------------------------------------------
 
 const JUDGE_BUDGET_WINDOW_MS = 60 * 60 * 1000;
+export const DEFAULT_RECONCILE_JUDGE_BUDGET = 100;
 const judgeCallLog = new Map<string, number[]>();
 
-function judgeBudgetLimit(): number {
-  const raw = process.env.TROVE_RECONCILE_JUDGE_BUDGET;
-  const parsed = Number(raw);
-  return raw && Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 100;
+function resolveJudgeBudget(override?: number): number {
+  return typeof override === "number" && Number.isFinite(override) && override >= 0
+    ? Math.floor(override)
+    : DEFAULT_RECONCILE_JUDGE_BUDGET;
 }
 
 /** True and one call consumed when the owner is inside budget; false when spent. */
-function consumeJudgeBudget(ownerKey: string): boolean {
-  const limit = judgeBudgetLimit();
+function consumeJudgeBudget(ownerKey: string, limit: number): boolean {
   if (limit === 0) return true; // 0 disables the budget entirely
   const now = Date.now();
   const calls = (judgeCallLog.get(ownerKey) ?? []).filter((at) => now - at < JUDGE_BUDGET_WINDOW_MS);
@@ -308,8 +308,7 @@ function judgePrompt(newNode: GraphNode, candidates: GraphNode[]): string {
 /**
  * Build the LLM judge from the environment, or return null when unconfigured.
  * The endpoint comes from the shared resolver (src/llmProvider.ts); the model
- * defaults to a small utility model and is overridable via
- * TROVE_RECONCILE_JUDGE_MODEL.
+ * uses `defaultUtilityModel(provider)`.
  *
  * ON once a provider exists; `TROVE_RECONCILE_JUDGE=0` turns it off.
  *
@@ -329,7 +328,7 @@ export function createReconcileJudgeFromEnv(): ReconcileJudge | null {
   if (!featureEnabled(process.env.TROVE_RECONCILE_JUDGE)) return null;
   const provider = resolveLlmProvider();
   if (!provider) return null;
-  const model = process.env.TROVE_RECONCILE_JUDGE_MODEL ?? defaultUtilityModel(provider);
+  const model = defaultUtilityModel(provider);
 
   return async ({ newNode, candidates }) => {
     if (candidates.length === 0) return [];
@@ -372,7 +371,7 @@ export function heuristicJudgment(newNode: GraphNode, candidate: GraphNode): Rec
  */
 export async function performReconcileNode(
   store: GraphStore,
-  input: { nodeId: string; ownerId?: string | null },
+  input: { nodeId: string; ownerId?: string | null; judgeBudget?: number },
   judge: ReconcileJudge | null,
 ): Promise<ReconcileResult> {
   const context: GraphOperationContext | undefined = input.ownerId ? { ownerId: input.ownerId } : undefined;
@@ -446,7 +445,8 @@ export async function performReconcileNode(
   if (toJudge.length > 0) {
     if (judge) {
       const ownerKey = input.ownerId ?? "global";
-      if (consumeJudgeBudget(ownerKey)) {
+      const budget = resolveJudgeBudget(input.judgeBudget);
+      if (consumeJudgeBudget(ownerKey, budget)) {
         // FAIL OPEN, the same contract the reranker keeps. A judge call is a
         // network call to a model id somebody configured, so it can 404 on a
         // provider that does not serve it, rate-limit, or time out — and this
@@ -491,7 +491,7 @@ export async function performReconcileNode(
           code: "judge_budget_exceeded",
           nodeId: node.id,
           otherNodeId: node.id,
-          detail: `${toJudge.length} candidate(s) left unjudged; TROVE_RECONCILE_JUDGE_BUDGET=${judgeBudgetLimit()}/h`,
+          detail: `${toJudge.length} candidate(s) left unjudged; judge budget=${budget}/h`,
         });
       }
     } else {

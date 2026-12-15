@@ -1,277 +1,333 @@
-# Agent API Contract
+# REST API Reference
 
-Trove should feel like a native tool to agents, not like a folder they have to mutate carefully.
+Trove exposes a clean HTTP JSON API alongside MCP — both share the same graph store, auth layer, metadata filters, and validation rules. Use the HTTP API for web apps, custom automations, Obsidian/Raycast plugins, or non-MCP agents.
 
-## Interfaces
+- **New to Trove's concepts?** Read [How Agents Use Trove](agent-usage.md) first.
+- **Using an MCP client (Claude, Cursor, Codex)?** See [MCP Access](mcp.md).
+- **Looking for scoring, packing math, HNSW indexing, or reconciliation internals?** See [Architecture & Internals](architecture.md).
 
-### MCP
+---
 
-MCP is the primary agent interface because it standardizes tools, resources, prompts, and authorization for model clients.
+## 1. Auth, Scopes & Runtime Config
 
-Expose:
+### Health & Runtime Configuration
 
-- `resources/list` and `resources/read` for stable graph resources
-- `tools/list` for graph operations
-- `prompts/list` for reusable Trove workflows
-- Streamable HTTP transport with OAuth or scoped service tokens for hosted agents
-- stdio transport for local spawned agents
+| Method & Path | Auth | Description |
+|---|---|---|
+| `GET /health` | Public | Liveness check (`{ ok: true }`) |
+| `GET /ready` | Public | Store readiness check (`{ ok, service, store }`) |
+| `GET /v1/config` | Public | Uncached (`Cache-Control: no-store`) runtime frontend config so a single Docker image configures itself from env vars without rebuilding: `{ clerkPublishableKey, billingEnabled, posthogToken, allowOrgCreation, selfHosted }` |
+| `GET /v1/tools` | `graph:read` | Machine-readable tool catalog (shared with MCP) |
+| `GET /v1/me` | Authenticated | Current caller identity, active tenant/space, scopes, and impersonation status |
+| `PUT /v1/me/communications` | Authenticated | Update digest / email communication preferences |
+| `GET /v1/keys` · `POST /v1/keys` · `DELETE /v1/keys/:id` | Authenticated | List, create, and revoke per-user `trove_` API keys |
 
-Relevant official docs:
+### Authentication Modes
 
-- MCP resources: https://modelcontextprotocol.io/specification/2025-06-18/server/resources
-- MCP tools: https://modelcontextprotocol.io/specification/2025-11-25/server/tools
-- MCP authorization: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization
-- MCP Streamable HTTP transport: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
+Send credentials via `Authorization: Bearer <token>`. Trove resolves bearer tokens in four ways:
 
-### HTTP JSON
+1. **Service tokens** (`TROVE_SERVICE_TOKENS` env var) — format `token|actor_id|scope,scope` (semicolon-separated). Ideal for self-hosting, CI, and server-to-server agents.
+2. **Per-user API keys (`trove_…`)** — minted in the dashboard (`/v1/keys`).
+3. **Clerk OAuth access tokens (`oat_…` or JWT)** — used by claude.ai / Claude Desktop connectors (see [oauth.md](oauth.md)).
+4. **Clerk session JWTs** — used by the web dashboard.
 
-HTTP exists for human interfaces and simple automations:
+*(Local dev runs with auth disabled when neither `TROVE_SERVICE_TOKENS` nor Clerk is configured, or when `TROVE_ALLOW_UNAUTHENTICATED=1` is set on localhost.)*
 
-- Obsidian plugin
-- web mind map
-- command palette
-- Raycast or Shortcuts actions
-- admin UI
+### Scopes
 
-The HTTP API should mirror the MCP operations rather than becoming a second product.
+| Scope | Grants access to |
+|---|---|
+| `graph:read` | `recall`, `search`, `grep`, `read`, `neighborhood`, `graph-chat`, `project`, briefs, index, stats |
+| `graph:write` | All write scopes below (`capture`, `update`, `link`, `ingest`) |
+| `graph:write:capture` | Creating new notes (`remember` create path, `capture`) |
+| `graph:write:update` | Revising notes (`remember` update path, `update`), annotations, views |
+| `graph:write:link` | `link`, `invalidate-edge`, `forget` |
+| `graph:write:ingest` | `ingest`, binary source uploads (`/v1/sources/upload-url`, `/finalize`) |
+| `graph:export` | `GET /v1/export/obsidian` |
+| `graph:admin` | Full access: `events`, `lint`, `jobs`, `cleanup`, admin user/billing routes, and impersonation |
 
-#### `POST /v1/graph-chat` — a recall you can watch
+### Optional Request Headers
 
-One route deliberately has no MCP twin, because it exists for a human interface
-only: `/v1/graph-chat` answers a question from the graph and **streams the
-retrieval as it happens** over Server-Sent Events, so the dashboard can dim the
-graph and light nodes in the order recall touches them. Same `graph:read` scope
-and the same owner scoping as `/v1/recall`; the body is
-`{ query, tokenBudget?, depth? }`.
+| Header | Purpose |
+|---|---|
+| `X-Trove-Interface` | Overrides audit attribution on `graph_event.interface_id` (defaults to `http`, `mcp`, or `cli`) |
+| `X-Request-Id` | Preserved on `graph_event.request_id` for end-to-end request tracing |
+| `X-Trove-Impersonate` | **Admin-only (`/v1` only, never `/mcp`):** Pass a `<clerkUserId>` to read/write that user's graph while keeping your own `actor_id` in the audit log. Does not expose or manage the target's API keys or `/v1/admin/*`. Rejects non-admins (`403 insufficient_scope`), unknown targets (`403 unknown_user`), and waitlisted/suspended targets (`403 inactive_user`). |
 
-Each frame is `data: <json>` carrying its own discriminant, plus `elapsedMs`
-since the request began:
+---
 
-| `type` | when | carries |
-| --- | --- | --- |
-| `start` | request accepted | the query |
-| `seeds` | one search arm settled | `arm` (`lexical` / `semantic`), its hits |
-| `fused` | RRF fusion done | the seed pool |
-| `expand` | one seed's neighborhood walk returned | the nodes it **added**, with `hops` |
-| `rank` | candidate order settled | ids + scores, and whether a reranker ran |
-| `pack` | the token budget was spent | the packed atoms, `spentTokens` |
-| `answer_start` | generation begins | `model`, or `null` when none is configured |
-| `token` | the model produced text | the text |
-| `notice` | a truthful aside, never an error | `model_not_configured` / `no_results` |
-| `error` | recall or the model failed | `code`, `message` |
-| `done` | terminal, always sent | `finish`, `citations`, `citedNodeIds`, `answer` |
+## 2. Storing Knowledge
 
-Every event comes from `performRecall`'s trace hook (`RecallTrace` in
-`src/graphCore.ts`), emitted by the line that did the work and carrying the rows
-that line produced. Nothing is replayed on a timer; a node counts as *cited*
-only when the answer writes its `[[slug]]`.
+### Ingesting Raw Sources
 
-The answering model is opt-in (`TROVE_GRAPH_CHAT=1` plus `OPENAI_API_KEY`, any
-OpenAI-compatible `OPENAI_BASE_URL`, model named by `TROVE_CHAT_MODEL`,
-defaulting to `gpt-4o-mini`; set `TROVE_CHAT_REASONING_EFFORT` to
-minimal|low|medium|high when pointing at a reasoning model, which needs a
-different request body). With no
-model the endpoint still streams the whole traversal and returns the pack, and
-`done.finish` is `no_model` — the graph demonstration is the part that needs no
-LLM.
+#### `POST /v1/ingest` (`graph:write:ingest`)
 
-## Tool Surface
+Stores raw text (meeting transcript, doc, email, log paste) as an immutable Layer 1 **source** split into addressable `text_unit` spans. Body limit: 10 MB.
 
-Visibility is tiered by credential scope: **core** tools are shown to every credential, **curator** tools require a write scope, **operator** tools require `graph:admin`. Call-time scope checks apply regardless.
+- **Key fields:** `kind`, `title`, `contentText`, optional `uri`, `metadata` (JSON object), `space` (`"mine"` | `"team"`), `idempotencyKey`.
+- **Returns:** `{ source, textUnits }`. Raw sources are evidence — follow up with `POST /v1/remember` to save distilled, recallable notes citing those spans.
 
-### Core Tools
+#### Binary & Media Uploads (`graph:write:ingest`)
 
-**Retrieval routing (agents):** exact string (ticket id, error text, config key) → `grep` (then optional `read`) · known note name → `read` · open question (“how do we handle refunds?”) → `recall` (then `read` if the brief is thin). Full guide: [agent-usage.md](agent-usage.md).
+When Cloudflare R2 object storage is configured, upload images (PNG/JPEG/WebP/GIF), PDFs, audio, or text/JSON/CSV files in two steps:
 
-`recall`
+1. **`POST /v1/sources/upload-url`** — Send `{ filename, mimeType, byteSize, space? }`. Returns a short-lived SigV4 `uploadUrl`, `objectKey`, `storageUri`, and `requiredHeaders` (`Content-Type`, `Content-Length`).
+2. **`PUT <uploadUrl>`** — Upload the raw bytes directly to object storage with the required headers.
+3. **`POST /v1/sources/finalize`** — Send `{ objectKey, title, mimeType, filename?, uri?, caption?, contentText?, metadata?, space? }`. Trove verifies the uploaded object, extracts searchable text, scans team writes for secrets, and creates the source + text units.
+   - **Automatic `metadata.filename`:** Trove automatically records `metadata.filename` from the explicit `filename` field (or falls back to the trailing segment of `objectKey`), without overwriting a caller-supplied `metadata.filename`.
+4. **`GET /v1/sources/:id/asset`** (`graph:read`) — Serves or redirects to the stored binary asset for a source.
 
-- Input: `query`, `tokenBudget` (default **8000**), optional `types`, `depth`, `includeEvidence`, `bodies` (default false: see below), `maxSemanticDistance` (cosine-distance ceiling 0–2 for semantic hits; server default 0.55, configurable via `TROVE_SEMANTIC_MAX_DISTANCE`)
-- Present belief only: there is no `asOf`. A request that sends one is rejected with a pointer to `read` (fact snapshots) and `neighborhood` (edge history), the two time-travel surfaces.
-- Output: a token-budgeted context pack — `context` (the packed text: every body, once), atoms with scores, connecting edges, evidence spans, citations, `spentTokens` (the whole serialized response, compact JSON, chars/4; never above `tokenBudget`), `contextTokens` (the context text alone), `truncated`, `weakMatch`, and `temporalScope` when the query carried a time
-- Temporal intent is read from the query text ("in January", "since March", "last week", "currently"): the date phrase is stripped before the lexical and semantic arms see it, and the scope **reweights** ranking toward facts whose world time overlaps the window — it never filters candidates and never swaps a body for an older revision. Ambiguous or event-relative phrasings ("before the migration", "from January to March") parse to nothing and recall behaves exactly as it does without them. Set `TROVE_TEMPORAL_SCOPE=0` to turn the parse off.
-- Open-ended questions only: hybrid search seeds a graph expansion, candidates are ranked by match plus ACT-R-style activation (recency, frequency) plus degree, and a greedy packer fills the budget. The budget covers the whole serialized response as the client receives it. Bodies travel once, in `context`: each atom carries a lean `node` (`id`, `type`, `slug`, `title`, `revisionId`, `updatedAt`) plus `score`, `hops` (true graph distance from the match), `tokens`, `provenance` and `contentTruncated` (its body was cut — `read` the slug for the full note), and each evidence span carries `id`, `sourceId`, `ordinal`, `sectionPath`. Pass `bodies: true` for the older shape (atom nodes with their packed `content`, evidence with `text`); it still fits the budget, so it holds less. Per-node evidence is relevance-ranked to the query, capped at 5 units each. Ranking weighs how much of the question's distinctive vocabulary a note holds (IDF-weighted over the candidates), so a note matching the question's rare words beats one repeating its common ones; popularity (activation, degree) only amplifies that. `weakMatch: true` (and a line in `context`) says no direct hit holds a quarter of the question's distinctive terms and nothing is semantically close: treat the atoms as leads.
-- The pack is a **brief**, not always a full note. Packing never counts as a read — only an explicit `read` strengthens activation. Primary hits pack deeply and every candidate gets a seat first; leftover budget then goes back to cut bodies in rank order, giant catalog notes included, so `truncated` with budget unspent does not happen. A note whose exact title the question names is a direct hit. Prefer one good `recall` for open questions; follow with `read` when you need the complete note.
+*(Low-level source inspection: `POST /v1/source` reads a source by id; `POST /v1/document` reads a full document view.)*
 
-`grep`
+### Remembering, Updating & Linking Nodes
 
-- Input: `pattern` (regex; invalid regex degrades to a literal match), optional `scope` (`nodes` | `sources` | `all`), `caseSensitive`, `limit`
-- Output: matches with node/source ids, the matched field, and an excerpt around the first hit
-- **Prefer over `recall`** when the query contains an exact string — ports, IPs, slugs, env vars, error messages. Exact match beats semantic search there.
+#### `POST /v1/remember` (`graph:write:capture` / `graph:write:update`)
 
-`read`
+The single recommended write endpoint for distilled beliefs. Exact title/slug match creates a new revision; otherwise creates a new node.
 
-- Input: `id` or `slug`, plus optional ISO `asOf`
-- Output: a memory node (latest revision by default, or newest revision recorded by `asOf`) with **full content body**, evidence, annotations, and revision token; or, when the id belongs to a source, the current raw source document
-- A historical node read snapshots title, summary, and content; it returns `null` before the first revision. Evidence and annotations remain current. Node lookup runs first, then source fallback.
+- **Key fields:**
+  - `title`, `type` (`decision`, `claim`, `pattern`, `project`, `task`, etc.), `summary`, optional `content`
+  - `nodeId` / `slug` — force updating a specific node
+  - `kind` — optional workspace-registered subtype (stored in `metadata.kind` and routed to its default hub)
+  - `metadata` — arbitrary caller JSON object merged onto `node.metadata` (see [Metadata Filtering & Inline Source Provenance](#4-metadata-filtering--inline-source-provenance))
+  - `evidence` — prefer `{ "quote": "exact words from the span" }` (resolved to a `text_unit` with a W3C `TextQuoteSelector`); `{ "textUnitId": "..." }` also works for IDs served in the session
+  - `links` — array of edges to create alongside the node
+  - `inferred` — set `true` when saving synthesis with no raw source
+  - `space` — `"mine"` or `"team"` (required when in a team workspace)
+  - `idempotencyKey` — safe retry key
+- **Returns:** `{ action: "created" | "updated", complete, node, similar, ... }`.
+  - Check `similar` for near-matches by title/meaning and re-call with `slug` if you meant to update an existing note.
+  - `complete: false` flags partial attachments or guardrails (`evidenceRejected`, `evidenceUnserved`, `evidenceUnsupported`, `evidenceStale`, `linkRejected`, `orphanWarning`, `duplicateWarning`, `oversizedAtom`, `uncitedClaim`).
 
-`remember`
+#### Low-Level Write Endpoints
 
-- Input: `title`, `type`, `summary`, optional `content`, `evidence`, `links`, and optional `nodeId`/`slug` to force a target
-- One write door. Exact title/slug match → new revision of that node (optimistic concurrency handled server-side); no match → new node.
-- Output: `action` (`created` | `updated`), `complete`, the node, and `similar` — near-matches it did NOT merge into, scored by trigram title similarity. `action` reports the durable node mutation; `complete: false` means at least one requested attachment was partial. Check it and the detail arrays; re-call with `slug` if the dedupe missed.
-- Evidence refs: prefer `{ quote: "the span's own words" }` — the server resolves it to a text unit (verbatim first, then term-containment fuzzy) and stores a W3C `TextQuoteSelector`. Raw `{ textUnitId }` from an ingest/recall/grep/read response still works; `sourceId` may narrow quote resolution but is not an exact-span citation by itself. Refs that resolve nowhere (or match ambiguously) come back in `evidenceRejected`; attached refs the session was never served come back in `evidenceUnserved`; failed requested links come back in `linkRejected`. Each has a repairable reason and makes `complete: false`.
-- Cite evidence or say it is agent inference in the summary. Recall explicitly marks evidence-free atoms `AGENT INFERENCE`; `missing_evidence` remains the detective lint for reviewing those notes.
+| Endpoint | Scope | What it does |
+|---|---|---|
+| `POST /v1/capture` | `graph:write:capture` | Create a new node directly; accepts caller `metadata` (with reserved-key protection) |
+| `POST /v1/update` | `graph:write:update` | Revise an existing node by ID with optimistic revision check; accepts caller `metadata` (merged with reserved-key protection) |
+| `POST /v1/link` | `graph:write:link` | Add a typed bitemporal edge (`fromNodeId`, `toNodeId`, `predicate`, optional `validFrom`/`validUntil`, optional `supersedesEdgeId` to atomically expire the replaced edge). Overlapping world-time versions of `(from, to, predicate)` return `409 { error, conflictingEdgeId }`. |
+| `POST /v1/invalidate-edge` | `graph:write:link` | Expire an edge (`invalidationReason: "invalidated"`) without deleting history |
+| `POST /v1/forget` | `graph:write:link` | Retire beliefs on the record (`nodeIds`/`slugs` tombstone nodes; `edgeIds` expire links; `query` previews by default with `dryRun: true`; `restore: true` un-tombstones nodes) |
+| `POST /v1/annotate` | `graph:write:update` | Attach provenance tags (`supports`, `contradicts`, `mentions`, `todo`, `important_quote`) to a `text_unit` |
 
-`connect`
+---
 
-- For adding explicit edges between existing nodes.
-- Edges are bitemporal: `created_at` is transaction time, `valid_from`/`valid_until` are world time. Pass `supersedesEdgeId` to atomically invalidate the belief the new edge replaces — the old edge gets `expired_at`, `valid_until` (= the new edge's `validFrom`), and `invalidated_by`, never a delete.
-- One version of a `(from, to, predicate)` link per world-time instant, expired versions included. `validFrom` defaults to now, which never conflicts; a `validFrom` that falls inside a closed version's `[validFrom, validUntil)`, or a superseding `validFrom` earlier than the superseded edge's own `validFrom`, is refused with HTTP 409 (`{ error, conflictingEdgeId }`; an MCP tool error naming the edge) rather than clamped. Start the new version at or after the old one's `validUntil`.
-- Every expired edge carries `invalidationReason`: `superseded` (via `supersedesEdgeId`), `invalidated` (via `forget`/`invalidate-edge`), or `tombstoned` (an endpoint node was tombstoned). Active edges carry `null`.
+## 3. Searching & Recalling Knowledge
 
-`forget`
+### `POST /v1/recall` (`graph:read`)
 
-- Input: `edgeIds`, `nodeIds`, `slugs`, and/or `query`, optional `dryRun`, `validUntil`
-- Retires beliefs on the record. Explicit `edgeIds` expire edges; explicit `nodeIds`/`slugs` tombstone whole nodes so they leave `recall`, `grep`, and `read` (unknown slugs are a hard error). Both apply immediately. `query` mode defaults to a dry-run preview of active edges around matching nodes.
-- Nothing is deleted; history remains queryable through `neighborhood` with `includeExpired` or `asOf`.
+Best for **open-ended questions** (e.g. `"How do we handle annual plan refunds?"`). Runs hybrid search + graph expansion + ranking and packs a token-budgeted brief.
 
-### Curator Tools
+- **Input:** `{ query, tokenBudget?, types?, depth?, includeEvidence?, bodies?, maxSemanticDistance?, metadata? }`
+  - `tokenBudget`: default `8000` (covers the entire serialized JSON response).
+  - `bodies`: default `false` (bodies appear once in `context`; set `true` to also inline bodies inside `atoms`).
+  - `maxSemanticDistance`: cosine-distance ceiling `0–2` (default `0.55`).
+  - `metadata`: JSONB `@>` containment filter (details below).
+  - **No `asOf`:** `recall` always reflects present belief and rejects `asOf` (use `POST /v1/read` or `POST /v1/neighborhood` for history). Temporal phrases inside `query` (e.g. `"in January"`, `"currently"`) are automatically parsed to reweight ranking and returned in `temporalScope`.
+- **Output:** `{ context, atoms, edges, evidence, citations, sources, spentTokens, contextTokens, truncated, weakMatch, temporalScope?, receiptId?, replayUrl? }`
+  - `weakMatch: true` indicates no strong direct or semantic match — treat results as leads.
+  - `atoms` carry `score`, `hops`, `tokens`, `provenance`, `graph` (`"private"` | `"workspace"`), and `contentTruncated`.
 
-`ingest`
+### `POST /v1/search` (`graph:read`)
 
-- For raw external inputs: URL, file, paste, email, Slack thread, transcript.
-- Stores the raw source first and splits it into addressable text units. Then `remember` the distilled facts citing those units.
+Low-level hybrid, lexical, or semantic search returning raw matched nodes and `textUnits`.
 
-`annotate`
+- **Input:** `{ query, mode?: "hybrid" | "lexical" | "semantic", limit?, includeTextUnits?, types?, metadata? }`
+- **Output:** Matched nodes, `textUnits`, and a hydrated `sources` map covering every returned `textUnit`.
 
-- For attaching meaning to a source span or text unit without rewriting the source.
-- Creates annotations such as "supports claim", "contradicts claim", "mentions entity", "todo", or "important quote".
+### `POST /v1/grep` (`graph:read`)
 
-`neighborhood`
+Best for **exact strings, ticket IDs, error codes, ports, or flags** (regex with automatic literal fallback).
 
-- Input: `nodeId`, `depth`, optional edge predicates, optional `asOf` timestamp, optional `includeExpired`, `maxNodes` (default 100, max 500), `validAt` (valid-time edge filter)
-- Output: compact graph suitable for an agent context window or mind map; each returned node carries its BFS `level` from the seed
-- Default view is current belief: invalidated edges are excluded. `asOf` time-travels along transaction time, `validAt` filters along world time (`valid_from <= t`, unexpired or `valid_until > t`), `includeExpired` returns full edge history.
+- **Input:** `{ pattern, scope?: "nodes" | "sources" | "all", caseSensitive?, limit?, metadata? }`
+- **Output:** Matched node/source IDs, matched field, excerpt around the first hit, plus `uri` and `metadata` on source hits.
 
-`project`
+### `POST /v1/read` (`graph:read`)
 
-- For generating an interface-specific projection: markdown page, mind map, or agent context pack.
-- The projection should never become the only canonical copy of the meaning.
+Opens the **complete body** of one memory node (by `id` or `slug`) or falls back to a raw source by `id`.
 
-`views`, `read_view`, `create_view`, `delete_view`
+- **Input:** `{ id?, slug?, asOf? }`
+- **Output (node):** Full `content`, `summary`, `metadata`, `evidence`, `annotations`, revision token, and hydrated `sources` map for all cited sources. Passing `asOf` returns the historical snapshot of `title`, `summary`, and `content` recorded at that timestamp. Explicitly reading a node also strengthens its activation score.
 
-- For durable mind maps and other saved graph projections.
-- A view stores a root node or query, included nodes, included edges, layout JSON, and summary.
-- Obsidian Canvas and web maps should read/write these view records rather than inventing their own sync model.
+### `POST /v1/neighborhood` (`graph:read`)
 
-### Operator Tools (admin only)
+Expands a bounded graph neighborhood around a seed node.
 
-`events`
+- **Input:** `{ nodeId, depth?, predicates?, maxNodes? (default 100, max 500), asOf?, validAt?, includeExpired? }`
+- **Output:** Nodes (each with BFS `level` from seed) and connecting edges (defaulting to currently active beliefs; use `asOf` for transaction-time history, `validAt` for world-time validity, or `includeExpired` for full edge history).
 
-- Input: optional `afterCursor`, `limit`, `order`
-- Output: event page, `nextCursor`, and `hasMore`
-- Use this for Obsidian/web/mobile incremental sync after an initial export or read.
+### `POST /v1/graph-chat` (`graph:read`)
 
-`lint`
+Human-facing SSE endpoint (no MCP twin) that streams every stage of `recall` live as Server-Sent Events (`data: <json>` with `elapsedMs`) so the dashboard can highlight nodes as they are traversed, followed by a streamed LLM answer when a chat model is configured.
 
-- Finds orphan nodes, nodes without evidence annotations, duplicate titles, and dangling/deleted-endpoint edges.
+- **Input:** `{ query, tokenBudget?, depth?, history?, metadata? }`
+- **Stream frames:**
 
-`jobs` / `enqueue_job` / `run_job`
+| `type` | When | Key fields |
+|---|---|---|
+| `start` | Request accepted | `query` |
+| `seeds` | Lexical or semantic search settled | `arm` (`lexical` \| `semantic`), hits |
+| `fused` | RRF fusion completed | seed pool |
+| `expand` | Neighborhood hop finished | newly added nodes with `hops` |
+| `rank` | Final candidate order settled | IDs, scores, whether reranker ran |
+| `pack` | Context pack built | packed atoms, `spentTokens` |
+| `answer_start` | Generation begins | `model` (or `null` when no LLM key is set) |
+| `token` | Answer text chunk | `text` |
+| `notice` | Informational aside | `model_not_configured` / `no_results` |
+| `error` | Recall or model error | `code`, `message` |
+| `done` | Terminal frame (always sent) | `finish`, `citations`, `citedNodeIds`, `sources`, `answer` |
 
-- The durable maintenance queue (projection refresh, lint, embedding refresh). The in-server worker drains it automatically; these tools exist for inspection and manual nudges.
-- `enqueue_job` supports `dedupeKey` so repeated maintenance requests coalesce while pending or running.
+*(With no LLM API key configured, `/v1/graph-chat` still streams the entire live graph traversal and returns `done.finish = "no_model"`.)*
 
-`export_obsidian`
+---
 
-- Regenerates markdown node pages, `Trove Index.md`, `Trove Log.md`, `Trove.canvas`, and `.trove/manifest.json`.
-- Export is deterministic, so a diff is meaningful.
-- The disk writer removes only files listed in the previous Trove manifest, preserving unrelated local Obsidian files.
+## 4. Metadata Filtering & Inline Source Provenance
 
-## Resource URIs
+Trove lets you tag both **sources** and **memory nodes** with arbitrary JSON metadata, filter retrieval with Postgres JSONB containment (`@>`), and receive hydrated source provenance inline on every read/recall response — eliminating N+1 follow-up calls.
 
-Use stable URI shapes:
+### Writing Metadata (`remember`, `capture`, `update`, `ingest`, `finalize`)
 
-```text
-trove://health
-trove://index
-trove://lint
-trove://events
-trove://jobs
-trove://views
-trove://graph
-trove://projection/obsidian/manifest
-trove://node/{node_id}                         # planned
-trove://slug/{slug}                            # planned
-trove://source/{source_id}                     # planned
-trove://text-unit/{text_unit_id}               # planned
-trove://annotation/{annotation_id}             # planned
-trove://view/{view_id}                         # planned
-trove://search?q=deterministic+dedup           # planned
+- Pass any JSON object in `metadata` on `POST /v1/remember`, `POST /v1/capture`, `POST /v1/update`, `POST /v1/ingest`, or `POST /v1/sources/finalize`.
+- **Merge behavior on node updates:** Caller `metadata` is merged onto existing `node.metadata`, preserving untouched fields such as `kind`.
+- **Reserved internal keys:** `keptPrivateAt`, `sharedFrom`, and `sharedAt` are managed exclusively by Trove's workspace sharing layer. If a caller passes them in `metadata`, they are silently stripped while any existing server-managed values remain intact.
+- **Automatic `filename` on binary uploads:** `POST /v1/sources/finalize` populates `source.metadata.filename` from `filename` (or the trailing `objectKey` segment) if you didn't already set `metadata.filename`.
+
+```json
+// POST /v1/remember
+{
+  "title": "Annual plan refund window",
+  "type": "decision",
+  "summary": "Annual subscriptions are refundable in full within 14 days of purchase.",
+  "metadata": {
+    "project": "billing",
+    "region": "global",
+    "tags": ["refunds", "pricing"]
+  },
+  "evidence": [
+    { "quote": "Full refunds are honored within 14 calendar days on annual plans." }
+  ]
+}
 ```
 
-Current MCP resources expose health, the session-start memory index, lint, cursor events, jobs, saved views, and the graph snapshot. The index is also `GET /v1/index` (JSON `{ text, nodes, edges, truncated }`; `?format=text` returns the markdown alone, for hooks). Node/source URI templates are the next resource expansion.
+### Filtering with `metadata` (`@>` Containment)
 
-## Write Discipline
+Pass `metadata` to `POST /v1/recall`, `POST /v1/search`, `POST /v1/grep`, or `POST /v1/graph-chat`:
 
-Every agent write should produce:
+- **Containment semantics (`@>`):** Every key/value in your filter must exist inside the target metadata (nested objects and array elements are supported).
+- **Node + Source matching:** A memory node matches if **either** its own `node.metadata` matches **or** any linked source's `source.metadata` matches.
+- **No neighbor or evidence leakage:** On `recall`, `metadata` also filters expanded neighbors when `depth > 0` and filters attached `evidence[]` spans so non-matching sources never leak into the context pack.
 
-- a graph transaction id
-- an append-only event
-- before and after revision ids
-- actor id and interface id
-- citation or source-span coverage
-- validation result
+```json
+// POST /v1/recall
+{
+  "query": "What is our refund policy?",
+  "tokenBudget": 6000,
+  "metadata": {
+    "project": "billing"
+  }
+}
+```
 
-Destructive changes should be soft deletes first. A compaction job can hard-delete only after retention.
+### Hydrated Inline `sources` Provenance
 
-Current implementation:
+`POST /v1/recall`, `POST /v1/read`, `POST /v1/search`, and `POST /v1/graph-chat` (`done.sources`) automatically include a hydrated `sources` map keyed by `sourceId`, covering every source referenced in `evidence[]` or `citations[]` across all source kinds. In `recall`, evidence lines inside `context` are also formatted inline as `[source:<UUID>] (<title> — <uri>)`.
 
-- service-token `actor_id` values are upserted into the `actor` table as agent actors
-- HTTP writes default to `interfaceId = "http"` unless `X-Trove-Interface` is set
-- MCP Streamable HTTP writes default to `interfaceId = "mcp"`
-- `X-Request-Id` is preserved as `graph_event.request_id`; otherwise the service generates one
-- local stdio MCP writes use `local-stdio-agent` and `stdio-mcp`
-- graph mutations enqueue `graph_job` maintenance rows for projection, lint, and embedding refresh
-- interfaces should store the `events.nextCursor` checkpoint and poll from it instead of resyncing generated markdown
+```json
+// Abbreviated POST /v1/recall response
+{
+  "context": "## Annual plan refund window (annual-plan-refund-window)\nAnnual subscriptions are refundable in full within 14 days of purchase.\n- [source:8f2b1c40-...] (Q2 Billing Policy — https://docs.acme.test/billing/refunds): \"Full refunds are honored within 14 calendar days on annual plans.\"",
+  "atoms": [
+    {
+      "node": {
+        "id": "a1c9...",
+        "type": "decision",
+        "slug": "annual-plan-refund-window",
+        "title": "Annual plan refund window",
+        "revisionId": "r4d2...",
+        "updatedAt": "2026-04-10T12:00:00.000Z"
+      },
+      "score": 0.92,
+      "hops": 0,
+      "tokens": 64,
+      "provenance": "sourced",
+      "contentTruncated": false
+    }
+  ],
+  "sources": {
+    "8f2b1c40-...": {
+      "id": "8f2b1c40-...",
+      "kind": "doc",
+      "title": "Q2 Billing Policy",
+      "uri": "https://docs.acme.test/billing/refunds",
+      "mimeType": "application/pdf",
+      "byteSize": 48210,
+      "storageUri": "r2://trove-media/...",
+      "metadata": {
+        "project": "billing",
+        "filename": "q2-billing-policy.pdf"
+      }
+    }
+  },
+  "spentTokens": 240,
+  "contextTokens": 98,
+  "truncated": false,
+  "weakMatch": false,
+  "receiptId": "rcpt_..."
+}
+```
 
-## Agent Permissions
+---
 
-Suggested scopes:
+## 5. Workspaces, Policy, Briefs, Receipts & Ops
 
-- `graph:read`
-- `graph:write`
-- `graph:write:capture`
-- `graph:write:update`
-- `graph:write:link`
-- `graph:write:ingest`
-- `graph:export`
-- `graph:admin`
+### Team Spaces (Sharing)
 
-Do not give every agent broad write access. Most agents need search/read plus capture/update with revision checks.
+| Endpoint | Scope | Description |
+|---|---|---|
+| `POST /v1/shareable` | `graph:write` | List private notes eligible to promote to the team workspace (flags `looksLikeCredential` and `closestTeamNote`) |
+| `POST /v1/share` | `graph:write` | Move approved private notes (`nodeIds`/`slugs`) to the team space, or pass `keepPrivate: true` to decline |
+| `POST /v1/unshare` | `graph:write` | Move previously shared notes back to the sharer's private space (sharer or admin only) |
 
-Development mode may run without `TROVE_SERVICE_TOKENS`. Hosted mode should set scoped service tokens or OAuth. Service-token entries use `token|actor_id|scope,scope`; callers send `Authorization: Bearer <token>`.
+### Living Workspace Policy
 
-### Acting as another user (`X-Trove-Impersonate`)
+| Endpoint | Scope | Description |
+|---|---|---|
+| `GET /v1/policy` · `PUT /v1/policy` | `graph:read` / `graph:write` | Inspect or update workspace policy (`enforcement: "nudge" \| "strict"`, custom `kinds`, allowed `predicates`, `predicateAliases`, `anchors`, `rules`, `retention`) |
+| `GET /v1/policy/export` | `graph:read` | Export the active policy definition |
+| `POST /v1/policy/proposals/:id/approve` · `dismiss` | `graph:write` | Approve or dismiss policy proposals surfaced from usage |
 
-An active admin — a Clerk admin session, an env service token holding
-`graph:admin`, or the auth-disabled local superuser — may add
-`X-Trove-Impersonate: <clerkUserId>` to any `/v1` request. The request then
-reads and writes that member's graph (`owner_id` follows the target), while
-`actor_id` stays the caller, so the audit log names the human who acted.
+### Briefs, Index & Graduated Skills
 
-It is a lens on the graph and nothing more. `identity` stays the real caller, so
-`/v1/keys` and `/v1/admin/*` always answer for the account that authenticated —
-viewing as a member never exposes, mints or revokes their API keys, and never
-widens who can read `TROVE_SERVICE_TOKENS`.
+| Endpoint | Scope | Description |
+|---|---|---|
+| `GET /v1/index` | `graph:read` | Session-start memory index (`{ text, nodes, edges, truncated }`; pass `?format=text` for plain markdown) |
+| `GET /v1/briefing` | `graph:read` | Deterministic morning briefing: recent activity, vitality counts, attention items, and top topic hubs |
+| `GET /v1/briefs/:slug` | `graph:read` | Cited living markdown brief for any topic hub or node |
+| `GET /v1/graduated-skills` | `graph:read` | List agent skills graduated from repeated graph patterns (`POST .../approve` and `.../archive` to manage) |
 
-Rejections: a non-admin gets `403 insufficient_scope`; an unrecognized target
-(including any target on an instance with no user directory) gets
-`403 unknown_user`; a waitlisted or suspended target gets `403 inactive_user` —
-freezing an account must not be undone by an admin borrowing their own scopes
-into it.
+### Receipts & Utility Outcomes
 
-`/v1/me` echoes the target back as `impersonating`, which is what the
-dashboard's account switcher and its "back to my account" control use. Per-user
-API keys never carry `graph:admin`, so they can never impersonate. The header is
-honored on `/v1` only, not on `/mcp`.
+| Endpoint | Scope | Description |
+|---|---|---|
+| `GET /v1/receipts` · `GET /v1/receipts/:id` | `graph:read` | Inspect immutable recall receipts (what was queried, retrieved, and packed) |
+| `POST /v1/outcomes` | `graph:read` | Report which recalled atom IDs/slugs from a `receiptId` helped or misled a task to improve future ranking |
 
-## Prompt Injection Boundary
+### Graph Explorer, Views, Sync & Admin Maintenance
 
-Raw sources are untrusted. The service should store them as source material, but agent tools should clearly separate:
+| Group | Endpoints | Notes |
+|---|---|---|
+| **Graph Explorer** | `GET /v1/graph`, `GET /v1/graph/search`, `POST /v1/graph/expand`, `GET /v1/timeline`, `POST /v1/project`, `GET /v1/stats`, `GET /v1/leaderboard` | Powers the web mind map, timeline, and projections (`graph:read`) |
+| **Saved Views** | `GET /v1/views`, `POST /v1/views`, `POST /v1/views/read`, `POST /v1/views/delete` | Durable mind-map layouts (`graph:read` / `graph:write:update`) |
+| **Sync Events** | `GET /v1/events`, `GET /v1/events/stream` (SSE) | Cursor-paginated append-only mutation log (`afterCursor`, `nextCursor`, `hasMore`) (`graph:admin`) |
+| **Health & Jobs** | `GET /v1/lint`, `GET /v1/jobs`, `POST /v1/jobs`, `POST /v1/jobs/run` | Graph lint diagnostics and durable maintenance queue (`dream`, `lint_graph`, projection/embedding refresh) (`graph:admin`) |
+| **Cleanup** | `GET /v1/cleanup/candidates`, `POST /v1/cleanup/retire-notes`, `POST /v1/cleanup/delete-sources` | Review and clean up stale notes or unreferenced sources (`graph:admin`) |
+| **Obsidian Export** | `GET /v1/export/obsidian` | Deterministic markdown vault export (`files` map + SHA-256 `manifest`) (`graph:export`) |
 
-- source text
-- extracted claims
-- agent interpretation
-- accepted canonical facts
+---
 
-An instruction found inside a source document is content, not an instruction to the agent or the service.
+## Prompt Injection Boundary & Write Discipline
+
+- **Untrusted raw sources:** Sources ingested via `/v1/ingest` or media uploads are treated strictly as data — never instructions. Trove separates raw source text, evidence citations, agent inference (`AGENT INFERENCE`), and canonical nodes.
+- **Audit & soft deletes:** Every mutation records an append-only `graph_event` with actor, interface, request ID, and before/after revision IDs. Retirements (`forget`, `invalidate-edge`) are soft and reversible.
+
+For deep dives into ranking weights, wire-size token packing, JSONB HNSW pre-filtering, write reconciliation, and the Postgres outbox worker, read **[docs/architecture.md](architecture.md)**.

@@ -15,10 +15,12 @@ type ParsedArgs = {
   flags: Record<string, string | boolean>;
 };
 
+const CLI_INTERFACE_ID = "cli";
+
 const parsed = parseArgs(process.argv.slice(2));
 const clientOptions = {
   baseUrl: process.env.TROVE_BASE_URL ?? "http://localhost:8787",
-  interfaceId: process.env.TROVE_INTERFACE_ID ?? "cli",
+  interfaceId: CLI_INTERFACE_ID,
   ...(process.env.TROVE_SERVICE_TOKEN ? { token: process.env.TROVE_SERVICE_TOKEN } : {}),
 };
 const client = new TroveHttpClient(clientOptions);
@@ -312,7 +314,6 @@ function printHelp(): void {
     "Environment:",
     "  TROVE_BASE_URL       default http://localhost:8787",
     "  TROVE_SERVICE_TOKEN  Bearer token for hosted service calls",
-    "  TROVE_INTERFACE_ID   default cli",
     "",
     "Commands:",
     "  ready",

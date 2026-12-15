@@ -332,7 +332,7 @@ async function main(): Promise<void> {
   }
 
   const embeddings = createEmbeddingProviderFromEnv();
-  if (!embeddings) throw new Error("Set TROVE_EMBEDDING_PROVIDER=openai — the flat baseline needs vectors.");
+  if (!embeddings) throw new Error("Set OPENAI_API_KEY (or TROVE_EMBEDDING_API_KEY) — the flat baseline needs vectors.");
 
   // The judge must be LIVE: `supersede` items test whether a newer belief
   // displaces an older one, and that only happens when reconciliation writes a
@@ -352,7 +352,7 @@ async function main(): Promise<void> {
   const hasSupersedeItems = THESIS_ITEMS.some((item) => item.shape === "supersede");
   if (!judgeEnabled && hasSupersedeItems) {
     throw new Error(
-      "Set TROVE_RECONCILE_JUDGE=1 — the judge is opt-in, and without it no supersedes edges are " +
+      "Reconcile judge is disabled (ensure TROVE_RECONCILE_JUDGE is not 0) — without it no supersedes edges are " +
         "written, so the `supersede` items measure nothing. Or drop those items and say so when reporting. " +
         "Note the run judges ~one call per item atom (backlog #27: distance-gated, batched).",
     );
@@ -360,10 +360,12 @@ async function main(): Promise<void> {
   // The per-owner judge budget (default 100/h) would silently starve supersedes
   // edges mid-drain: ~300 item atoms each reconcile against their family. The
   // benchmark accepts and measures the cost; production keeps the cap.
-  process.env.TROVE_RECONCILE_JUDGE_BUDGET ??= "10000";
   // 14k+ rows to embed; the 256 default would mean ~57 sequential drain jobs.
-  process.env.TROVE_EMBEDDING_JOB_LIMIT ??= "1000";
-  const store = new PgGraphStore({ connectionString: DATABASE_URL });
+  const store = new PgGraphStore({
+    connectionString: DATABASE_URL,
+    reconcileJudgeBudget: 10_000,
+    embeddingJobLimit: 1_000,
+  });
   const pool = new pg.Pool({ connectionString: DATABASE_URL });
   const runId = randomUUID().slice(0, 8);
   const items = ITEM_FILTER.length > 0

@@ -157,7 +157,7 @@ describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)",
   before(async () => {
     const port = await freePort();
     baseUrl = `http://127.0.0.1:${port}`;
-    server = spawn(process.execPath, ["--import", "tsx", "src/server.ts"], {
+    server = spawn(process.execPath, ["--import", "tsx", "src/server.ts", "--no-autorun-jobs"], {
       cwd: new URL("..", import.meta.url).pathname,
       env: {
         ...process.env,
@@ -165,7 +165,6 @@ describe("fast graph skeleton, search & expand HTTP endpoints (400-node graph)",
         TROVE_STORE: "memory",
         DATABASE_URL: "",
         TROVE_SERVICE_TOKENS: "",
-        TROVE_AUTORUN_JOBS: "0",
         TROVE_EMBEDDING_PROVIDER: "fake",
         CLERK_SECRET_KEY: "",
         CLERK_PUBLISHABLE_KEY: "",

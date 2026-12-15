@@ -18,7 +18,7 @@
  * statement instead of ten.
  *
  * CONSISTENCY WINDOW. `access_count` in Postgres therefore trails the true
- * count by at most `windowMs` (default 1s, `TROVE_ACTIVATION_FLUSH_MS`). Reads
+ * count by at most `windowMs` (default 1s, `DEFAULT_ACTIVATION_FLUSH_MS`). Reads
  * fold the un-flushed delta back on top of the row they just selected, so a
  * caller always sees its own bumps immediately; what lags is the value seen by
  * *other* processes and by the ranking arm of recall — a soft signal weighted
@@ -48,13 +48,8 @@ export type ActivationBump = {
 
 export type ActivationFlusher = (bumps: ActivationBump[]) => Promise<void>;
 
-/** Default drain window; override with TROVE_ACTIVATION_FLUSH_MS. */
+/** Default drain window in milliseconds. */
 export const DEFAULT_ACTIVATION_FLUSH_MS = 1_000;
-
-export function activationFlushMsFromEnv(): number {
-  const raw = Number(process.env.TROVE_ACTIVATION_FLUSH_MS ?? DEFAULT_ACTIVATION_FLUSH_MS);
-  return Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : DEFAULT_ACTIVATION_FLUSH_MS;
-}
 
 export type ActivationBufferOptions = {
   /** How long a bump may sit unwritten. Default 1s. */
@@ -81,18 +76,23 @@ export class ActivationBuffer {
   private closed = false;
   private dropped = 0;
 
-  private readonly windowMs: number;
+  private windowMs: number;
   private readonly maxNodes: number;
   private readonly hardCap: number;
   private readonly onError: (error: unknown) => void;
 
   constructor(private readonly flusher: ActivationFlusher, options: ActivationBufferOptions = {}) {
-    this.windowMs = options.windowMs ?? activationFlushMsFromEnv();
+    this.windowMs = options.windowMs ?? DEFAULT_ACTIVATION_FLUSH_MS;
     this.maxNodes = Math.max(1, options.maxNodes ?? 1_000);
     this.hardCap = Math.max(this.maxNodes, options.hardCap ?? this.maxNodes * 10);
     this.onError = options.onError ?? ((error) => {
       console.error("[activation] flush failed:", error instanceof Error ? error.message : error);
     });
+  }
+
+  /** Test seam: adjust the drain window for an existing buffer instance. */
+  setWindowMs(windowMs: number): void {
+    this.windowMs = Math.max(0, Math.trunc(windowMs));
   }
 
   /**

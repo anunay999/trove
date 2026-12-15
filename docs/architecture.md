@@ -1,304 +1,386 @@
-# Trove Architecture
+# Trove Technical Architecture & Internals
 
-## Thesis
+> **Looking to install or use Trove?** This document is the deep technical architecture and internals reference. For hands-on usage and setup, start with the [README](../README.md), [Quickstart](quickstart.md), [Agent Usage](agent-usage.md), [Agent API](agent-api.md), [MCP Guide](mcp.md), [CLI Guide](cli.md), or [Deployment Guide](deployment.md). For contributor workflows, see [Development](development.md).
 
-The right next step is not "sync Obsidian better" or "put markdown behind an API." It is to turn Scribe into a small hosted information substrate where long-form evidence, semantic graph atoms, and interface projections are separate layers.
-
-Today, the useful pattern is already clear:
-
-- `index.md` is the catalog.
-- `log.md` is the event journal.
-- wiki pages are curated agent-written summaries.
-- raw sources are immutable.
-- query, ingest, capture, update, and lint are the core operations.
-
-The fragile part is that markdown files are doing every job at once: storage, sync, locking, UI, graph model, audit trail, and agent API. That works locally, but it gets awkward when many devices and many agents need to coordinate.
-
-Trove should make the evidence-backed graph the product:
+Trove is an evidence-backed memory substrate where **raw long-form sources**, **addressable text units**, and **semantic graph atoms** live in separate layers inside one canonical PostgreSQL database. Markdown vaults, interactive mind maps, dashboards, and search indexes are projections over that substrate rather than the sync protocol.
 
 ```mermaid
 flowchart LR
-  Sources["Raw long-form sources"] --> API["Trove API"]
-  Agents["Agents via MCP"] --> API
-  Apps["Obsidian, web map, CLI, mobile"] --> API
-  API --> DB[("Postgres source of truth")]
-  DB --> Units["Text units + annotations"]
-  DB --> Graph["Semantic atoms + edges"]
-  DB --> Jobs["Durable maintenance jobs"]
-  Units --> Search["FTS over units + embeddings over chunks"]
-  Graph --> Views["Materialized graph views"]
-  Jobs --> Views
-  Views --> Markdown["Obsidian markdown export"]
-  Views --> MindMap["Interactive mind map"]
+  Clients["Agents (MCP / HTTP)\nWeb UI · CLI · Obsidian"] --> Service["Trove Service\nHono API + MCP + SSE"]
+  Service --> DB[("PostgreSQL + pgvector\nCanonical Graph & Evidence")]
+  DB --> Layer1["Layer 1: source\n(+ optional R2/S3 blobs)"]
+  DB --> Layer2["Layer 2: text_unit & text_chunk\n(FTS + HNSW embeddings)"]
+  DB --> Layer3["Layer 3: node, node_revision,\nedge, annotation, recall_receipt"]
+  DB -- "pg_notify(trove_job)" --> Worker["Background Job Worker\nSKIP LOCKED · 30s fallback"]
+  DB -- "pg_notify(trove_event)" --> Live["Cross-Replica SSE Bus\n100-event ring buffer"]
+  Worker --> Jobs["Embeddings · Reconcile Judge\nHybrid Dream · Lint · Projections"]
+  Jobs --> DB
+  DB --> Views["Projections\nObsidian Markdown · Canvas Views"]
 ```
 
-## Requirements
+---
 
-### Functional
+## Technical Reports & Design Docs Index
 
-- Import the current Scribe vault as long-form source content without losing links, frontmatter, history, or raw sources.
-- Split long text into addressable text units with stable source anchors.
-- Let agents query, ingest, capture, update, lint, and export knowledge through one service.
-- Preserve Obsidian compatibility through deterministic markdown export, but keep markdown as a projection.
-- Model an evolving info graph, not just files: sources, text units, annotations, nodes, edges, claims, events, revisions, and saved views.
-- Make mind maps first-class: generated views should be inspectable, saved, and refined over time.
-- Support multiple interfaces without device-level sync: web, CLI, Obsidian plugin, mobile shortcut, and future app surfaces.
-- Save mind maps as durable views that agents and interfaces can refine over time.
-- Let interfaces consume a cursor event feed so they can update local projections without full-device sync.
+Deep design studies, ADRs, benchmarks, and SQL recipes live alongside this document:
 
-### Non-Functional
+| Document | Focus |
+|---|---|
+| [`representation.md`](representation.md) | Three-layer graph representation, text-unit selectors, annotations, and ontological choices |
+| [`storage-decision.md`](storage-decision.md) | Storage & traversal ADR: Postgres + `pgvector` + HNSW as canonical store, S3/R2 blobs, and Kuzu as a future read projection |
+| [`memory-db-design.md`](memory-db-design.md) | Purpose-built memory database design synthesis: bitemporality, token-budget query operator, LLM compaction, and retrieval benchmarks |
+| [`memory-doctor.md`](memory-doctor.md) | Graph linting, background health diagnostics, memory doctor design, and evaluation methodology |
+| [`traversal-queries.sql`](traversal-queries.sql) | Recursive SQL CTE neighborhood traversal, evidence resolution, and projection query recipes |
+| [`../db/migrations/`](../db/migrations) | Authoritative incremental schema migrations (applied and checksum-verified by [`src/migrate.ts`](../src/migrate.ts)); [`../db/schema.sql`](../db/schema.sql) is the fresh-install bootstrap snapshot |
 
-- Lightweight enough to run as one app plus one database.
-- Strong write correctness: transactions, revision checks, audit trail, soft deletes.
-- Agent-safe: scoped tokens, source provenance, prompt-injection boundaries, and reversible changes.
-- Searchable three ways: lexical, semantic, and graph-neighborhood.
-- Maintainable as a hosted service: graph writes enqueue projection, lint, and embedding jobs instead of making agents run housekeeping manually.
-- Portable: no lock-in to one model provider or one UI.
+---
 
-## Recommended Stack
+## Why PostgreSQL First
 
-### Source of Truth: Postgres
+Trove keeps PostgreSQL as the single transactional source of truth rather than splitting writes across a native graph database, a standalone vector store, or CRDT-synced markdown files:
 
-Use Postgres for the canonical graph.
+- **Transactional integrity**: Creating or updating a memory atom writes the `node`, `node_revision`, `annotation`s, `edge`s, `graph_event`, and maintenance `graph_job` rows in one ACID transaction.
+- **Native hybrid search**: Stored `tsvector` full-text indexes, `pg_trgm` trigram indexes, JSONB GIN indexes, and `pgvector` HNSW indexes sit beside the canonical rows they describe, allowing tenant and metadata filtering inside a single query engine.
+- **Operational simplicity**: One database process handles canonical storage, recursive CTE neighborhood traversal, durable job queuing (`FOR UPDATE SKIP LOCKED`), cross-replica wakeups (`LISTEN/NOTIFY`), and row-level security defense-in-depth.
 
-Reasons:
+Embeddings remain an index over knowledge—never the knowledge itself. See [`storage-decision.md`](storage-decision.md) for the full tradeoff matrix and escape hatch to a materialized graph index (such as Kuzu) if analytical multi-hop traversal ever outgrows recursive SQL.
 
-- transactions and constraints matter more than exotic graph traversal in the first version
-- nodes and edges are naturally relational tables
-- recursive CTEs cover neighborhood traversal well enough for a personal/project knowledge graph
-- `jsonb` handles flexible metadata while still preserving indexes and validation paths
-- `pgvector` keeps embeddings beside the records they describe
-- managed Postgres hosting gives backups, PITR, and operational maturity
+---
 
-Official references:
+## 1. Three-Layer Data Model & Provenance Graph
 
-- Postgres `jsonb`: https://www.postgresql.org/docs/current/datatype-json.html
-- Postgres JSON path/functions: https://www.postgresql.org/docs/current/functions-json.html
-- pgvector: https://github.com/pgvector/pgvector
+### Core Tables
 
-The storage decision is explicit in [storage-decision.md](/Users/anunay/dev/trove/docs/storage-decision.md): Postgres is the canonical write store, Kuzu is the preferred future traversal projection, and vector databases remain optional read indexes.
+1. **Layer 1 — Immutable Raw Sources (`source`)**
+   - Stores raw documents, notes, transcripts, URLs, episodic segments (`metadata->>'episodeOf'`, `metadata->>'episodeOrdinal'`), and optional multimodal media descriptors (`storage_uri`, `mime_type`, `byte_size`, `metadata.filename`).
+   - Deduplicated per owner by `content_sha256` (unowned legacy rows use the zero-UUID sentinel `00000000-0000-0000-0000-000000000000`).
+2. **Layer 2 — Addressable Citation & Embedding Grain (`text_unit`, `text_chunk`)**
+   - **`text_unit`** is the **citation grain**: addressable sections, lines, paragraphs, quotes, or OCR blocks with `source_id`, `ordinal`, `section_path`, `char_start`, `char_end`, and stored `search_tsv`. Every quote citation, annotation, and served-unit record points to a `text_unit`.
+   - **`text_chunk`** is the **embedding grain**: a contiguous `first_ordinal..last_ordinal` span of text units inside one section, capped by `CHUNK_TARGET_CHARS` (1200 chars) and prefixed with section context (`buildTextChunks` in `src/graphCore.ts`). Chunks are never cited directly—semantic hits on a chunk expand back over `(source_id, ordinal)` to the exact `text_unit` rows they cover. Storing vectors per chunk instead of per line avoids embedding bloat and preserves enough semantic context per vector.
+3. **Layer 3 — Semantic Graph Atoms (`node`, `node_revision`, `edge`, `annotation`, `graph_view`)**
+   - **`node`**: canonical semantic atom (`entity`, `project`, `pattern`, `domain`, `person`, `infrastructure`, `claim`, `decision`, `task`, `question`, `community`, `view`). Carries `slug`, `title`, `summary`, `current_revision_id`, caller-extensible `metadata` (`jsonb`), activation counters (`access_count`, `last_accessed_at`), and closed-loop utility counters (`helped_count`, `misled_count`).
+   - **`node_revision`**: immutable snapshot of `(title, summary, content)` at each revision. Updating a node creates a new revision and removes embeddings for superseded revisions so replaced content cannot resurface in semantic search.
+   - **`edge`**: typed bitemporal relationship carrying world time (`valid_from`, `valid_until`) and system/belief time (`created_at`, `expired_at`). Supersession and contradiction handling invalidate edges (`supersedes` edge or `expired_at`) rather than deleting history; `neighborhood` supports point-in-time traversal via `asOf`.
+   - **`annotation`**: links a `node` to provenance (`source_id` and/or `text_unit_id`, plus quote/selector metadata).
+   - **`graph_view`**: durable saved mind-map projections storing root node/query, included node/edge IDs, layout JSON, and summary.
 
-#### Schema migrations
+### Receipts, Idempotency, Events & Jobs
 
-`db/migrations/*.sql` is the source of truth for the schema; `db/schema.sql` is a historical bootstrap snapshot that fresh databases load first. `src/migrate.ts` applies the migrations on every container start and records each in `schema_migrations(filename, checksum, applied_at)`, so a file runs once and is skipped thereafter; a recorded file whose sha256 changed fails the boot and names the file, because applied migrations are immutable. The run holds a Postgres advisory lock so two instances booting side by side (a zero-downtime deploy) serialise instead of racing. Each file runs in its own transaction, unless its first line is exactly `-- trove:no-transaction`, which is for a single `create index concurrently ... if not exists` statement.
+- **`recall_receipt` & `recall_outcome`** (`db/migrations/047_recall_receipts_and_outcomes.sql`, `src/receipts.ts`): every recall can persist an immutable receipt (`query`, `as_of`, `scope`, `token_budget`, `atom_ids`, `revision_ids`, `edge_ids`, `scores`, `outcome_status`) enabling 1-click causal replay (`/graph?receipt=<id>`) and Then-vs-Now supersession inspection. Outcome reports (`helped_node_ids`, `misled_node_ids`) are validated against `recall_receipt.atom_ids` (anti-gaming) and update `node.helped_count` / `node.misled_count`, which feed the bounded Laplace utility prior in `recall`.
+- **`write_idempotency`**: keyed by `(owner_id, operation, idempotency_key)` for safe retry deduplication of `remember`, `ingest`, `connect`, and `forget`.
+- **`graph_event`**: append-only audit log of every mutation with actor, interface (`X-Trove-Interface`), and request (`X-Request-Id`) attribution.
+- **`graph_job`**: durable background queue for embeddings, reconciliation, linting, dreaming, and projection refresh.
 
-### Runtime: TypeScript Service
+### Indexes & Vector Storage Layout
 
-Use a small TypeScript service with:
+- **JSONB Metadata GIN Indexes**:
+  - `source_metadata_gin_idx` (`CREATE INDEX source_metadata_gin_idx ON source USING gin (metadata)` in `db/schema.sql`)
+  - `node_metadata_gin_idx` (`CREATE INDEX IF NOT EXISTS node_metadata_gin_idx ON node USING gin (metadata)` in `db/migrations/049_node_metadata_gin.sql`)
+  Both accelerate JSONB `@>` containment queries across `search`, `recall`, and `grep`.
+- **Full-Text & Trigram GIN Indexes**: stored `search_tsv` columns on `node`, `node_revision`, and `text_unit` plus `pg_trgm` indexes on titles, summaries, and contents.
+- **Embeddings & Adaptive Catalog Layout (`embedding`)**:
+  - Stores 1536-dimensional vectors for each node's current `node_revision` and for each `text_chunk`, indexed with HNSW (`embedding_hnsw_idx`, `embedding_node_rev_hnsw_idx`).
+  - At startup, `PgGraphStore.embeddingLayout()` inspects Postgres catalog metadata to adapt transparently between `vector` and `halfvec` storage and to check whether `embedding.tenant_id` is backfilled (`tenantColumn` / `tenantReady`), so the same build serves both pre- and post-conversion databases (`scripts/convertEmbeddingStorage.ts`).
 
-- Hono or Fastify for HTTP
-- MCP server endpoints for agents
-- Drizzle or Kysely for typed SQL
-- Zod for tool/input schemas
-- background worker for import, export, embeddings, and lint
+### Schema Migrations (`src/migrate.ts`)
 
-FastAPI would also fit your existing Cosmos mental model, but TypeScript has a smoother path for MCP, Obsidian plugin sharing, and web UI types. If Cosmos reuse becomes important, keep the protocol stable and swap runtime later.
+`db/migrations/*.sql` is the schema source of truth; `db/schema.sql` is the historical bootstrap snapshot loaded first on fresh installs. On every boot, `src/migrate.ts`:
 
-### Search
+1. Acquires a Postgres advisory lock so zero-downtime parallel container boots serialize cleanly.
+2. Tracks applied files and their SHA-256 checksums in `schema_migrations(filename, checksum, applied_at)`. Modifying an already-applied migration fails boot immediately.
+3. Wraps each migration file in a transaction unless line 1 is `-- trove:no-transaction` (used for `CREATE INDEX CONCURRENTLY ... IF NOT EXISTS`).
 
-Use layered retrieval:
+### Batched Read Activation (`src/activation.ts`)
 
-1. Postgres full text search for exact terms, slugs, symbols, project names, and code paths.
-2. `pgvector` for semantic recall.
-3. Graph expansion to pull nearby canonical context.
+Explicit agent `read` calls strengthen the returned node by incrementing `node.access_count` and updating `node.last_accessed_at` (which feed ACT-R recency/frequency scoring in recall). To avoid row-version churn on the hottest table in the graph:
 
-Do not make a vector database the source of truth. Embeddings are an index over knowledge, not the knowledge.
+- Reads buffer increments in process and flush every `1s` (`DEFAULT_ACTIVATION_FLUSH_MS`) in a single `UPDATE node ... FROM unnest(...)` statement, collapsing repeated reads into one row version.
+- The buffer drains early at `1000` distinct nodes, drops oldest-first only if the database refuses writes across multiple windows, and flushes cleanly on `close()`, `SIGTERM`, and `SIGINT`.
+- Callers remain read-your-own-writes consistent because `read` folds the process's un-flushed delta onto the returned row. Internal reads and projections pass `trackAccess: false` so they never inflate activation.
 
-### Activation
+---
 
-An agent-facing `read` strengthens the atom it served: `node.access_count` and `node.last_accessed_at` feed the recency and frequency terms of recall's ranking. Those bumps are **batched**, not written one update per read. `node` is the hottest table in the graph, and a row version per read is pure churn — a round trip, a transaction and a dead tuple each time. Reads buffer their bump in process (`src/activation.ts`) and a timer drains a window's worth in a single `update node ... from unnest(...)`: repeated reads of one atom collapse into one row version, and reads of many atoms into one statement.
+## 2. Retrieval, Metadata Filtering & Provenance Hydration Pipeline
 
-The window is 1s by default (`TROVE_ACTIVATION_FLUSH_MS`). The buffer is bounded — it drains early at 1000 distinct nodes and drops oldest-first only if the database has been refusing writes for several windows — and it is flushed on `close()` and on `SIGTERM`/`SIGINT`, while its timer holds the event loop open so a process that exits normally still writes what it buffered.
-
-`access_count` is therefore eventually consistent within that window for anything that reads the column straight out of Postgres: recall's ranking arm, the dashboard's most-recalled list. Reads are not eventually consistent — a read folds its store's un-flushed delta onto the row it selected, so a caller always sees its own accesses counted, tracked or not. Projection and every internal read-back pass `trackAccess: false` and never inflate activation.
-
-### Agent Protocol
-
-Expose MCP as the primary agent access path. MCP resources fit graph reads; MCP tools fit capture, ingest, update, lint, and export. HTTP JSON mirrors the same operations for non-agent interfaces.
-
-### Hosting
-
-Start with:
-
-- Fly.io, Render, Railway, or a small VPS for the app
-- Neon, Supabase, Railway Postgres, or self-hosted Postgres for the database
-- S3/R2-compatible object storage for raw attachments and large source blobs
-- a scheduled worker for export, lint, and embedding refresh
-
-Cloudflare Durable Objects are interesting for per-user coordination or collaborative UI state. They now provide SQLite-backed, strongly consistent storage and are good at coordinating multiple clients, but their per-object shape is less natural for a deeply queryable canonical graph with embeddings and relational constraints. Treat Durable Objects as an optional edge/cache layer, not the first source of truth.
-
-For traversal, keep v1 simple with recursive SQL over typed edge tables. Add Kuzu as a materialized graph index once mind-map exploration, path finding, or Cypher-style agent queries become central enough to justify a second read model.
-
-Official references:
-
-- Cloudflare Durable Objects overview: https://developers.cloudflare.com/durable-objects/
-- SQLite-backed Durable Object storage: https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/
-
-## Data Model
-
-The substrate should separate durable primitives:
-
-- `source`: immutable raw input or imported long-form document
-- `text_unit`: addressable section, paragraph, chunk, quote, transcript segment, or OCR block. The CITATION grain: evidence quotes, annotations and the served-unit log all point here.
-- `text_chunk`: a contiguous run of text units inside one section, capped by `CHUNK_TARGET_CHARS` (1200) and carrying the context prefix it is embedded with. The EMBEDDING grain, and nothing else — a chunk is never cited.
-- `annotation`: meaning attached to a source span or text unit
-- `node`: canonical semantic atom such as project, pattern, person, domain, claim, decision, task, question, or view. A claim is a node type with provenance through its annotations; the separate `claim` table was dropped in migration 010 (nothing wrote to it).
-- `edge`: typed relationship between nodes, bitemporal (`valid_from`/`valid_until` world time, `expired_at` belief time)
-- `revision`: the full fact (title, summary, content) at each version of a node
-- `event`: append-only audit log of every graph mutation
-- `view`: saved mind map/query projection
-- `embedding`: vector rows for each node's current revision and for each text chunk. Not one per text unit: a unit is a LINE (averaging 187 bytes in production), one vector per line was 98% of the vector bytes and filled the disk on 3 September, and a line carries too little to retrieve on. A semantic hit on a chunk expands back through its `first_ordinal..last_ordinal` range to the text units it covers, so citations are unchanged. Superseded revisions lose their vectors on update, so semantic search cannot resurrect replaced content. Storage and tenancy live in [deployment.md](/Users/anunay/dev/trove/docs/deployment.md#embedding-storage).
-- `job`: durable maintenance work for projection refresh, graph lint, and embedding refresh
-
-This avoids the main markdown trap: a page can contain many facts, a long source can support many facts, and a fact can belong to multiple pages/views.
-
-See [representation.md](/Users/anunay/dev/trove/docs/representation.md) for the deeper model.
-
-## Markdown Projection
-
-Markdown should remain a supported surface:
+`performRecall` (`src/recall.ts`) and `PgGraphStore.search` (`src/pgStore.ts`) implement a multi-stage hybrid retrieval and token-budget packing pipeline:
 
 ```mermaid
 flowchart TD
-  DB[("Graph DB")] --> Render["Markdown renderer"]
-  Render --> Vault["Exported Obsidian vault"]
-  Vault --> Read["Human reading and graph view"]
-  Vault --> Diff["Git diff / backup"]
-  Vault -. optional edits .-> Import["Import changed markdown"]
-  Import --> Review["Agent review"]
-  Review --> DB
+  Query["Recall Request\n(query, metadata, depth, tokenBudget)"] --> Dual["Concurrent Hybrid Search\nLexical Arm || Semantic HNSW Arm"]
+  Dual --> RRF["Reciprocal Rank Fusion (RRF)"]
+  RRF --> Expand["Graph Neighborhood Expansion\n(depth > 0 + strict metadata filter)"]
+  Expand --> Score["Scoring Blend + Laplace Utility Prior\n+ Temporal Reweighting"]
+  Score --> Rerank["Optional LLM Reranker\n(top 30, single batched call, fail-open)"]
+  Rerank --> Pack["3-Phase Token-Budget Wire-Size Packer\n(atoms → evidence → body refill)"]
+  Pack --> Hydrate["Single-Query Batched Provenance Hydration\nreadSourcesByIds → inline sources map"]
 ```
 
-Rules:
+### Stage A: Concurrent Lexical + HNSW Semantic Search
 
-- generated markdown has stable ordering
-- frontmatter includes `trove_id`, `revision_id`, and `updated_at`
-- wikilinks are rendered from edges
-- `index.md` and `log.md` are generated from graph tables
-- manual Obsidian edits are imported as proposals, not blindly applied
+When `mode` is `"hybrid"` and an embedding provider is active, lexical and semantic arms run concurrently (`Promise.all`), hiding lexical SQL latency behind the embedding API round trip (`SearchObserver` emits each arm as it lands):
 
-## Mind Map Model
+- **Lexical Arm (`lexicalNodeSearchSql`, `lexicalUnitSearchSql`)**:
+  - Normalizes question-shaped queries to content terms (`normalizeRetrievalQuery`) while retaining the raw query for exact slug/title matching.
+  - Runs strict AND `websearch_to_tsquery('english', ...)` first; if zero rows match and `lexeme_count > 1`, retries once with a `|` OR fallback.
+  - Uses a two-branch `hits` CTE (`node` UNION `node_revision`) so Postgres can plan a `BitmapOr` over each table's GIN/trigram indexes instead of hashing all revisions.
+  - Guards against giant catalog/log pages (`GIANT_CONTENT_CHARS`) unless matched directly by title or slug.
+- **Semantic HNSW Arm (`semanticNodeSearchSql`, `semanticUnitSearchSql`)**:
+  - Dual-embeds both raw and normalized query forms in one batched embedding call and issues one indexable `ORDER BY e.embedding <=> $n LIMIT K` probe per vector (merged by `min(distance)`). It intentionally avoids `LEAST(...)` in `ORDER BY`, which would defeat `embedding_hnsw_idx` and degrade to a sequential scan.
+  - Executes both probes inside one transaction with:
+    ```sql
+    SET LOCAL enable_hashjoin = off;
+    SET LOCAL enable_mergejoin = off;
+    SET LOCAL hnsw.iterative_scan = relaxed_order;
+    SET LOCAL hnsw.max_scan_tuples = 40000;
+    ```
+    Disabling hash/merge joins ensures primary-key lookups inside the probe stream through a nested loop so `LIMIT` stops the HNSW scan as soon as `K` matching rows pass; `hnsw.iterative_scan` prevents small tenants or selective filters from being starved by the default `ef_search = 40` candidate cutoff.
+  - Semantic text-unit probes search `text_chunk` vectors and expand hits via `tu.ordinal BETWEEN tc.first_ordinal AND tc.last_ordinal`, keeping citation grain on `text_unit` while enforcing `maxDistance` outside the probe so unrelated queries do not exhaust `max_scan_tuples`.
 
-A mind map is not the entire graph. It is a saved view over the graph.
+### Stage B: JSONB `@>` Metadata Filtering
 
-Each saved view stores:
+Caller-supplied `metadata` filters use PostgreSQL JSONB containment (`@>`) semantics (mirrored identically in TypeScript by `matchesMetadataFilter` in `src/graphCore.ts` for the in-memory store and post-expansion checks):
 
-- root node or query
-- included node ids
-- included edge predicates
-- layout positions
-- grouping rules
-- freshness policy
-- narrative summary
+- **Pre-filtered inside the HNSW probe**: When a metadata filter is present, `semanticNodeSearchSql` joins `node_revision` and `node` **inside** the limited HNSW probe branch and applies `nodeMetadataFilterSql` before `LIMIT`. Likewise, `semanticUnitSearchSql` joins `source` and applies `s.metadata @> filter` inside the chunk probe. With `hnsw.iterative_scan` active, the HNSW walk continues until `K` metadata-matching rows are found instead of filtering after `LIMIT` and starving the result set.
+- **Dual Node Matching (`nodeMetadataFilterSql`)**: A node matches `filter` if **either**:
+  1. `n.metadata @> filter::jsonb`, **or**
+  2. At least one owner-scoped `annotation` on `n` (via direct `a.source_id` or `a.text_unit_id -> text_unit.source_id`) points to a visible `source` where `s.metadata @> filter::jsonb`.
+- **Text-unit / grep filtering**: `lexicalUnitSearchSql`, `semanticUnitSearchSql`, and `grepUnitSql` join `source` with owner scoping and require `s.metadata @> filter::jsonb`.
 
-Current implementation stores the root node/query, included node ids, included edge ids, layout JSON, and summary in `graph_view`. Agents can create/read/delete these views through MCP or HTTP, and the Obsidian projection exports each saved view as a `views/*.canvas` file.
+### Stage C: RRF Fusion & Strict `depth > 0` Neighborhood Filtering
 
-This makes mind maps durable artifacts agents can edit. Example views:
+- Lexical and semantic rankings fuse via **Reciprocal Rank Fusion** (`reciprocalRankFusion`) across both nodes and text units.
+- When `depth > 0`, top seed nodes expand through active graph edges. If a metadata filter is active, **every newly expanded neighbor is strictly filtered**:
+  1. Neighbors matching `matchesMetadataFilter(node.metadata, filter)` pass immediately.
+  2. Remaining neighbors undergo a single batched `getEvidenceForNodes` + `readSourcesByIds` check and survive only if at least one cited visible source matches `filter`.
+  3. Any edge in `edgePool` whose endpoints did not survive filtering is pruned so filtered-out nodes never leak through graph edges.
 
-- "What am I working on?"
-- "Mission Control sync architecture"
-- "Open production bugs"
-- "Agent memory system"
-- "People and recurring collaborators"
+### Stage D: Scoring Blend, Temporal Reweighting & Optional LLM Reranking
 
-## Write Path
+1. **Deterministic Blend (`BLEND` in `src/recall.ts`)**:
+   - `coverage` (`0.50`): BM25 IDF-weighted share of query content terms present in title, summary, and the opening `4,000` chars of body (`termCoverage`).
+   - `alignment` (`0.20`): lexical/semantic alignment score.
+   - `matchRank` (`0.10`): fused RRF rank position.
+   - `directHit` (`0.10`): hop-0 bonus over expanded neighbors.
+   - `activation` (`0.05`): ACT-R recency (exponential 168h decay, `0.6`) + log frequency (`0.4`).
+   - `degree` (`0.05`): structural graph connectivity.
+   - Combined with the bounded **Laplace utility prior** derived from `node.helped_count` and `node.misled_count` (`computeLaplaceUtilityPrior` in `src/receipts.ts`).
+   - **Weak-match detection**: flags `weakMatch: true` when top direct-hit coverage falls below `WEAK_COVERAGE` (`0.25`), vetoed if a semantic hit lands within `STRONG_SEMANTIC_DISTANCE` (`0.45`).
+2. **Temporal Reweighting (`rescoreForTemporalScope`)**:
+   - Parses relative/absolute temporal expressions out of the query (`src/temporalScope.ts`) and adds `TEMPORAL_SCOPE_WEIGHT * (affinity ?? 0.5)` (`0.25`) based on incident edge `valid_from`/`valid_until` intervals and node `updatedAt`.
+   - **Reweights rather than filters**: because world time lives on edges and natural-language temporal parsing is heuristic, boosting preserves recall safety while surfacing facts from the requested time window.
+3. **Optional LLM Reranking (`src/rerank.ts`)**:
+   - Automatically enabled whenever an LLM provider is configured (`TROVE_RECALL_RERANK=0` disables for deterministic ordering).
+   - Scores up to `RERANK_MAX_CANDIDATES` (`30`) candidates in **one batched JSON call**, truncating each candidate to `240` summary chars and `400` body chars (`RERANK_CANDIDATE_CHARS`) to bound prompt size, followed by MMR diversity ordering (`mmrOrder`).
+   - **Strictly fail-open**: timeouts, malformed JSON, or provider errors return `null` and fall back cleanly to the deterministic ranking.
 
-Agent writes should be proposal-shaped, even when applied automatically:
+### Stage E: Wire-Size Token-Budget Packing & Batched Provenance Hydration
 
-1. Agent calls `remember`, `connect`, or `ingest`.
-2. Service validates schema, permissions, citations, and revision token. `remember` resolves every citation ({ quote } to a text unit, raw ids fail-closed in the caller's scope) and every link target before it writes; refs that do not resolve come back as `evidenceRejected` / `linkRejected` and are never written.
-3. Service writes the node, its revision, its evidence annotations, its edges, the audit event, and the maintenance `graph_job` rows in one transaction (`capture` on create, `update` on revise). A failure anywhere rolls back everything: no node is ever left with half its citations.
-4. Worker refreshes search vectors, markdown export, and affected mind-map views.
-5. Interfaces poll `events` from their last cursor to update local UI/projections.
+- **Measured Wire-Size Packing (`src/recall.ts`)**:
+  - Rather than estimating only prose tokens, the packer measures the exact serialized JSON envelope (`jsonChars(build()) + ENVELOPE_SLACK_CHARS`) and enforces `tokenBudget` (`~4 chars/token`) across atoms, rendered markdown context, closed edges (`marginalEdgeChars`), evidence units, citations, and inline `sources` summaries (`sourceCost`).
+  - **Phase 1 (Atoms)**: packs candidates in rank order via `fitWithin` (iteratively trimming body overflow down to header-only). Enforces an **annotation-first supersession fidelity floor** (`enforceFidelityFloor`, iterated to fixed point over chains `A → B → C`) so a superseded atom never receives higher body fidelity than its in-pack successor.
+  - **Phase 2 (Evidence)**: fetches query-ranked evidence for packed hop-0 nodes in one batch (`<= 5` units/node), then fills remaining room with cited units and leftover search-hit units (re-checking `activeMetadataFilter` and charging marginal `sources` map bytes only the first time a `sourceId` enters the pack).
+  - **Phase 3 (Body Refill)**: distributes leftover room back to truncated atom bodies in rank order.
+- **Single-Query Batched Provenance Hydration (`readSourcesByIds`)**:
+  - `store.search`, `performRecall`, and `store.read` collect unique valid UUID `sourceId`s across all returned units/citations and hydrate them via **one** batched SQL query (`PgGraphStore.readSourcesByIds`):
+    ```sql
+    SELECT id, kind, title, uri, mime_type, byte_size, storage_uri, metadata
+    FROM source
+    WHERE id = ANY($1::uuid[]) AND ($2 OR owner_id = ANY($3::uuid[]))
+    ```
+  - Returns an inline `sources: Record<string, SourceSummary>` map alongside results (and annotates rendered evidence blocks with source title/filename/URI), eliminating N+1 provenance fetches while preserving strict owner isolation.
+
+---
+
+## 3. Write Reconciliation, Hybrid Dreaming & Background Outbox
+
+### Transactional Write Path & Secret Refusal
 
 ```mermaid
 sequenceDiagram
-  participant Agent
-  participant API
+  participant Caller as Agent / Client
+  participant API as Trove API
   participant DB as Postgres
-  participant Worker
+  participant Worker as Job Worker
 
-  Agent->>API: remember(title, changes, evidence, links)
-  API->>API: validate scopes, schema; resolve citations and link targets
-  API->>DB: one transaction: node, revision, annotations, edges, event, graph_job rows
-  DB-->>API: commit
-  API-->>Agent: committed revision + rejected refs/links as warnings
-  Worker->>DB: claim pending graph_job
-  Worker->>DB: refresh indexes and projections
+  Caller->>API: remember(title, summary, content, evidence, links, metadata)
+  API->>API: auth, scope, secret scan (spaces.ts), quote/link resolution
+  API->>DB: BEGIN: node, node_revision, annotations, edges, graph_event, graph_job
+  API->>DB: SELECT pg_notify('trove_job', kind) & pg_notify('trove_event', envelope)
+  DB-->>API: COMMIT
+  API-->>Caller: committed revision + evidenceRejected / linkRejected warnings
+  DB-->>Worker: LISTEN wakeup on trove_job
+  Worker->>DB: claim pending graph_job (FOR UPDATE SKIP LOCKED)
+  Worker->>DB: embed chunks/revisions · reconcile_node · dream · lint
 ```
 
-## Why Not Start With These
+- **Pre-write guardrails**: `contextForSpace` (`src/spaces.ts`) runs deterministic pattern detection (`findSecrets`) before any write—refusing private keys, API tokens, JWTs, bearer strings, and password-bearing non-local connection URLs in **both** `mine` and `team` spaces.
+- **Fail-closed citation & link resolution**: `remember` resolves quote citations and raw IDs within the caller's scope before opening the write transaction; unresolvable references are returned as `evidenceRejected` / `linkRejected` warnings rather than leaving half-written nodes.
+- **Atomic commit**: node, revision, annotations, edges, audit event, and deduped maintenance jobs commit in one transaction.
 
-### Native Graph Database
+### Write-Time Reconcile Judge (`src/reconcile.ts`)
 
-Neo4j, Kuzu, or TypeDB may become useful later, but starting there adds operational weight before the graph has proven query patterns. Postgres edge tables plus recursive queries are enough for the MVP.
+Every `capture` and content-changing `update` enqueues a deduped `reconcile_node` job (`reconcile:<nodeId>`) to close the loop on supersession and contradiction detection:
 
-### CRDT Markdown Sync
+- **Without an LLM provider (or with `TROVE_RECONCILE_JUDGE=0`)**: a conservative heuristic flags near-identical titles as duplicate candidates and never mutates the graph.
+- **With an LLM provider configured**: automatically active and bounded by three cost controls:
+  1. **Calibrated Distance Gate (`SKIP_DISTANCE = 0.45`)**: semantic candidates farther than `0.45` cosine distance (calibrated on a labelled corpus via `scripts/calibrateReconcileBands.ts`) are skipped without calling the model (`via: "distance_gate"`).
+  2. **Single Batched Call**: up to `MAX_CANDIDATES = 5` surviving candidates are judged together in **one** JSON call (`0` or `1` LLM calls per write, `30s` timeout), letting the model compare competing versions in context.
+  3. **Per-Owner Hourly Budget**: capped at `DEFAULT_RECONCILE_JUDGE_BUDGET = 100` calls/owner/hour in process (`via: "budget"` on overflow; the job still succeeds without retry storms).
+- **Verdict Thresholds & Actions**:
+  - `supersedes` (confidence `>= 0.8`) → writes a non-destructive `supersedes` edge from newer node to older node (deduped by `link()`, idempotent on replay).
+  - `contradicts` (`>= 0.7`) and `duplicate` (`>= 0.9`) → recorded as review flags in the job result without destructive auto-invalidation.
 
-CRDTs solve collaborative document editing. The harder problem here is semantic consistency across facts, claims, sources, and agent writes. Make the graph transactional first; add collaborative editing later if the UI demands it.
+### 2-Stage Hybrid Dreaming (`src/dream.ts`, `src/dreamModel.ts`)
 
-### Vector Database As Core
+Dreaming is an opt-in (`TROVE_DREAM=1`) offline consolidation pass per owner (throttled to at most once every 6 hours, supported in both single-tenant and multi-tenant deployments):
 
-Vector search helps recall. It does not give provenance, constraints, conflict detection, audit trails, or deterministic exports.
+- **Stage 1 — Zero-LLM Sieve (always runs at \$0)**:
+  1. Resolves supersessions overturned by later revisions (edge writes only).
+  2. Verifies up to `DREAM_DEFAULT_BUDGET = 200` notes against newer source spans, surfacing numeric changes and semantic conflict candidates.
+  3. Reports uncited sources.
+  4. Discovers orphan-to-hub attachment candidates, off-vocabulary predicate / unmapped kind clusters (`policyProposals`, `>= 3` occurrences), and high-utility procedural pattern clusters (`skillCandidates`).
+  5. Rebuilds deterministic entity overview pages for hubs with `3..40` current notes (`DREAM_PAGE_MARKER`).
+  6. Supports opt-in tombstone-only retirement of superseded/unused noise (never hard-deletes).
+- **Stage 2 — Optional Budgeted LLM Consolidation (`createLlmDreamModelFromEnv`)**:
+  - Automatically wired in `PgGraphStore` when `resolveLlmProvider()` finds a configured provider (using `defaultUtilityModel(provider)` and `25s` timeout).
+  - Each `performDream()` run wraps the stateless model via `adaptDreamModel(..., { maxCallsPerRun })` with a fresh per-run call budget (`DREAM_DEFAULT_LLM_BUDGET = 15`, model class default `DREAM_MODEL_DEFAULT_MAX_CALLS = 18`) and fail-open JSON parsing across four structured tasks:
+    1. `classifyConflict`: adjudicates top conflict candidates (`superseded` | `contradiction` | `compatible`) via non-destructive review annotations.
+    2. `synthesizePattern`: distills cross-note operational patterns for dense hubs (`>= 4` current claims).
+    3. `writeEntityNarrative`: generates concise ELI5 entity narrative pages (falling back seamlessly to deterministic `renderEntityPage` when unavailable or budget-exhausted).
+    4. `draftSkill`: compiles top `skillCandidates` into `graduatedSkillStore` as `candidate` drafts awaiting 1-click human approval.
 
-### Obsidian Plugin First
+### `LISTEN/NOTIFY` Outbox & `FOR UPDATE SKIP LOCKED` Job Worker
 
-An Obsidian plugin is valuable, but it should call the service. If plugin state becomes canonical, device sync problems return in a new costume.
+- **Transactional Outbox (`src/pg/helpers.ts`, `src/pgNotify.ts`)**:
+  - `safePgNotify` runs `SELECT pg_notify($1, $2)` inside the committing transaction after validating channel identifiers and enforcing a `< 7 KB` payload cap so notifications can never abort a graph write.
+  - **`trove_job` channel**: notified on `graph_job` insert/commit to wake idle workers immediately.
+  - **`trove_event` channel**: bridges mutation envelopes across peer replicas into `src/liveEvents.ts` (self-deduped via `LIVE_EVENTS_INSTANCE_ID`, feeding an owner-scoped 100-event ring buffer with SSE `Last-Event-ID` replay).
+  - `createPgNotifier` maintains one dedicated `pg.Client` outside the connection pool (because `LISTEN` state is session-scoped), reconnects with exponential backoff (`1s..30s`), re-registers all subscribed channels after reconnect, and degrades to a safe no-op in memory mode.
+- **Job Worker (`src/jobWorker.ts`, `src/jobs.ts`)**:
+  - Subscribes to `trove_job` for near-instant wakeups while keeping a `30s` fallback safety poll (`maxJobsPerTick = 20`).
+  - Claims pending jobs with `FOR UPDATE SKIP LOCKED`, guaranteeing multiple API replicas never double-execute the same job.
+  - Deduplicates maintenance queues (`maintenance:<kind>`, `reconcile:<nodeId>`), tracks retry attempts and `dead` transitions, and self-chains follow-up batches for `refresh_embeddings` (embeds up to `256` missing rows per run in provider batches of `128`, chunks up to `50` un-chunked sources, and retires legacy per-line vectors).
+  - Can be disabled on web-only instances via `--no-autorun-jobs`; manual draining remains available via `npm run jobs:run`, `POST /v1/jobs/run`, or the `run_job` MCP tool.
 
-## MVP Phases
+---
 
-### Phase 0: Import and Evidence Schema
+## 4. Runtime Config, Auth, Multi-Tenancy & Env Surface
 
-- parse current vault
-- store pages as sources
-- split pages into text units with section paths and offsets
-- extract wikilinks into edges and annotations
-- generate stable slugs
-- round-trip export with minimal diffs and a manifest-backed stale-file cleanup
+### Zero-Rebuild Runtime Config (`GET /v1/config`)
 
-### Phase 1: Agent Read Path
+`GET /v1/config` (`src/server.ts`, consumed by `web/src/lib/runtimeConfig.ts`) is an unauthenticated, `Cache-Control: no-store` endpoint that delivers frontend configuration purely from runtime server environment variables:
 
-- `recall`
-- `grep`
-- `read`
-- `neighborhood`
-- MCP resource URIs
+```json
+{
+  "clerkPublishableKey": "pk_live_... | null",
+  "billingEnabled": false,
+  "posthogToken": "phc_... | null",
+  "allowOrgCreation": true,
+  "selfHosted": true
+}
+```
 
-### Phase 2: Agent Write Path
+This decouples the compiled Vite bundle (`web/dist`) from deployment secrets so a single prebuilt Docker image can toggle Clerk auth, PostHog analytics (first-party proxied through `/pulse/*`), and hosted billing without rebuilding.
 
-- `remember`
-- `connect`
-- `forget`
-- revision-token conflict checks
-- event log
-- actor, interface, and request attribution
-- deterministic markdown export
-- Obsidian vault projection with index, log, canvas mind map, node files, and manifest
+### Authentication Modes & Strict Production Boot (`src/auth.ts`)
 
-### Phase 3: Lint and Evolution
+`resolveAuthMode` determines the active auth mode:
 
-- duplicate page detection
-- orphan graph detection
-- stale active-project detection
-- contradiction candidates
-- missing citation checks
+| Mode | Trigger | Behavior |
+|---|---|---|
+| `"token"` | Valid `TROVE_SERVICE_TOKENS` entries | Static bearer tokens (`token\|actor_id\|scope,scope`), constant-time matched; scoped to owner resolved via `TROVE_SERVICE_OWNER_EMAIL` → oldest admin |
+| `"clerk"` | `CLERK_SECRET_KEY` / `CLERK_PUBLISHABLE_KEY` (or Clerk resolvers) | Multi-tenant Clerk JWTs, Clerk `oat_*` OAuth access tokens (MCP browser connectors), and DB-backed `trove_*` per-user API keys |
+| `"disabled"` | Neither configured | Single local operator (`local-dev`, `superuser: true`, all scopes) |
 
-### Phase 4: Interfaces
+- **Strict production guard (`assertStrictProductionConfig`)**: Under `NODE_ENV=production`, Trove **refuses to boot** in `"disabled"` mode unless the operator explicitly sets `TROVE_ALLOW_UNAUTHENTICATED=1` (safe only when bound to `127.0.0.1`).
+- **Cheapest-first Bearer resolution**: (1) env service tokens → (2) `oat_*` Clerk OAuth tokens → (3) `trove_*` DB API keys → (4) Clerk session JWTs.
+- **Scopes & Impersonation**: enforces `graph:admin`, `graph:read`, `graph:write`, `graph:write:capture`, `graph:write:update`, `graph:write:link`, `graph:write:ingest`, and `graph:export`. Admins can inspect/act as another account via `X-Trove-Impersonate`.
 
-- simple web graph explorer
-- Obsidian plugin that reads/writes through Trove
-- CLI for import/export/admin
-- mobile capture endpoint
+### Owner & Space Isolation (`ownerScope`, `src/graphCore.ts`, `src/spaces.ts`)
 
-## Success Test
+- **`ownerScope(context)`** returns `{ scoped, ownerId, readOwnerIds }`:
+  - `scoped: true` for every authenticated credential (a scoped-but-null owner matches nothing, failing closed).
+  - **Writes, listings, lint, export, and jobs** scope strictly to `ownerId`.
+  - **Agent read paths** (`search`, `recall`, `read`, `grep`, `neighborhood`, `evidence`, `readSourcesByIds`) scope to `readOwnerIds = [ownerId, ...sharedOwnerIds]`, combining the caller's private space (`mine`) with their active team's shared space (`team`).
+  - `scoped: false` is reachable only by local unauthenticated superuser mode or trusted internal maintenance paths.
+- **Explicit space selection (`contextForSpace`)**: whenever a caller has an active team (`sharedOwnerIds`), writes must explicitly pass `space: "mine"` or `space: "team"` (omitting `space` throws `space_required`). Team writes switch `ownerId` to the shared team space ID.
+- **Row-Level Security (RLS)**: `db/migrations/040_enable_rls.sql` and `047_recall_receipts_and_outcomes.sql` enable Postgres RLS and revoke privileges from `anon`/`authenticated` roles as defense-in-depth on managed Postgres hosts.
 
-The system is real when this works:
+### Reserved Node Metadata Keys (`src/graphCore.ts`)
 
-1. A new agent can connect through MCP and ask "what am I working on?"
-2. Trove answers from the hosted graph, not from local synced files.
-3. The agent writes a useful synthesis back with citations.
-4. A second interface immediately sees the update.
-5. Obsidian export produces a clean markdown diff.
-6. The audit log says who changed what, from which source, and why.
+Nodes support arbitrary caller-supplied JSONB `metadata` on `remember`/`capture`/`update`. Internal sharing/privacy state uses three reserved keys:
 
-That is the lightweight robust center: one information substrate, many interfaces, agents as maintainers, markdown as a projection, and every important semantic statement tied back to evidence.
+```ts
+export const RESERVED_NODE_METADATA_KEYS = ["keptPrivateAt", "sharedFrom", "sharedAt"] as const;
+```
+
+`mergeCallerNodeMetadata` merges incoming keys onto existing node metadata while stripping reserved keys and prototype-pollution keys (`__proto__`, `constructor`, `prototype`), ensuring callers can never spoof team-sharing provenance or privacy markers.
+
+### Billing & Rate-Limit Gating (`src/billing.ts`, `src/rateLimit.ts`, `src/server.ts`)
+
+- **Billing off by default**: Dodo Payments billing activates **only** when all three of `DODO_PAYMENTS_API_KEY`, `DODO_PAYMENTS_WEBHOOK_KEY`, and `TROVE_PRO_PRODUCT_ID` are set (`billingStore !== null`).
+- **Self-hosted defaults when billing is off**:
+  - All plan quotas (notes, import bytes, monthly recalls, monthly chats, media storage/ingests) are unlimited.
+  - Clerk sign-ups stay open unless `TROVE_WAITLIST=1` is set.
+  - `allowOrgCreation: true` is returned by `/v1/config`.
+  - Per-user SaaS rate limiting is bypassed (`enforceRateLimit` only throttles signed-in non-admin users when `billingStore` is active; IP-scoped `webhook` and `waitlist` buckets remain protected by the in-memory two-window sliding-window limiter in `src/rateLimit.ts`).
+
+### Environment Surface Contract (`tests/env-surface.test.ts`)
+
+Trove enforces its environment variable surface in CI via `tests/env-surface.test.ts`:
+
+- **38 documented deployment variables max** (`MAX_DOCUMENTED = 38` in `.env.example`): limited strictly to secrets, endpoints, identity, topology, and feature switches. Timeouts, intervals, retention windows, budgets, and calibrated thresholds live as named constants next to the code they govern.
+- **1 declared test seam** (`TROVE_POLICY_FILE`): opt-in file path override read by `src/` for GitOps/test workspace policy seeding, intentionally omitted from `.env.example`.
+- **Bidirectional drift checks**: scanning every `process.env.*` and `env.*` read in `src/` ensures no variable is undocumented and no `.env.example` entry goes unread (apart from ambient `NODE_ENV`/`PORT` and vendor-read `LANGFUSE_BASE_URL`).
+- **Standardized flag semantics (`src/flags.ts`)**: `featureEnabled(val)` treats unset/empty as `true` and disables only on explicit `0`/`false`/`no`/`off`; `optedIn(val)` stays `false` unless explicitly `1`/`true`/`yes`/`on`.
+
+---
+
+## 5. LLM & Embedding Provider Resolution
+
+### Unified LLM Provider Resolution (`src/llmProvider.ts`)
+
+All LLM consumers—graph chat, recall reranking, write reconciliation, vision OCR, and dreaming—share one resolver (`resolveLlmProvider()`):
+
+1. **Explicit override**: `TROVE_LLM_PROVIDER` (`baseten` | `openrouter` | `openai`) selects the provider outright; a missing key or unknown value disables LLM calls cleanly.
+2. **Automatic precedence (when `TROVE_LLM_PROVIDER` is unset)**:
+   1. **`baseten`** (`BASETEN_API_KEY` → `https://inference.baseten.co/v1`)
+   2. **`openrouter`** (`OPENROUTER_API_KEY` → `https://openrouter.ai/api/v1`) — **except** when both `OPENAI_API_KEY` and an explicit `OPENAI_BASE_URL` are set, so a deliberate custom OpenAI-compatible gateway is never silently overridden
+   3. **`openai`** (`OPENAI_API_KEY` → `OPENAI_BASE_URL` or `https://api.openai.com/v1`)
+3. **Transport reliability (`llmFetch`)**: retries transient network failures and HTTP `408`/`429`/`502`/`503`/`504` responses at `[250ms, 750ms]` delays within the caller's `AbortSignal.timeout` deadline, extracting provider error details cleanly.
+
+### Custom OpenAI-Compatible Gateway Utility-Model Fallback
+
+JSON utility calls (reranking, reconcile judge, vision OCR, dreaming) resolve their model via `defaultUtilityModel(provider)`:
+
+| Resolved Provider | Default Utility Model |
+|---|---|
+| Baseten | `deepseek-ai/DeepSeek-V4.1-Flash` |
+| OpenRouter | `openai/gpt-4o-mini` |
+| Direct OpenAI (`https://api.openai.com/v1`) | `gpt-4o-mini` |
+| Custom OpenAI-compatible gateway (`OPENAI_BASE_URL` ≠ OpenAI default) | `TROVE_CHAT_MODEL` when set (otherwise `gpt-4o-mini`) |
+
+Falling back to `TROVE_CHAT_MODEL` on custom gateways (Ollama, vLLM, DeepSeek, LiteLLM) prevents background utility calls from 404ing on `"gpt-4o-mini"`.
+
+### Dedicated Embedding Isolation & 1536-Dim Vector Contract (`src/embeddings.ts`)
+
+Embeddings are intentionally **not** wired through `resolveLlmProvider()`: persisted vectors in the `embedding` table belong to one fixed model and dimensionality, so silently swapping providers would corrupt cosine similarity across the column.
+
+- **Fixed vector contract**: `DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"`, `EMBEDDING_DIMENSIONS = 1536` (enforced on provider construction and on every API response).
+- **Dedicated key & base URL isolation**:
+  - `TROVE_EMBEDDING_API_KEY` takes precedence over `OPENAI_API_KEY`.
+  - When `TROVE_EMBEDDING_API_KEY` is set, `TROVE_EMBEDDING_BASE_URL` defaults to `https://api.openai.com/v1` rather than inheriting `OPENAI_BASE_URL`. This allows pairing a custom LLM gateway (e.g., DeepSeek or local Ollama via `OPENAI_BASE_URL`) with OpenAI embeddings, or running embeddings-only mode with zero LLM calls.
+- **Provider switches & resilience**:
+  - `TROVE_EMBEDDING_PROVIDER=none` disables embeddings even when an OpenAI key is present (lexical search remains fully operational).
+  - `TROVE_EMBEDDING_PROVIDER=fake` uses deterministic SHA-256 token vectors (`FakeEmbeddingProvider`) for offline testing.
+  - `OpenAiEmbeddingProvider` includes a bounded 1,000-entry query LRU cache (for small query-side batches `<= 4`), a `60s` per-request timeout so stalled sockets cannot freeze job leases, and `[250ms, 750ms]` retries on `408`/`429`/`5xx` and transient network errors.
+
+---
+
+## 6. Projections & External Surfaces
+
+Because Postgres holds the canonical evidence and graph state, user-facing formats remain deterministic, rebuildable projections:
+
+- **Obsidian Markdown & Canvas Export (`src/obsidianExport.ts`)**: generates stable-ordered `Trove Index.md`, `Trove Log.md`, `Trove Views.md`, `Trove.canvas`, `views/*.canvas`, `nodes/*.md` (frontmatter carrying `trove_id`, `revision_id`, `updated_at`, and edges rendered as wikilinks), and `.trove/manifest.json` so stale-file cleanup only touches files previously written by Trove.
+- **Episodic Document Reconstruction (`POST /v1/document`)**: append-heavy logs and vault imports split into per-entry `source` rows deduplicated by content hash; `readDocument` reassembles the full chronological document on demand.
+- **Live Event Streaming (`src/liveEvents.ts`)**: owner-scoped SSE stream bridged across replicas via `pg_notify('trove_event', ...)`, with monotonic IDs and a 100-event ring buffer for `Last-Event-ID` reconnection replay.

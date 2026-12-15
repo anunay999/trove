@@ -29,10 +29,6 @@ import { UserStore } from "../src/users.js";
 // Both retrieval arms must REPORT, so both must exist: the deterministic
 // offline provider gives this suite a semantic arm on either driver.
 process.env.TROVE_EMBEDDING_PROVIDER = "fake";
-// The env-built model must stay off while these tests run; every test injects
-// its own. Explicit rather than assumed, because a developer's .env may have
-// both an OPENAI_API_KEY and the flag set.
-delete process.env.TROVE_GRAPH_CHAT;
 
 // Packing is budget-sensitive and this suite asserts on which atoms made the
 // pack: nodes left by a neighbouring suite would compete for the same budget.
@@ -80,23 +76,18 @@ function hangingModel(state: { released: boolean }): GraphChatModel {
 }
 
 describe("empty answers", () => {
-  it("names the reasoning budget when the cap was spent before any text", () => {
-    const message = emptyAnswerMessage("meta/muse-spark-1.3", "length", null);
-    assert.match(message, /spent its whole output budget reasoning/);
-    assert.match(message, /TROVE_CHAT_REASONING_EFFORT/);
-  });
-
-  it("points at headroom rather than the setting when the setting is already on", () => {
-    const message = emptyAnswerMessage("meta/muse-spark-1.3", "length", "low");
-    assert.match(message, /Raise TROVE_CHAT_REASONING_EFFORT/);
+  it("explains when the output cap was spent before any text", () => {
+    const message = emptyAnswerMessage("meta/muse-spark-1.3", "length");
+    assert.match(message, /spent its whole output budget/);
+    assert.match(message, /TROVE_CHAT_MODEL/);
   });
 
   it("still says something for any other empty finish", () => {
     assert.equal(
-      emptyAnswerMessage("gpt-4o-mini", "content_filter", null),
+      emptyAnswerMessage("gpt-4o-mini", "content_filter"),
       "gpt-4o-mini returned no answer text (finished: content_filter).",
     );
-    assert.equal(emptyAnswerMessage("gpt-4o-mini", null, null), "gpt-4o-mini returned no answer text.");
+    assert.equal(emptyAnswerMessage("gpt-4o-mini", null), "gpt-4o-mini returned no answer text.");
   });
 
   it("reads finish_reason off a frame, and ignores frames without one", () => {
@@ -286,7 +277,7 @@ describe("graph chat", () => {
     const notice = events.find((event) => event.type === "notice");
     assert.ok(notice && notice.type === "notice");
     assert.equal(notice.code, "model_not_configured");
-    assert.match(notice.message, /TROVE_GRAPH_CHAT/);
+    assert.match(notice.message, /OPENAI_API_KEY|OPENROUTER_API_KEY|BASETEN_API_KEY/);
 
     assert.ok(!events.some((event) => event.type === "token"), "no model means no tokens");
     assert.ok(!events.some((event) => event.type === "error"), "an unconfigured model is not an error");
@@ -539,27 +530,32 @@ describe("graph chat owner scoping", { skip: hasPostgres() ? false : "requires a
 });
 
 describe("graph chat model plumbing", () => {
-  it("stays off unless the flag and a key are both present", () => {
-    const flag = process.env.TROVE_GRAPH_CHAT;
+  it("auto-enables whenever an LLM provider key is present and honors TROVE_CHAT_MODEL", () => {
     const key = process.env.OPENAI_API_KEY;
+    const orKey = process.env.OPENROUTER_API_KEY;
+    const btKey = process.env.BASETEN_API_KEY;
+    const chatModel = process.env.TROVE_CHAT_MODEL;
     try {
-      delete process.env.TROVE_GRAPH_CHAT;
-      process.env.OPENAI_API_KEY = "sk-test";
-      assert.equal(createGraphChatModelFromEnv(), null, "no flag means no model");
-
-      process.env.TROVE_GRAPH_CHAT = "yes";
       delete process.env.OPENAI_API_KEY;
+      delete process.env.OPENROUTER_API_KEY;
+      delete process.env.BASETEN_API_KEY;
+      delete process.env.TROVE_CHAT_MODEL;
       assert.equal(createGraphChatModelFromEnv(), null, "no key means no model");
 
       process.env.OPENAI_API_KEY = "sk-test";
+      assert.equal(createGraphChatModelFromEnv()?.name, "gpt-4o-mini", "auto-enables with OPENAI_API_KEY alone");
+
       process.env.TROVE_CHAT_MODEL = "deepseek-chat";
       assert.equal(createGraphChatModelFromEnv()?.name, "deepseek-chat", "TROVE_CHAT_MODEL names the model");
     } finally {
-      delete process.env.TROVE_CHAT_MODEL;
-      if (flag === undefined) delete process.env.TROVE_GRAPH_CHAT;
-      else process.env.TROVE_GRAPH_CHAT = flag;
+      if (chatModel === undefined) delete process.env.TROVE_CHAT_MODEL;
+      else process.env.TROVE_CHAT_MODEL = chatModel;
       if (key === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = key;
+      if (orKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = orKey;
+      if (btKey === undefined) delete process.env.BASETEN_API_KEY;
+      else process.env.BASETEN_API_KEY = btKey;
     }
   });
 

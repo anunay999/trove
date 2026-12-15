@@ -34,26 +34,19 @@ const ROOT = new URL("../", import.meta.url);
  * .env.example.
  */
 const TEST_SEAMS = new Set([
-  "TROVE_ACTIVATION_FLUSH_MS",
-  "TROVE_EMBEDDING_JOB_LIMIT",
-  "TROVE_EVENT_PRUNE_MAX_ROWS",
-  "TROVE_EVENT_RETENTION_DAYS",
-  "TROVE_JOB_LEASE_SECONDS",
-  "TROVE_LINT_MIN_INTERVAL_SECONDS",
-  "TROVE_RECALL_RERANK_TIMEOUT_MS",
-  "TROVE_RECONCILE_JUDGE_BUDGET",
-  "TROVE_SEMANTIC_MAX_DISTANCE",
-  // Per-process and per-request identity, not configuration at all.
-  "TROVE_ACTOR_ID",
-  "TROVE_REQUEST_ID",
-  "TROVE_WORKER_ID",
-  "TROVE_TEST_DB_PREFIX",
-  // Behaviour that defaults ON; the off switch is documented in the code that
-  // reads it, because reading this file should not suggest turning it off.
-  "TROVE_TEMPORAL_SCOPE",
-  "TROVE_SKILLS_DIR",
   // Opt-in file path override for GitOps/Docker workspace policy seeding (Layer 3).
   "TROVE_POLICY_FILE",
+]);
+
+/**
+ * Legacy build-time env vars still read in src/ as backward-compatible
+ * fallbacks for deployments that have not yet migrated to the runtime keys
+ * (`CLERK_PUBLISHABLE_KEY` and `POSTHOG_PROJECT_TOKEN`). Intentionally omitted
+ * from `.env.example` so new deployments use the runtime keys instead.
+ */
+const COMPAT_FALLBACKS = new Set([
+  "VITE_CLERK_PUBLISHABLE_KEY",
+  "VITE_POSTHOG_PROJECT_TOKEN",
 ]);
 
 /**
@@ -61,29 +54,16 @@ const TEST_SEAMS = new Set([
  * somebody makes on purpose — with this line in the diff — rather than the path
  * of least resistance it was for the first forty-four.
  */
-const MAX_DOCUMENTED = 48; // 29th BASETEN_API_KEY (a secret), 30th TROVE_LLM_PROVIDER (the provider switch).
-// 46 -> 48 for PostHog browser analytics/logs/error tracking (web/src/lib/posthog.ts):
-// VITE_POSTHOG_PROJECT_TOKEN (project token) and VITE_POSTHOG_HOST (ingestion endpoint),
-// both inlined by Vite at web build time alongside VITE_CLERK_PUBLISHABLE_KEY.
-// 43 -> 46 for Cloudflare R2 / S3 multimodal object storage (src/blobStore.ts):
-// R2_ENDPOINT (endpoint), R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY (credentials).
-// RAW_BLOB_BUCKET was already documented and is now consumed in src/blobStore.ts.
-// 36 -> 41 for Loops communications (src/loops.ts): LOOPS_API_KEY (a secret) and
-// four optional transactional template IDs (deployment identities; unset falls back
-// to Loops events). Digest schedule and retry backoff are named constants in code.
-// 30 -> 34 for paid plans: two payment-provider secrets, the provider's
-// environment (an endpoint), and the product a deployment sells (an identity).
-// 34 -> 36 for optional annual ($144/yr) and founding ($10/mo) Dodo product IDs
-// (deployment identities). Plan limits and prices live in billing_plan (039_billing.sql), not env vars.
-// 41 -> 43 for lifecycle pings (src/lifecycle.ts): TROVE_SLACK_WEBHOOK_URL (a
-// secret for an external service) and TROVE_WAITLIST (a feature switch that keeps
-// approval on with paid plans). Event thresholds are constants in src/lifecycle.ts.
-// 24 -> 27 on 2026-09-05 for the three LANGFUSE_* credentials. Recorded rather
-// than nudged: they are secrets for an external service, which is exactly what
-// this file is for, and the raise is the decision the ratchet exists to force
-// somebody to make in a diff.
-// 27 -> 28 for TROVE_DREAM: a feature switch (src/dream.ts writes on its own,
-// so it is opt-in until it has mileage). Its budget and interval are constants.
+const MAX_DOCUMENTED = 38;
+// 48 -> 38 after self-hosting & LLM/embedding cleanup:
+//   Removed: TROVE_AUTORUN_JOBS, VITE_CLERK_PUBLISHABLE_KEY, VITE_POSTHOG_PROJECT_TOKEN,
+//   VITE_POSTHOG_HOST, TROVE_EMBEDDING_MODEL, TROVE_EMBEDDING_DIMENSIONS,
+//   TROVE_GRAPH_CHAT, TROVE_CHAT_REASONING_EFFORT, TROVE_RECALL_RERANK_MODEL,
+//   TROVE_RECONCILE_JUDGE_MODEL, LOOPS_TX_WAITLIST_APPROVED_ID, LOOPS_TX_WELCOME_ID,
+//   LOOPS_TX_PLAN_UPGRADED_ID, LOOPS_TX_WEEKLY_DIGEST_ID (-14).
+//   Added: TROVE_ALLOW_UNAUTHENTICATED (now caught by scanning `env.*`),
+//   POSTHOG_PROJECT_TOKEN (runtime replacement for VITE_POSTHOG_PROJECT_TOKEN),
+//   TROVE_EMBEDDING_API_KEY, TROVE_EMBEDDING_BASE_URL (+4).
 
 async function sourceFiles(dir: URL): Promise<URL[]> {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -100,7 +80,9 @@ async function envNamesReadBySource(): Promise<Set<string>> {
   const names = new Set<string>();
   for (const file of await sourceFiles(new URL("src/", ROOT))) {
     const text = await readFile(fileURLToPath(file), "utf8");
-    for (const match of text.matchAll(/process\.env\.([A-Z_0-9]+)/g)) {
+    // Scan both `process.env.<NAME>` and injected `env.<NAME>` reads so
+    // helper-scoped env reads (like `TROVE_ALLOW_UNAUTHENTICATED`) cannot slip past.
+    for (const match of text.matchAll(/(?:process\.|\b)env\.([A-Z][A-Z_0-9]*)/g)) {
       names.add(match[1] as string);
     }
   }
@@ -123,14 +105,10 @@ describe("environment surface", () => {
   it("documents no variable the code does not read", async () => {
     const documented = await envNamesDocumented();
     const read = await envNamesReadBySource();
-    // Consumed outside src/: by the web build, by the platform, or — for
-    // LANGFUSE_BASE_URL — by the vendor SDK itself, which reads its own
-    // endpoint. Documenting a variable somebody must set is right even when the
-    // code that reads it is not ours.
+    // Consumed outside src/: LANGFUSE_BASE_URL is read directly by the vendor
+    // Langfuse SDK. Documenting a variable somebody must set is right even when
+    // the code that reads it is not ours.
     const outsideSrc = new Set([
-      "VITE_CLERK_PUBLISHABLE_KEY",
-      "VITE_POSTHOG_PROJECT_TOKEN",
-      "VITE_POSTHOG_HOST",
       "LANGFUSE_BASE_URL",
     ]);
     const stale = documented.filter((name) => !read.has(name) && !outsideSrc.has(name));
@@ -139,8 +117,8 @@ describe("environment surface", () => {
 
   it("does not present a test seam as deployment configuration", async () => {
     const documented = await envNamesDocumented();
-    const leaked = documented.filter((name) => TEST_SEAMS.has(name));
-    assert.deepEqual(leaked, [], "a test seam is not something an operator should set");
+    const leaked = documented.filter((name) => TEST_SEAMS.has(name) || COMPAT_FALLBACKS.has(name));
+    assert.deepEqual(leaked, [], "a test seam or legacy fallback is not something an operator should set");
   });
 
   it("keeps the documented surface small enough to hold in your head", async () => {
@@ -160,7 +138,7 @@ describe("environment surface", () => {
     // Node's own, and the platform's.
     const ambient = new Set(["NODE_ENV", "PORT"]);
     const undeclared = [...read]
-      .filter((name) => !documented.has(name) && !TEST_SEAMS.has(name) && !ambient.has(name))
+      .filter((name) => !documented.has(name) && !TEST_SEAMS.has(name) && !COMPAT_FALLBACKS.has(name) && !ambient.has(name))
       .sort();
     assert.deepEqual(
       undeclared,

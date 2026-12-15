@@ -110,22 +110,18 @@ describe("loops configuration & no-op safety", () => {
     assert.equal(loopsConfigFromEnv({ LOOPS_API_KEY: "   " }), null);
   });
 
-  it("parses API key and optional transactional IDs", () => {
+  it("parses API key and defaults transactional IDs to null (event-driven workflows)", () => {
     const config = loopsConfigFromEnv({
       LOOPS_API_KEY: "  key_live_abc  ",
-      LOOPS_TX_WAITLIST_APPROVED_ID: "tx_waitlist",
-      LOOPS_TX_WELCOME_ID: "tx_welcome",
-      LOOPS_TX_PLAN_UPGRADED_ID: "tx_pro",
-      LOOPS_TX_WEEKLY_DIGEST_ID: "tx_digest",
     });
     assert.ok(config);
     assert.equal(config.apiKey, "key_live_abc");
     assert.equal(config.baseUrl, "https://app.loops.so/api/v1");
     assert.deepEqual(config.transactionalIds, {
-      waitlistApproved: "tx_waitlist",
-      welcome: "tx_welcome",
-      planUpgraded: "tx_pro",
-      weeklyDigest: "tx_digest",
+      waitlistApproved: null,
+      welcome: null,
+      planUpgraded: null,
+      weeklyDigest: null,
     });
   });
 
@@ -383,19 +379,20 @@ describe("lifecycle triggers", () => {
     const first = await notifyFirstSignIn(
       { user: activeUser, planName: "Founding Pro" },
       {
-        config: { ...TEST_CONFIG, transactionalIds: { ...TEST_CONFIG.transactionalIds, welcome: "tx_welcome_1" } },
+        config: TEST_CONFIG,
         ledger,
         appUrl: "https://mytrove.in",
         requestOptions: { fetchImpl, sleep: noSleep },
       },
     );
     assert.equal(first.ok, true);
-    assert.equal(first.mode, "transactional");
+    assert.equal(first.mode, "event");
     assert.equal(ledger.welcomed.has("u-active"), true);
 
-    const txCall = calls.find((c) => c.url.endsWith("/transactional"));
-    assert.equal(txCall?.headers["idempotency-key"], "welcome:u-active");
-    assert.deepEqual(txCall?.body.dataVariables, {
+    const eventCall = calls.find((c) => c.url.endsWith("/events/send"));
+    assert.equal(eventCall?.headers["idempotency-key"], "welcome:u-active");
+    assert.equal(eventCall?.body.eventName, "first_sign_in");
+    assert.deepEqual(eventCall?.body.eventProperties, {
       firstName: "Samira",
       plan: "Founding Pro",
       appUrl: "https://app.mytrove.in",

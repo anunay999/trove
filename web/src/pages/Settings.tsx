@@ -1,6 +1,7 @@
 import { ArrowUpRight, Gauge, KeyRound, ShieldCheck } from "lucide-react";
 import { ApiKeys } from "@/pages/ApiKeys";
 import { Admin } from "@/pages/Admin";
+import { getRuntimeConfig } from "@/lib/runtimeConfig";
 
 export type SettingsSection = "keys" | "admin";
 
@@ -37,6 +38,7 @@ export function Settings({
   onOpenAgents?: () => void;
   onOpenUsage?: () => void;
 }) {
+  const { billingEnabled } = getRuntimeConfig();
   const groups: NavGroup[] = [
     ...(canViewKeys
       ? [{
@@ -99,7 +101,7 @@ export function Settings({
               >
                 <span className="inline-flex items-center gap-2.5">
                   <Gauge className="size-4" aria-hidden />
-                  Usage &amp; billing
+                  {billingEnabled ? "Usage & billing" : "Usage"}
                 </span>
                 <ArrowUpRight className="size-3.5 opacity-60" aria-hidden />
               </button>

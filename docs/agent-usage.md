@@ -1,321 +1,242 @@
-# How agents should use Trove
+# How Agents Use Trove
 
-> Trove is a **working memory graph**, not an end-of-day diary.
-> The failure mode is one `remember` at wrap-up. The success mode is: load context before work, write as beliefs form, link them, correct with supersession, leave evidence.
+> **Trove is a working memory graph, not an end-of-day diary.**
+> Load context before you start, save short facts as decisions happen, link them to topics, cite your sources, and supersede outdated beliefs instead of deleting history.
 
-This guide is for **any LLM** with Trove MCP (Claude Code, Cursor, Codex, claude.ai connectors, custom hosts). Claude-specific skills (`npx skills add anunay999/trove -g`) are optional sugar; the same doctrine ships over MCP itself.
+This playbook works for **any LLM or MCP client** (Claude Code, Claude Desktop, Cursor, Codex, claude.ai, or custom HTTP agents). Companion skills (`npx skills add anunay999/trove -g`) are optional — Trove ships this same guidance directly over MCP.
 
-Related: [MCP tools](mcp.md) · [Agent API](agent-api.md) · [Quickstart](quickstart.md)
+**Related docs:** [Quickstart](quickstart.md) · [MCP Setup & Tools](mcp.md) · [REST API Reference](agent-api.md) · [Team Workspaces](workspaces.md) · [Architecture & Internals](architecture.md)
 
 ---
 
-## Mental model (30 seconds)
+## The Mental Model (30 Seconds)
 
-| Layer | What it is | Tool | Everyday example |
+Trove separates **raw evidence** from **distilled knowledge**:
+
+| Concept | What it is | Primary tool | Everyday example |
 |---|---|---|---|
-| **Source** | Raw long-form material | `ingest` | Meeting transcript, design doc, email paste |
-| **Atom (note)** | Distilled fact / decision / how-to | `remember` | “Refunds within 14 days”, “CS owns churn email” |
-| **Edge** | Link between notes | `connect` / `forget` | That decision is for the billing project |
-| **Pack** | Short brief for one question | `recall` | Answer to “how do we handle refunds?” |
-| **Full note** | Complete body of one note | `read` | Open `billing-pricing-rules` end to end |
-| **Exact hit** | Known string in the graph | `grep` | Ticket `INV-1042`, error `ECONNRESET` |
+| **Source** | Raw long-form material (docs, transcripts, PDFs, images) | `ingest` | Meeting transcript, RFC, screenshot, email paste |
+| **Memory Node** | Short, distilled fact, decision, or pattern | `remember` | "Annual plans are refundable within 14 days" |
+| **Edge** | Typed relationship between two nodes | `connect` | `refund-policy` → `part_of` → `billing` |
+| **Context Pack** | Token-budgeted brief with inline citations | `recall` | Answer to "How do we handle annual plan refunds?" |
+| **Full Note** | Complete body + metadata + cited sources | `read` | Open `billing-pricing-rules` end to end |
+| **Exact Match** | Fast string/regex lookup across notes & sources | `grep` | Ticket `INV-1042`, error `ECONNRESET`, flag name |
 
-**Beliefs are small and linked. Evidence is large and citable. The pack is a brief, not a dump.**
+**Core rule:** *Beliefs are small and linked. Evidence is large and citable. A `recall` pack is a brief, not a dump.*
 
 ---
 
-## Where the doctrine lives (MCP-only clients)
+## The Session Loop
 
-You do **not** need skills for this model to reach the agent:
+```text
+1. ORIENT    Load the memory index or call orient / recall before re-deriving
+2. WORK      Do the task using what you loaded
+3. CAPTURE   Save distilled facts as they land (ingest long docs → remember short notes)
+4. LINK      Attach each new note to a project or topic hub
+5. CORRECT   Revise or supersede outdated beliefs — never erase history
+6. CLOSE     Leave a handful of sharp, linked notes (never one mega "session notes" blob)
+```
 
-| Surface | What it carries |
-|---|---|
-| **Server `instructions`** | Full operating doctrine on MCP initialize |
-| **Resource `trove://doctrine`** | Same text; `resources/read` at session start if instructions are ignored |
-| **Resource `trove://index`** | *Your* memory at a glance: hubs, entity pages, most-used and recently changed notes. 200 lines max |
-| **Tool descriptions** | Per-tool routing (shared by MCP and `GET /v1/tools`) |
-| **Prompts** | `trove-recall`, `trove-remember`, `trove-session` |
+### Start Every Session With Context
 
-If your host strips instructions, pin `trove://doctrine` or paste the [system-prompt blurb](#optional-system-prompt-blurb).
+The #1 memory failure is an agent that simply forgets to look. Trove gives agents fast, zero-LLM ways to orient at startup:
 
-### Load the memory index at session start
+- **MCP server instructions & `trove://doctrine`** — delivered automatically on connect (or read via `resources/read`).
+- **`trove://index`** (or `GET /v1/index?format=text` / `npm run cli -- index`) — a compact, deterministic map of your hubs, entity pages, and recent notes (capped at 200 lines).
+- **`orient` tool / `trove://workspace-guide`** — live workspace primer with top hub slugs, active conventions, and starter hints.
 
-The most common memory failure is not bad retrieval: it is an agent that never
-looks. A short index injected at session start fixes most of it, because the
-agent then knows memory exists and roughly what is in it. Trove renders one per
-caller, deterministically and with no model call: `trove://index`,
-`GET /v1/index?format=text`, or `npm run cli -- index`.
-
-In Claude Code, a SessionStart hook puts it into context automatically (a
-hook's stdout is added to the session). In `.claude/settings.json`:
+For Claude Code, you can inject the memory index automatically via a `SessionStart` hook in `.claude/settings.json`:
 
 ```json
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command",
-        "command": "curl -sf -H \"Authorization: Bearer $TROVE_KEY\" https://mytrove.in/v1/index?format=text || true" }] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -sf -H \"Authorization: Bearer $TROVE_KEY\" https://mytrove.in/v1/index?format=text || true"
+          }
+        ]
+      }
     ]
   }
 }
 ```
 
-Keep the key in your environment, not in the file.
+*(Keep `$TROVE_KEY` in your shell environment, never hard-coded in the JSON file.)*
 
 ---
 
-## The session loop
+## 1. Reading Memory: Pick the Right Tool
 
-```
-┌─────────────────────────────────────────────────────────┐
-│  1. BOOT      load what you already know                │
-│  2. WORK      do the task                               │
-│  3. CAPTURE   save truths as they land (not only later) │
-│  4. LINK      hang new notes on a project/topic hub     │
-│  5. CORRECT   supersede outdated beliefs                │
-│  6. CLOSE     a handful of solid notes, not one blob    │
-└─────────────────────────────────────────────────────────┘
-```
+Choose the retrieval tool based on the shape of your question:
 
----
-
-## 1. Read path — load memory before thinking
-
-### Routing table
-
-| Query shape | Call | Example |
+| What you're looking for | Tool to call | Example |
 |---|---|---|
-| Exact string | **`grep`** → optional **`read`** | `INV-1042`, `ECONNRESET`, `FEATURE_DARK_MODE` |
-| Known note name | **`read`** | `billing-pricing-rules`, `onboarding-checklist` |
-| Open question | **`recall`** (~8000 tokens) → **`read`** if thin | “How do we handle refunds for annual plans?” |
-| History of a fact / relationship | **`read`** / **`neighborhood`** | Fact snapshot or edge graph at `asOf` |
+| An exact ID, error, port, or config key | **`grep`** (then `read` if needed) | `INV-1042`, `ECONNRESET`, `TROVE_WAITLIST` |
+| A note whose name/slug you already know | **`read`** | `billing-pricing-rules` |
+| An open-ended question | **`recall`** (default `tokenBudget: 8000`) → `read` if thin | "How do we handle refunds for annual plans?" |
+| What a fact or link looked like in the past | **`read`** or **`neighborhood`** with `asOf` | Fact snapshot or edges as of `2026-01-15T00:00:00Z` |
 
-### Rules of thumb
+### Practical Tips for Reading
 
-- **Don’t use `recall` for a ticket id or error string** — `grep` first.
-- **`recall` has no `asOf`** — it answers from present belief and rejects the parameter. History lives on `read` and `neighborhood`.
-- **Don’t answer from a thin brief** if you know the note name — `read` it.
-- Ask `recall` in plain language:  
-  `"How do we handle refunds for annual plans?"`  
-  not `"refund annual plan keywords"`.
-
-### When to load memory
-
-Call Trove **before** you reinvent:
-
-- Pricing, policies, or process you’ve defined before  
-- Who owns what  
-- How a product area is supposed to work  
-- “What were we working on last week?”
+- **Ask `recall` in plain language** (`"How do we handle refunds for annual plans?"`), not stripped keyword soup (`"refund annual plan"`).
+- **Filter with `metadata` when scoping to a domain or file.** Both `recall` and `grep` accept a `metadata` filter (e.g. `{ "project": "billing" }` or `{ "filename": "q3-plan.pdf" }`) that matches against both `node.metadata` and linked `source.metadata`.
+- **Use inline `sources` provenance.** `recall` and `read` automatically return a hydrated `sources` map (`title`, `uri`, `kind`, `metadata`, etc.) and render source titles/URIs directly in the `recall` context pack — no extra lookup calls needed.
+- **Present belief vs. history:** `recall` always answers from **present belief** (it rejects `asOf`). For historical snapshots, call `read` or `neighborhood` with `asOf`.
+- **Give feedback when helpful:** `recall` returns a `receiptId`. Passing it to `report_outcome` with which notes helped (or misled) improves future ranking.
 
 ---
 
-## 2. Write path — continuous capture, not one dump
+## 2. Writing Memory: `ingest` → `remember` → `connect`
 
-### Two write verbs
+### Sources vs. Memory Nodes
 
-| Tool | Writes | Findable by `recall`? | Use for |
+| Tool | What it stores | Findable by `recall`? | When to use |
 |---|---|---|---|
-| **`ingest`** | Raw document → text spans | No (evidence only) | Call notes, long docs, pastes |
-| **`remember`** | Short distilled note | **Yes** | Decisions, facts, how-tos |
+| **`ingest`** | Raw document split into addressable text spans | No (evidence layer) | Meeting transcripts, long docs, pasted logs, uploaded files |
+| **`remember`** | Short, distilled note (fact, decision, pattern) | **Yes** | Decisions, policies, owners, gotchas, procedures |
 
-**Long material:**
-
-```
-ingest(meeting notes)
-  → remember 3–7 short facts citing those spans
-  → connect each to billing / onboarding / …
-```
-
-**One fact mid-session:**
-
-```
-remember({ title: "Deploy freezes start Friday noon", type: "decision", links: [...] })
-```
-
-### What to save
-
-| Type | Everyday examples |
-|---|---|
-| `decision` | “Annual plans are not refundable after 14 days” |
-| `claim` / fact | “Customer success owns churn emails” |
-| `pattern` | “Always confirm the target environment before deploy” |
-| `project` | Status and open questions for a launch |
-| `task` | Only if it must survive across sessions |
-
-**Skip:** chatter, pure code that’s already in the repo, speculation, one mega “notes from today”.
-
-**Prefer five sharp notes** over one giant blob.
-
-### When to write *now* (not only at wrap-up)
-
-1. Someone **decided** something  
-2. You **learned a durable rule**  
-3. A **fact changed** (policy, owner, date)  
-4. You found a **gotcha** others will hit  
-
-### `remember` hygiene
-
-1. Stable, clear titles  
-2. Always check **`similar`** — re-call with `slug` if the right note almost matched  
-3. Cite evidence, or say “agent inference from session YYYY-MM-DD”  
-4. **Link** every note to a hub (project, topic, person)  
-5. Use real types — not everything is a vague claim  
-
----
-
-## 3. Belief change — supersede, never delete
-
-| Situation | Action |
-|---|---|
-| Note text is wrong | `remember` same slug (new revision) |
-| Link is wrong | `connect` with `supersedesEdgeId` |
-| No longer true | `forget` (preview with query first) |
-| “What did this fact say then?” | `read` with `asOf` |
-| “Which relationships did we believe then?” | `neighborhood` with `asOf` |
-
-Revising a note re-asserts it. If another note had superseded it, the
-SUPERSEDED mark stops applying once the revision lands, and lint reports the
-edge as `revised_after_superseded` until someone decides which is current
-(dreaming does this automatically when only one side changed). When a revision
-changes a value, `remember` returns `evidenceStale` for older citations that
-still state the old value: cite the span that supports the new one.
-
----
-
-## 4. Session shapes
-
-### A. Looking up a policy
-
-```
-1. grep "refund" or read billing-pricing-rules
-2. answer with the note name cited
-3. if the policy changed today → remember the update (same slug)
-```
-
-### B. After a planning meeting
-
-```
-1. ingest the transcript / notes
-2. remember 3–7 decisions and owners, with evidence
-3. connect each to the project hub
-```
-
-### C. Open product question
-
-```
-1. recall "what's the plan for mobile onboarding?"
-2. read top notes if the brief is thin
-3. answer with citations
-4. if you synthesized something durable → remember it
-```
-
-### D. End of a solid session
-
-```
-1. List decisions, facts, gotchas (not everything said)
-2. remember each (or revise by slug)
-3. connect hubs
-4. optional: ingest a short session note as evidence
-```
-
-Still not one node titled “Session notes …” with everything inside.
-
----
-
-## 5. Graph quality
-
-| Practice | Why |
-|---|---|
-| Link every new note | Neighbors only expand if edges exist |
-| Short summary + optional long body | Briefs use summaries; `read` gets depth |
-| Fix stale notes when you see them | Bad beliefs poison every future brief |
-
-Using `recall`/`read` also strengthens activation — good notes get easier to find.
-
-**Dreaming** (job kind `dream`; scheduled every 6h per owner with
-`TROVE_DREAM=1`, or run on demand) is the background pass over all of this. It
-re-points supersessions a later revision turned around, reports newer sources
-that disagree with a note and sources nothing cites yet, and keeps one page per
-hub that quotes its current notes. Pages show up in `trove://index`; a note
-updated after a page's date is newer than the page. Retiring unused notes runs
-only when a run asks for it (`retireAfterDays` in the job payload).
-
----
-
-## 6. Healthy cadence
-
-| Cadence | Volume |
-|---|---|
-| Session start | 1–3 loads (`recall` / `grep` / `read`) |
-| During work | Save when something becomes true |
-| Long docs | 1 `ingest` + several small `remember`s |
-| Session end | A handful of linked notes; zero mega-dumps |
-
-**Weak pattern:** no loads during the day; one “stuff from today” note at night.
-
----
-
-## 7. Invariants
-
-1. Load before re-deriving  
-2. Route tools by query shape (exact → grep, known name → read, open → recall)  
-3. Ingest raw text; remember distilled beliefs  
-4. Write when it’s true, not only when you’re done  
-5. Many small linked notes, not one blob  
-6. Supersede, don’t delete  
-7. Cite a source or say it’s inference  
-8. Check `similar` on remember  
-9. Cite note names in answers  
-10. Save useful syntheses so the graph compounds  
-
----
-
-## Optional system-prompt blurb
+**For long material (meetings, docs, transcripts):**
 
 ```text
-You have Trove MCP (memory graph). Use it as working memory, not a diary.
-Follow server instructions and/or resource trove://doctrine.
-
-READ before reinventing:
-  - exact ids/errors/keys → grep, then read if needed
-  - known note name → read
-  - open questions → recall (~8000 tokens), then read if the brief is thin
-
-WRITE when a fact or decision becomes true (during the session):
-  - long material → ingest, then remember several short notes with evidence + links
-  - one fact → remember with type, summary, links
-  - corrections → same slug, or connect with supersedesEdgeId; never delete
-  - check remember's `similar` list; re-call with slug if merge missed
-
-Close with several small linked notes, not one mega-node.
+1. ingest({ title: "Billing Sync 2026-04-10", kind: "transcript", contentText: "..." })
+2. remember 3–7 short notes citing quotes from that source
+3. connect each note to a topic hub (e.g. "billing")
 ```
 
----
+**For a single durable fact discovered mid-session:**
 
-## MCP prompts
+```json
+{
+  "title": "Deploy freezes start Friday noon UTC",
+  "type": "decision",
+  "summary": "Production deploys pause Friday 12:00 UTC until Monday 08:00 UTC unless approved by on-call.",
+  "metadata": { "project": "platform", "area": "release" },
+  "links": [{ "targetSlug": "release-process", "predicate": "part_of" }],
+  "inferred": true
+}
+```
 
-| Prompt | Use |
+### What to Save (and What to Skip)
+
+| Node `type` | Good examples |
 |---|---|
-| `trove-recall` | Answer from memory with routing + citations |
-| `trove-remember` | Save with ingest→remember→connect discipline |
-| `trove-session` | Full start→work→capture→close loop |
+| `decision` | "Annual plans are refundable within 14 days" |
+| `claim` | "Customer success owns churn emails" |
+| `pattern` | "Always confirm target environment before running migrations" |
+| `project` | Launch goals, owners, and open questions |
+| `task` | Work items that must survive across sessions |
+
+- **Prefer 5 small linked notes** over one giant "Notes from today" dump.
+- **Skip** casual chatter, raw code already in git, and unverified speculation.
+- **Tag with `metadata`** (`project`, `repo`, `area`, `team`, etc.) so future `recall` and `grep` calls can filter cleanly.
+- **Cite evidence cleanly:** Pass `{ "quote": "exact words from the source" }` in `evidence` (or a served `textUnitId`). If a note is pure agent synthesis with no raw source, pass `inferred: true` and note it in the summary.
+- **Check `similar` on `remember`:** `remember` automatically updates an existing note on an exact title/slug match, and returns close near-matches in `similar`. If a near-match is the same concept, re-call `remember` with its `slug` instead of creating a duplicate.
 
 ---
 
-## Logging vs a human diary
+## 3. Updating & Superseding Beliefs
 
-Trove does **not** append a human diary file. Mutations:
+Trove never silently erases history. When reality changes, record the change on the record:
 
-1. Create or revise **notes**  
-2. Append **audit events** (who/what/when)  
+| Situation | What to do |
+|---|---|
+| A note's wording or value changed | Call `remember` with the same `slug` (creates a new revision) |
+| One note replaces another | Call `connect` with `predicate: "supersedes"` |
+| A link is outdated | Call `connect` with `supersedesEdgeId` (expires the old edge atomically) |
+| A belief is no longer true | Call `forget` (`query` previews first; explicit `slugs`/`nodeIds`/`edgeIds` apply immediately) |
+| You retired a note by mistake | Call `forget` with `restore: true` and `nodeIds` |
 
-Optional: `ingest` a short session note as evidence for the atoms you just saved.
+> **Tip:** If a note revision changes a fact that older citations still contradict, `remember` flags them in `evidenceStale` so you can attach the newer supporting quote.
 
 ---
 
-## Bottom line
+## 4. Personal (`mine`) vs. Shared (`team`) Spaces
 
-**retrieve → work → distill → link → correct → retrieve again.**
+In a single-user setup, all notes live in your personal space automatically. When working inside a **team workspace** (an organization), every member has two spaces:
 
-One end-of-day mega-note only stores a summary. Continuous, small, linked, evidence-backed notes make the *next* agent (any model, any client) useful on the first `recall`.
+- **`mine` (private space):** Personal preferences, scratch context, drafts, and private credentials. Nobody else in the org can see it.
+- **`team` (shared workspace):** Company decisions, runbooks, architecture, and project state that every teammate's agents should recall.
+
+How agents work with spaces:
+
+1. **Choose `space: "mine"` or `space: "team"` on writes.** In a team workspace, `remember` and `ingest` require an explicit `space` so private information isn't leaked accidentally. When unsure, choose `mine`.
+2. **Reads merge both spaces.** `recall` searches your `mine` space and the `team` space together and labels each result (`MINE` vs. `TEAM`). If they disagree, surface both to the user instead of guessing.
+3. **Promote private notes safely.** Use `shareable` to list private candidates, show them to the user, and call `share` on approved notes (or `unshare` to move them back). Writes to `team` are automatically scanned for secrets/credentials and blocked if a leak is detected.
+
+See [docs/workspaces.md](workspaces.md) for the full team workspace model.
+
+---
+
+## 5. Common Session Patterns
+
+### Looking up a policy or convention
+1. `grep "refund"` or `read("billing-pricing-rules")`
+2. Answer with the note slug and source cited
+3. If the policy changed during the conversation → `remember` the update on the same `slug`
+
+### Processing a meeting or design doc
+1. `ingest` the full transcript or doc
+2. `remember` 3–7 focused decisions/facts citing quotes from the ingested text
+3. `connect` each note to its project/topic hub
+
+### Answering an open question
+1. `recall("What is our plan for mobile onboarding?")` (optionally with `metadata` filter)
+2. If the top hit is truncated (`contentTruncated: true`), call `read` on its slug
+3. Answer with note names and source citations
+4. If you synthesized a reusable conclusion → `remember` it back
+
+### Wrapping up a session
+1. Save only durable decisions, facts, and gotchas as separate linked notes
+2. Revise any existing notes whose details changed
+3. Optionally `ingest` a brief session summary as evidence for the notes you created
+
+---
+
+## Keeping the Graph Healthy
+
+- **Link every new note** to at least one hub — graph expansion only traverses existing edges.
+- **Keep summaries crisp** — `recall` briefs lean on titles and summaries; `read` opens full bodies.
+- **Background Dreaming** (optional, `TROVE_DREAM=1` or `enqueue_job` with kind `dream`) periodically reconciles stale supersessions, flags contradicting sources, and compiles hub pages automatically.
+- **Built-in MCP Prompts:** Clients can invoke `trove-recall`, `trove-remember`, `trove-session`, or `trove-curate` (guided cleanup of duplicates, orphans, and stale links).
+
+For the internals behind hybrid search, ACT-R activation scoring, temporal reweighting, write reconciliation, and Dreaming, see **[docs/architecture.md](architecture.md)**.
+
+---
+
+## Quick Checklist (10 Invariants)
+
+1. Load memory before re-deriving.
+2. Route by query shape: exact string → `grep`, known slug → `read`, open question → `recall`.
+3. `ingest` raw documents; `remember` distilled beliefs.
+4. Write when a truth lands, not only at the end of the day.
+5. Prefer several small linked notes over one mega-blob.
+6. Supersede or revise; never delete history.
+7. Cite source quotes or explicitly mark `inferred: true`.
+8. Check `similar` on `remember` to prevent duplicates.
+9. Name note slugs and sources in your answers.
+10. In teams, pick `mine` vs. `team` deliberately (when unsure, use `mine`).
+
+---
+
+## Optional System-Prompt Blurb
+
+If your MCP host ignores server `instructions`, paste this short block into your system prompt (or pin `trove://doctrine`):
+
+```text
+You have Trove (a shared working memory graph). Use it continuously, not as an end-of-day diary.
+
+READ before reinventing:
+- Exact IDs, error strings, flags → grep, then read if needed
+- Known note slug → read
+- Open questions → recall (tokenBudget ~8000, optional metadata filter), then read if thin
+- Past state → read or neighborhood with asOf
+
+WRITE as decisions and facts land:
+- Long docs/transcripts → ingest first, then remember 3–7 short notes citing quotes + links
+- Single fact → remember with type, summary, metadata, and links to a hub
+- Corrections → revise same slug, connect with supersedesEdgeId, or forget (never delete)
+- Always check remember's `similar` list to avoid duplicates; in a team, choose space: "mine" or "team".
+```

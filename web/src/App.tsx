@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNod
 import { AuthenticateWithRedirectCallback } from "@clerk/clerk-react";
 import { GITHUB_PATH } from "@/lib/brandIcons";
 import { clearLayout, layoutOwnerKey } from "@/lib/graphLayoutCache";
+import { getRuntimeConfig, isMarketingFrontDoor } from "@/lib/runtimeConfig";
 import { defaultSignedOutView, type SignedOutView } from "@/lib/signedOutView";
 import { Overview } from "@/pages/Overview";
 // The force-graph library is the biggest thing we ship. Split it out so the
@@ -87,22 +88,19 @@ function nodeIdFromSearch(search: string): string | null {
   return raw ? raw : null;
 }
 
-const clerkEnabled = !!import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
-// app.<domain> is the product; the bare domain is the front door and shows
-// nothing but the landing. Same bundle, same API (the server answers on both
-// hosts). Signing in, joining, or connecting a key from the front door hops
-// to the app host, which opens the matching drawer on arrival. Dev mirrors
-// production: localhost:5173 is the front door, app.localhost:5173 the app.
-const hostname = window.location.hostname;
-const isAppHost = hostname.startsWith("app.");
-const isFrontDoor = clerkEnabled && !isAppHost;
-const appOrigin = `${window.location.protocol}//app.${hostname}${window.location.port ? `:${window.location.port}` : ""}`;
-
 function goToApp(hash = "") {
-  window.location.assign(`${appOrigin}/${hash}`);
+  const host = window.location.hostname.replace(/^www\./, "");
+  const port = window.location.port ? `:${window.location.port}` : "";
+  window.location.assign(`${window.location.protocol}//app.${host}${port}/${hash}`);
 }
 
 export default function App() {
+  const config = getRuntimeConfig();
+  const clerkEnabled = !!config.clerkPublishableKey;
+  // On hosted SaaS, app.<domain> is the product and the bare marketing domain is
+  // the front door. Self-hosted deployments skip the landing page completely and
+  // open the Trove app (or Clerk sign-in) directly on their own host.
+  const isFrontDoor = isMarketingFrontDoor(config, window.location.hostname);
   const [tab, setTab] = useState<Tab>(() => tabFromPath(window.location.pathname));
   // The app is dark only; components still take `dark` so their palettes stay explicit.
   const dark = true;
@@ -303,7 +301,7 @@ export default function App() {
     setStats(null);
     setSnapshot(null);
     setError(null);
-  }, []);
+  }, [clerkEnabled]);
 
   const hasAccountSettings = signedIn && identity?.status === "active";
   const allTabs: Tab[] = hasAccountSettings
@@ -366,7 +364,9 @@ export default function App() {
 
   const accountMenuItems: AccountMenuItem[] = tabs.flatMap((candidate) => {
     const item = MENU_TABS[candidate];
-    return item ? [{ ...item, onSelect: () => selectTab(candidate) }] : [];
+    if (!item) return [];
+    const label = candidate === "usage" && !config.billingEnabled ? "Usage" : item.label;
+    return [{ ...item, label, onSelect: () => selectTab(candidate) }];
   });
   // A new scope is a different graph: drop the old one so nothing stale stays on screen.
   const changeGraphScope = useCallback((next: Scope) => {
@@ -420,16 +420,17 @@ export default function App() {
   const openLogin = useCallback(() => {
     if (isFrontDoor) return goToApp("#login");
     setDrawer({ open: true, mode: "sign-in" });
-  }, []);
+  }, [isFrontDoor]);
   const openSignUp = useCallback((email?: string) => {
     if (isFrontDoor) return goToApp(`#signup${email ? `?email=${encodeURIComponent(email)}` : ""}`);
     setDrawer({ open: true, mode: "sign-up", email });
-  }, []);
+  }, [isFrontDoor]);
 
-  // Arriving from the front door: open the drawer the visitor asked for, once
-  // Clerk is ready to render it. Already signed in? The hash is stale; drop it.
+  // Arriving from the front door (or via deep hash on a self-hosted instance):
+  // open the drawer the visitor asked for, once Clerk is ready to render it.
+  // Already signed in? The hash is stale; drop it.
   useEffect(() => {
-    if (!isAppHost || !clerkLoaded) return;
+    if (isFrontDoor || !clerkLoaded) return;
     const hash = window.location.hash;
     if (!hash.startsWith("#login") && !hash.startsWith("#signup") && !hash.startsWith("#connect")) return;
     if (!signedIn) {
@@ -440,7 +441,7 @@ export default function App() {
       } else setSignedOutView("connect");
     }
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
-  }, [clerkLoaded, signedIn]);
+  }, [isFrontDoor, clerkLoaded, signedIn]);
 
   return (
     // The landing is always dark. The night tokens go on the shell, not just the
@@ -493,7 +494,11 @@ export default function App() {
               </nav>
             ) : null}
             {accountMenu && dashboardReady && !impersonating ? (
-              <TeamSwitcher dark={dark} teamOrgId={me?.teamOrgId ?? null} />
+              <TeamSwitcher
+                dark={dark}
+                teamOrgId={me?.teamOrgId ?? null}
+                allowOrgCreation={config.allowOrgCreation}
+              />
             ) : null}
           </div>
           {dashboardReady && !showLanding && (
@@ -596,7 +601,7 @@ export default function App() {
         </div>
       )}
 
-      {dashboardReady && !showLanding && !impersonating && hasAccountSettings && (
+      {dashboardReady && !showLanding && !impersonating && hasAccountSettings && config.billingEnabled && (
         <QuotaBanner
           enabled={true}
           onOpenUsage={() => selectTab("usage")}

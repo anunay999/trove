@@ -6,19 +6,25 @@ import './index.css'
 import 'virtual:stylex.css'
 import App from './App.tsx'
 import { initPostHog } from './lib/posthog'
+import { loadRuntimeConfig } from './lib/runtimeConfig'
 
-initPostHog()
+async function bootstrap() {
+  const config = await loadRuntimeConfig()
+  initPostHog(config.posthogToken)
 
-const clerkKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined
+  const clerkKey = config.clerkPublishableKey
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    {clerkKey ? (
-      <ClerkProvider publishableKey={clerkKey} afterSignOutUrl="/">
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      {clerkKey ? (
+        <ClerkProvider publishableKey={clerkKey} afterSignOutUrl="/">
+          <App />
+        </ClerkProvider>
+      ) : (
         <App />
-      </ClerkProvider>
-    ) : (
-      <App />
-    )}
-  </StrictMode>,
-)
+      )}
+    </StrictMode>,
+  )
+}
+
+void bootstrap()
