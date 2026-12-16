@@ -9,11 +9,13 @@ import {
   GitFork,
   Plug,
   Sparkles,
+  Upload,
   X,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConnectAgentsGrid } from "@/components/bencho/ConnectAgentsGrid";
 import { TopicDigestViewer } from "@/components/TopicDigestViewer";
+import { UploadDocumentModal } from "@/components/UploadDocumentModal";
 import { RollingNumber } from "@/components/StatTile";
 import { formatWhen } from "@/lib/viz";
 import { formatSpaceDisplay } from "@/lib/spaceState";
@@ -110,6 +112,9 @@ export function Overview({
   stats,
   scope = "mine",
   activeSpace = null,
+  canUpload = false,
+  uploadTargetSpace,
+  onUploaded,
   onScopeChange,
   onOpenGraph,
   onExploreInGraph,
@@ -120,6 +125,12 @@ export function Overview({
   dark: boolean;
   scope?: OverviewScope;
   activeSpace?: string | null;
+  /** True when caller has write/ingest permission (graph:write, graph:admin, or disabled local auth). */
+  canUpload?: boolean;
+  /** Explicit X-Trove-Space header override for uploads (null for pinned keys or default space). */
+  uploadTargetSpace?: string | null;
+  /** Refresh stats/counts after a document upload succeeds. */
+  onUploaded?: () => void;
   /** Set only for team members; without it the scope control is hidden. */
   onScopeChange?: (scope: OverviewScope) => void;
   onOpenGraph?: () => void;
@@ -127,6 +138,18 @@ export function Overview({
   onOpenAgents?: () => void;
   onOpenUsage?: () => void;
 }) {
+  const [uploadOpen, setUploadOpen] = useState(false);
+
+  const uploadModal = canUpload ? (
+    <UploadDocumentModal
+      open={uploadOpen}
+      onClose={() => setUploadOpen(false)}
+      targetSpace={uploadTargetSpace}
+      targetLabel={activeSpace}
+      onUploaded={() => onUploaded?.()}
+    />
+  ) : null;
+
   if (stats && stats.totals.nodes === 0 && scope === "team" && !activeSpace) {
     return (
       <div className="flex flex-col">
@@ -138,6 +161,16 @@ export function Overview({
             {onScopeChange ? <ScopeSwitch scope={scope} onChange={onScopeChange} /> : null}
           </div>
           <div className="flex items-center gap-2">
+            {canUpload ? (
+              <button
+                type="button"
+                onClick={() => setUploadOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-3 text-[12.5px] font-medium text-foreground transition-colors hover:border-foreground/30"
+              >
+                <Upload className="size-3.5 text-muted-foreground" aria-hidden />
+                Upload
+              </button>
+            ) : null}
             {onOpenAgents ? (
               <button
                 type="button"
@@ -156,21 +189,26 @@ export function Overview({
             Tell your agent to save a note to the team, or ask it which of your memories to share.
           </p>
         </div>
+        {uploadModal}
       </div>
     );
   }
 
   return (
-    <OverviewBody
-      stats={stats}
-      scope={scope}
-      activeSpace={activeSpace}
-      onScopeChange={onScopeChange}
-      onOpenGraph={onOpenGraph}
-      onExploreInGraph={onExploreInGraph}
-      onOpenAgents={onOpenAgents}
-      onOpenUsage={onOpenUsage}
-    />
+    <>
+      <OverviewBody
+        stats={stats}
+        scope={scope}
+        activeSpace={activeSpace}
+        onOpenUpload={canUpload ? () => setUploadOpen(true) : undefined}
+        onScopeChange={onScopeChange}
+        onOpenGraph={onOpenGraph}
+        onExploreInGraph={onExploreInGraph}
+        onOpenAgents={onOpenAgents}
+        onOpenUsage={onOpenUsage}
+      />
+      {uploadModal}
+    </>
   );
 }
 
@@ -296,6 +334,7 @@ function OverviewBody({
   stats,
   scope,
   activeSpace = null,
+  onOpenUpload,
   onScopeChange,
   onOpenGraph,
   onExploreInGraph,
@@ -305,6 +344,7 @@ function OverviewBody({
   stats: Stats | null;
   scope: OverviewScope;
   activeSpace?: string | null;
+  onOpenUpload?: () => void;
   onScopeChange?: (scope: OverviewScope) => void;
   onOpenGraph?: () => void;
   onExploreInGraph?: (nodeId: string) => void;
@@ -544,6 +584,17 @@ function OverviewBody({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenUpload ? (
+            <button
+              type="button"
+              onClick={onOpenUpload}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-3 text-[12.5px] font-medium text-foreground transition-colors hover:border-foreground/30"
+            >
+              <Upload className="size-3.5 text-muted-foreground" aria-hidden />
+              Upload
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={handleGlobalClaudeFix}

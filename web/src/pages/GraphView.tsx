@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { SlidersHorizontal, Upload, X } from "lucide-react";
 import { ToggleButton, ToggleButtonGroup } from "@astryxdesign/core/ToggleButton";
 import Rings, { type RingsHandle } from "@/components/Rings";
 import { Theme } from "@astryxdesign/core/theme";
@@ -6,8 +7,15 @@ import { gothicTheme } from "@/themes/gothic";
 import { useResizable } from "@astryxdesign/core/Resizable";
 import { Skeleton } from "@/components/ui/skeleton";
 import { GraphChat, RetrievalHud, type ChatTurn, type Stage } from "@/components/GraphChat";
+import { UploadDocumentModal } from "@/components/UploadDocumentModal";
 import { usePrefersReducedMotion, type ChatHighlights } from "@/lib/graphChatState";
 import { plainText, renderDocument } from "@/lib/markdown";
+import {
+  displayableMetadataEntries,
+  formatMetadataFilterSummary,
+  matchesClientMetadata,
+  parseMetadataFilterInput,
+} from "@/lib/metadataFilter";
 import { formatSpaceDisplay } from "@/lib/spaceState";
 import { typeColor } from "@/lib/viz";
 import {
@@ -79,10 +87,12 @@ function mergeGraphDelta(prev: GraphSnapshot, delta: GraphDelta): GraphSnapshot 
       const nextDegree = incoming.degree ?? existing.degree;
       const nextVitality = incoming.vitality ?? existing.vitality;
       const nextSummary = existing.summary ?? incoming.summary;
+      const nextMetadata = incoming.metadata ?? existing.metadata;
       if (
         nextDegree !== existing.degree ||
         nextVitality !== existing.vitality ||
         nextSummary !== existing.summary ||
+        nextMetadata !== existing.metadata ||
         incoming.title !== existing.title
       ) {
         nodeMap.set(incoming.id, {
@@ -91,6 +101,7 @@ function mergeGraphDelta(prev: GraphSnapshot, delta: GraphDelta): GraphSnapshot 
           ...(nextDegree !== undefined ? { degree: nextDegree } : {}),
           ...(nextVitality !== undefined ? { vitality: nextVitality } : {}),
           ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
+          ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
         });
         nodesChanged = true;
       }
@@ -319,6 +330,9 @@ export function GraphView({
   layoutOwner: _layoutOwner = null,
   scope = "mine",
   activeSpace = null,
+  canUpload = false,
+  uploadTargetSpace,
+  onUploaded,
   onScopeChange,
   onNavigateUsage,
   initialNodeId = null,
@@ -330,6 +344,12 @@ export function GraphView({
   scope?: Scope;
   /** Active isolated graph space (`<org>/<graph>`) when selected or pinned. */
   activeSpace?: string | null;
+  /** True when caller has write/ingest permission (graph:write, graph:admin, or disabled local auth). */
+  canUpload?: boolean;
+  /** Explicit X-Trove-Space header override for uploads (null for pinned keys or default space). */
+  uploadTargetSpace?: string | null;
+  /** Refresh graph data after a document upload succeeds. */
+  onUploaded?: () => void;
   /** Set only when the caller is in a team; without it the scope control is hidden. */
   onScopeChange?: (scope: Scope) => void;
   /** Jump to Settings → Usage & billing (optionally to `#cleanup`). */
@@ -407,7 +427,19 @@ export function GraphView({
 
   const [size, setSize] = useState({ width: 800, height: 600 });
   const [query, setQuery] = useState("");
+  const [metadataFilterInput, setMetadataFilterInput] = useState("");
+  const [metadataFilterOpen, setMetadataFilterOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [activeMatch, setActiveMatch] = useState(0);
+  const parsedMetadataFilter = useMemo(
+    () => parseMetadataFilterInput(metadataFilterInput),
+    [metadataFilterInput],
+  );
+  const activeMetadataFilter = parsedMetadataFilter.filter;
+  const activeMetadataSummary = useMemo(
+    () => formatMetadataFilterSummary(activeMetadataFilter),
+    [activeMetadataFilter],
+  );
   const [urlNodeParam, setUrlNodeParam] = useState<string | null>(() =>
     typeof window !== "undefined" ? readNodeParam(window.location.search) : null,
   );
@@ -659,17 +691,63 @@ export function GraphView({
     return () => observer.disconnect();
   }, []);
 
+  const visibleGraph = useMemo<GraphSnapshot | null>(() => {
+    if (!graph || !activeMetadataFilter) return graph;
+    const matchedNodes = graph.nodes.filter((node) =>
+      matchesClientMetadata(node.metadata, activeMetadataFilter),
+    );
+    const matchedIds = new Set(matchedNodes.map((node) => node.id));
+    const matchedEdges = graph.edges.filter(
+      (edge) => matchedIds.has(edge.fromNodeId) && matchedIds.has(edge.toNodeId),
+    );
+    const byType: Record<string, number> = {};
+    for (const node of matchedNodes) {
+      byType[node.type] = (byType[node.type] ?? 0) + 1;
+    }
+    const connectedIds = new Set<string>();
+    for (const edge of matchedEdges) {
+      if (!edge.expiredAt && edge.fromNodeId !== edge.toNodeId) {
+        connectedIds.add(edge.fromNodeId);
+        connectedIds.add(edge.toNodeId);
+      }
+    }
+    const orphans = matchedNodes.filter((node) => !connectedIds.has(node.id)).length;
+    const review = matchedNodes.filter(
+      (node) =>
+        node.type !== "view" &&
+        (node.vitality === "fading" ||
+          node.vitality === "contested" ||
+          node.vitality === "superseded"),
+    ).length;
+    return {
+      ...graph,
+      nodes: matchedNodes,
+      edges: matchedEdges,
+      ...(graph.teamNodeIds
+        ? { teamNodeIds: graph.teamNodeIds.filter((id) => matchedIds.has(id)) }
+        : {}),
+      truncated: false,
+      totals: {
+        nodes: matchedNodes.length,
+        edges: matchedEdges.length,
+        review,
+        orphans,
+        byType,
+      },
+    };
+  }, [graph, activeMetadataFilter]);
+
   const nodes = useMemo<VizNode[]>(() => {
-    if (!graph) return [];
+    if (!visibleGraph) return [];
     const loadedDegreeMap = new Map<string, number>();
-    for (const edge of graph.edges) {
+    for (const edge of visibleGraph.edges) {
       if (edge.expiredAt || edge.fromNodeId === edge.toNodeId) continue;
       loadedDegreeMap.set(edge.fromNodeId, (loadedDegreeMap.get(edge.fromNodeId) ?? 0) + 1);
       loadedDegreeMap.set(edge.toNodeId, (loadedDegreeMap.get(edge.toNodeId) ?? 0) + 1);
     }
-    return graph.nodes.map((node) => {
+    return visibleGraph.nodes.map((node) => {
       const loadedDegree = loadedDegreeMap.get(node.id) ?? 0;
-      const hasGlobalDegree = typeof node.degree === "number";
+      const hasGlobalDegree = !activeMetadataFilter && typeof node.degree === "number";
       const globalDegree = hasGlobalDegree ? Math.max(node.degree!, loadedDegree) : loadedDegree;
       return {
         id: node.id,
@@ -683,7 +761,7 @@ export function GraphView({
         ...(node.vitality ? { vitality: node.vitality } : {}),
       };
     });
-  }, [graph]);
+  }, [visibleGraph, activeMetadataFilter]);
 
   const initialTarget = initialNodeId?.trim() || null;
   const urlTarget = urlNodeParam?.trim() || null;
@@ -1051,8 +1129,8 @@ export function GraphView({
   }, [docOpen, activeSource?.id, activeSource?.storageUri]);
 
   const selectedEdges = useMemo(() => {
-    if (!graph || !selectedId) return [];
-    return graph.edges
+    if (!visibleGraph || !selectedId) return [];
+    return visibleGraph.edges
       .filter((edge) => edge.fromNodeId === selectedId || edge.toNodeId === selectedId)
       .map((edge) => {
         const otherId = edge.fromNodeId === selectedId ? edge.toNodeId : edge.fromNodeId;
@@ -1064,10 +1142,10 @@ export function GraphView({
         };
       })
       .filter((row) => row.other !== null);
-  }, [graph, selectedId, nodeById]);
+  }, [visibleGraph, selectedId, nodeById]);
 
   const typeCounts = useMemo(() => {
-    const byType = graph?.totals?.byType;
+    const byType = visibleGraph?.totals?.byType;
     if (byType) {
       const entries = Object.entries(byType)
         .filter((entry): entry is [NodeType, number] => entry[1] > 0)
@@ -1077,7 +1155,7 @@ export function GraphView({
     const counts = new Map<NodeType, number>();
     for (const node of nodes) counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
     return [...counts.entries()].sort((left, right) => right[1] - left[1]);
-  }, [graph?.totals?.byType, nodes]);
+  }, [visibleGraph?.totals?.byType, nodes]);
 
   const trimmedQuery = query.trim();
   const [serverSearch, setServerSearch] = useState<{
@@ -1151,6 +1229,9 @@ export function GraphView({
     }
 
     for (const hit of activeServerHits) {
+      if (activeMetadataFilter && !matchesClientMetadata(hit.metadata, activeMetadataFilter)) {
+        continue;
+      }
       const existing = merged.get(hit.id);
       const hitDegree = typeof hit.degree === "number" ? hit.degree : 0;
       if (existing) {
@@ -1191,7 +1272,7 @@ export function GraphView({
         return right.degree - left.degree;
       })
       .slice(0, 12);
-  }, [trimmedQuery, nodes, activeServerHits, nodeById]);
+  }, [trimmedQuery, nodes, activeServerHits, nodeById, activeMetadataFilter]);
 
   const safeActiveMatch = matches.length > 0 ? Math.min(activeMatch, matches.length - 1) : 0;
 
@@ -1278,7 +1359,12 @@ export function GraphView({
   const canvasWidth = Math.max(240, size.width - railPx);
   const canvasHeight = chatOpen && narrow ? Math.round(size.height * 0.38) : size.height;
   const detailNode = activeDetail?.node;
-  const summary = detailNode?.summary ?? graph?.nodes.find((n) => n.id === selectedId)?.summary ?? null;
+  const activeSnapshotNode = selectedId ? graph?.nodes.find((n) => n.id === selectedId) : undefined;
+  const summary = detailNode?.summary ?? activeSnapshotNode?.summary ?? null;
+  const nodeMetadataEntries = useMemo(
+    () => displayableMetadataEntries(detailNode?.metadata ?? activeSnapshotNode?.metadata),
+    [detailNode?.metadata, activeSnapshotNode?.metadata],
+  );
   const evidenceTexts = (detailNode?.evidence ?? [])
     .flatMap((item) => ("text" in item ? [item.text] : []))
     .filter((text) => text.trim().length > 3 && !/^-+$/.test(text.trim()));
@@ -1288,11 +1374,11 @@ export function GraphView({
       ref={containerRef}
       className={`graph-stage relative h-full w-full overflow-hidden text-foreground ${dark ? "bg-[#07080a]" : "bg-background"}`}
     >
-      {graph ? (
+      {visibleGraph ? (
         <Rings
           ref={ringsRef}
-          snapshot={graph}
-          totals={graph.totals}
+          snapshot={visibleGraph}
+          totals={visibleGraph.totals}
           focusNodeId={selectedId}
           width={canvasWidth}
           height={canvasHeight}
@@ -1324,11 +1410,32 @@ export function GraphView({
           </h2>
           <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
             {activeSpace
-              ? "Upload a document in Admin or tell a connected agent to remember something in this graph."
+              ? "Upload a document or tell a connected agent to remember something in this graph."
               : scope === "mine"
-                ? "Tell your agent to remember something."
+                ? "Upload a document or tell your agent to remember something."
                 : "Tell your agent to save a memory to the team, or ask it which of your memories to share."}
           </p>
+        </div>
+      ) : visibleGraph && visibleGraph.nodes.length === 0 && activeMetadataFilter ? (
+        <div role="status" className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2.5 px-6 text-center">
+          <h2 className="text-[17px] font-medium">No matching memories</h2>
+          <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+            No loaded nodes match metadata filter{" "}
+            <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-xs text-foreground">
+              {activeMetadataSummary}
+            </code>
+            .
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setMetadataFilterInput("");
+              setMetadataFilterOpen(false);
+            }}
+            className="pointer-events-auto mt-1 h-8 rounded-md border border-border/70 bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            Clear metadata filter
+          </button>
         </div>
       ) : null}
 
@@ -1387,7 +1494,7 @@ export function GraphView({
           card would then cover most of what is left of the graph. */}
       <div className={`absolute left-4 top-4 w-80 max-w-full pr-4 sm:pr-0 ${query.trim().length >= 2 ? "z-30" : "z-10"} ${chatOpen && narrow ? "hidden" : ""}`}>
         <div className="rounded-xl border border-border/70 bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring">
-          <div className="flex items-center gap-3 px-4">
+          <div className="flex items-center gap-2 px-3.5">
             <input
               ref={searchRef}
               value={query}
@@ -1400,10 +1507,76 @@ export function GraphView({
               aria-label={activeSpace ? `Search ${formatSpaceDisplay(activeSpace)}` : SCOPE_SEARCH[scope]}
               className="h-11 min-w-0 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
+            <button
+              type="button"
+              onClick={() => setMetadataFilterOpen((open) => !open)}
+              aria-expanded={metadataFilterOpen}
+              aria-label="Toggle metadata filter"
+              title="Filter nodes by metadata (e.g. project=billing, env=prod)"
+              className={`flex size-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                activeMetadataFilter || metadataFilterOpen
+                  ? "border-[var(--cta-bg)]/50 bg-[var(--cta-bg)]/10 text-[var(--cta-bg)]"
+                  : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              <SlidersHorizontal className="size-3.5" aria-hidden />
+            </button>
             <kbd className="shrink-0 rounded-md border border-border/60 px-1.5 text-xs text-muted-foreground">
               ⌘K
             </kbd>
           </div>
+          {metadataFilterOpen || activeMetadataFilter || parsedMetadataFilter.error ? (
+            <div className="border-t border-border/70 px-3 py-2">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={metadataFilterInput}
+                  onChange={(event) => setMetadataFilterInput(event.target.value)}
+                  placeholder="project=billing, env=prod or JSON"
+                  aria-label="Metadata filter"
+                  className={`h-8 min-w-0 flex-1 rounded-md border bg-background px-2.5 font-mono text-[11.5px] outline-none placeholder:text-muted-foreground focus:border-ring ${
+                    parsedMetadataFilter.error ? "border-destructive" : "border-border/70"
+                  }`}
+                />
+                {metadataFilterInput ? (
+                  <button
+                    type="button"
+                    onClick={() => setMetadataFilterInput("")}
+                    aria-label="Clear metadata filter"
+                    className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <X className="size-3.5" aria-hidden />
+                  </button>
+                ) : null}
+              </div>
+              {parsedMetadataFilter.error ? (
+                <p role="alert" className="mt-1.5 text-[11px] leading-snug text-destructive">
+                  {parsedMetadataFilter.error}
+                </p>
+              ) : null}
+              {activeMetadataFilter ? (
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-[var(--cta-bg)]/35 bg-[var(--cta-bg)]/10 px-2 py-1 font-mono text-[11px] text-foreground">
+                  <span className="truncate" title={`Filter: ${activeMetadataSummary}`}>
+                    <span className="text-[var(--cta-bg)]">Filter:</span> {activeMetadataSummary}{" "}
+                    <span className="text-muted-foreground">
+                      ({nodes.length} matched)
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMetadataFilterInput("");
+                      setMetadataFilterOpen(false);
+                    }}
+                    aria-label="Clear active metadata filter"
+                    className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <X className="size-3" aria-hidden />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           {onScopeChange && !activeSpace ? (
             <div className="border-t border-border/70 p-2">
               <Theme theme={gothicTheme} mode={dark ? "dark" : "light"}>
@@ -1457,11 +1630,11 @@ export function GraphView({
                 </button>
               ))}
               <p className="mt-1 border-t border-border/70 px-2 pb-1 pt-2 text-xs text-muted-foreground">
-                {graph?.totals?.nodes && graph.totals.nodes > nodes.length
+                {visibleGraph?.totals?.nodes && visibleGraph.totals.nodes > nodes.length
                   ? `${matches.length} ${matches.length === 1 ? "match" : "matches"} · ${
                       serverHitsPending
                         ? "searching all memories…"
-                        : `${nodes.length.toLocaleString()} of ${graph.totals.nodes.toLocaleString()} loaded`
+                        : `${nodes.length.toLocaleString()} of ${visibleGraph.totals.nodes.toLocaleString()} loaded`
                     } · Enter to open`
                   : `${matches.length} of ${nodes.length} · Enter to open`}
               </p>
@@ -1472,16 +1645,33 @@ export function GraphView({
             </p>
           ) : null}
         </div>
-        {chatOpen ? null : (
-          <button
-            type="button"
-            onClick={() => setChatOpen(true)}
-            className="mt-2 flex w-full items-center gap-2 rounded-xl border border-border/70 bg-card px-4 py-3 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span>Ask the graph</span>
-            <span className="ml-auto text-xs text-muted-foreground">→</span>
-          </button>
-        )}
+        {!chatOpen || canUpload ? (
+          <div className="mt-2 flex items-center gap-2">
+            {chatOpen ? null : (
+              <button
+                type="button"
+                onClick={() => setChatOpen(true)}
+                className="flex flex-1 items-center gap-2 rounded-xl border border-border/70 bg-card px-4 py-3 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span>Ask the graph</span>
+                <span className="ml-auto text-xs text-muted-foreground">→</span>
+              </button>
+            )}
+            {canUpload ? (
+              <button
+                type="button"
+                onClick={() => setUploadOpen(true)}
+                title="Upload a document with optional metadata tags"
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-card px-3.5 py-3 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  chatOpen ? "w-full" : "shrink-0"
+                }`}
+              >
+                <Upload className="size-3.5 text-muted-foreground" aria-hidden />
+                <span>Upload</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {/* RetrievalHud stays cleanly anchored at top-right (or top-left below search
@@ -1625,6 +1815,9 @@ export function GraphView({
             resizable={rail.props}
             turns={chatTurns}
             onTurnsChange={setChatTurns}
+            metadataFilter={activeMetadataFilter}
+            metadataFilterInput={metadataFilterInput}
+            onMetadataFilterInputChange={setMetadataFilterInput}
             onStages={setChatStages}
             onHighlights={setHighlights}
             onHoverNode={setChatCitationHoverId}
@@ -1693,6 +1886,20 @@ export function GraphView({
             <p className="mt-4 text-sm leading-6 text-muted-foreground">
               {plainText(evidenceTexts[0]).slice(0, 280)}
             </p>
+          ) : null}
+          {nodeMetadataEntries.length > 0 ? (
+            <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Node metadata">
+              {nodeMetadataEntries.map(([key, value]) => (
+                <span
+                  key={key}
+                  className="inline-flex max-w-full items-center gap-1 rounded border border-border/70 bg-background/60 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground"
+                  title={`${key}: ${value}`}
+                >
+                  <span className="shrink-0 opacity-75">{key}:</span>
+                  <span className="truncate text-foreground/90">{value}</span>
+                </span>
+              ))}
+            </div>
           ) : null}
           {activeSource ? (
             <div className="mt-4 rounded-lg border border-border/70 bg-background/40">
@@ -1802,15 +2009,15 @@ export function GraphView({
                 </p>
               )
             ) : null}
-            {displayableSourceMetadata(activeSource.metadata).length > 0 ? (
+            {displayableMetadataEntries(activeSource.metadata).length > 0 ? (
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {displayableSourceMetadata(activeSource.metadata).map(([key, value]) => (
+                {displayableMetadataEntries(activeSource.metadata).map(([key, value]) => (
                   <span
                     key={key}
                     className="inline-flex max-w-full items-center gap-1 rounded border border-border/70 bg-background/60 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground"
                     title={`${key}: ${value}`}
                   >
-                    <span className="shrink-0 opacity-75">{key}</span>
+                    <span className="shrink-0 opacity-75">{key}:</span>
                     <span className="truncate text-foreground/85">{value}</span>
                   </span>
                 ))}
@@ -1901,6 +2108,16 @@ export function GraphView({
           </div>
         </aside>
       ) : null}
+
+      {canUpload ? (
+        <UploadDocumentModal
+          open={uploadOpen}
+          onClose={() => setUploadOpen(false)}
+          targetSpace={uploadTargetSpace}
+          targetLabel={activeSpace}
+          onUploaded={() => onUploaded?.()}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1950,21 +2167,6 @@ function sourceFilename(source: { metadata?: Record<string, unknown> }): string 
 function sourceDisplayTitle(source: { title: string; metadata?: Record<string, unknown> }): string {
   const title = source.title.trim();
   return title.length > 0 ? title : (sourceFilename(source) ?? "Open document");
-}
-
-function displayableSourceMetadata(metadata: Record<string, unknown> | undefined): Array<[string, string]> {
-  if (!metadata) return [];
-  const entries: Array<[string, string]> = [];
-  for (const [key, value] of Object.entries(metadata)) {
-    if (key === "episodeOf" || key.startsWith("_")) continue;
-    if (typeof value === "string" && value.trim()) {
-      entries.push([key, value.trim().slice(0, 64)]);
-    } else if (typeof value === "number" || typeof value === "boolean") {
-      entries.push([key, String(value)]);
-    }
-    if (entries.length >= 4) break;
-  }
-  return entries;
 }
 
 function formatAssetBytes(bytes: number): string {

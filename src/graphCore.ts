@@ -351,6 +351,7 @@ export type GraphSkeletonNode = {
   lastAccessedAt: string | null;
   degree: number;
   vitality: VitalityState;
+  metadata?: Record<string, unknown> | undefined;
 };
 
 export type GraphSkeletonEdge = {
@@ -854,6 +855,7 @@ export type LightweightVitalityNode = {
   updatedAt: string;
   accessCount: number;
   lastAccessedAt: string | null;
+  metadata?: Record<string, unknown> | undefined;
 };
 
 export type LightweightSupersession = {

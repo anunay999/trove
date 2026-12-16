@@ -252,6 +252,18 @@ export default function App() {
     !impersonating &&
     !isWaitlisted &&
     Boolean(me?.isAdmin || me?.canManageOrgs || activeIdentityAdmin);
+  const canUpload =
+    !isWaitlisted &&
+    (authDisabled ||
+      me?.mode === "disabled" ||
+      Boolean(
+        me?.scopes.some(
+          (scope) =>
+            scope === "graph:write" ||
+            scope === "graph:write:ingest" ||
+            scope === "graph:admin",
+        ),
+      ));
 
   // Effective isolated space displayed across Overview, GraphView, Usage, and Agents.
   // Pinned keys don't need X-Trove-Space (server pins them); admin switcher sends activeSpace.
@@ -881,6 +893,9 @@ export default function App() {
             dark={dark}
             scope={statsScope}
             activeSpace={effectiveSpace}
+            canUpload={canUpload}
+            uploadTargetSpace={requestSpace}
+            onUploaded={() => void loadStats()}
             onScopeChange={showTeamScope ? changeOverviewScope : undefined}
             onOpenGraph={() => {
               if (statsScope === "team" && showTeamScope) setGraphScope("team");
@@ -901,6 +916,9 @@ export default function App() {
               layoutOwner={graphLayoutOwner}
               scope={snapshotScope}
               activeSpace={effectiveSpace}
+              canUpload={canUpload}
+              uploadTargetSpace={requestSpace}
+              onUploaded={() => void loadGraph()}
               onScopeChange={showTeamScope ? changeGraphScope : undefined}
               initialNodeId={graphFocusNodeId}
               onNavigateUsage={tabs.includes("usage") ? (hash) => selectTab("usage", hash ?? "") : undefined}

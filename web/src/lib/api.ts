@@ -801,12 +801,26 @@ function parsePlanLimitError(status: number, rawBody: string, fallbackMessage: s
   }
 }
 
+export type StreamGraphChatOptions = {
+  metadata?: Record<string, unknown> | null;
+};
+
 export async function* streamGraphChat(
   query: string,
   signal: AbortSignal,
   history: GraphChatHistoryMessage[] = [],
+  options?: StreamGraphChatOptions,
 ): AsyncGenerator<GraphChatEvent> {
-  const payload = history.length > 0 ? { query, history } : { query };
+  const hasMetadata = Boolean(options?.metadata && Object.keys(options.metadata).length > 0);
+  const payload: {
+    query: string;
+    history?: GraphChatHistoryMessage[];
+    metadata?: Record<string, unknown>;
+  } = {
+    query,
+    ...(history.length > 0 ? { history } : {}),
+    ...(hasMetadata && options?.metadata ? { metadata: options.metadata } : {}),
+  };
   const response = await fetch("/v1/graph-chat", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(await authHeaders()) },
@@ -1218,6 +1232,45 @@ export type UploadSourceResult = {
   } | null;
   suggestedHubs?: unknown[];
 };
+
+export type UploadSummary = {
+  title: string;
+  chars: number;
+  units: number;
+  detail: string | null;
+};
+
+export function formatUploadSummary(result: UploadSourceResult): UploadSummary {
+  const unitChars = result.textUnits.reduce((sum, unit) => sum + unit.text.length, 0);
+  const chars = result.source.contentText?.length || unitChars;
+  const parts: string[] = [];
+  if (result.document?.format) {
+    parts.push(result.document.format.toUpperCase());
+  } else if (result.source.kind) {
+    parts.push(result.source.kind.toUpperCase());
+  }
+  if (typeof result.document?.pageCount === "number") {
+    parts.push(
+      `${result.document.pageCount} ${result.document.pageCount === 1 ? "page" : "pages"}`,
+    );
+  }
+  if (typeof result.document?.slideCount === "number") {
+    parts.push(
+      `${result.document.slideCount} ${result.document.slideCount === 1 ? "slide" : "slides"}`,
+    );
+  }
+  if (typeof result.document?.sheetCount === "number") {
+    parts.push(
+      `${result.document.sheetCount} ${result.document.sheetCount === 1 ? "sheet" : "sheets"}`,
+    );
+  }
+  return {
+    title: result.source.title,
+    chars,
+    units: result.textUnits.length,
+    detail: parts.length > 0 ? parts.join(" · ") : null,
+  };
+}
 
 export const ADMIN_ORGS_UPDATED_EVENT = "trove:admin-orgs-updated";
 

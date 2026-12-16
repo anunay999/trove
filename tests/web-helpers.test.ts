@@ -21,6 +21,13 @@ import {
   syncActiveSpaceFromUrl,
   writeSpaceToSearch,
 } from "../web/src/lib/spaceState.js";
+import {
+  buildMetadataFromPairs,
+  displayableMetadataEntries,
+  formatMetadataFilterSummary,
+  matchesClientMetadata,
+  parseMetadataFilterInput,
+} from "../web/src/lib/metadataFilter.js";
 
 describe("signed-out view helper", () => {
   const app = readFileSync(fileURLToPath(new URL("../web/src/App.tsx", import.meta.url)), "utf8");
@@ -332,4 +339,196 @@ describe("spaceState storage, URL, and listener sync", () => {
     unsubscribe();
   });
 });
+
+describe("metadataFilter pure helpers", () => {
+  it("parseMetadataFilterInput returns null filter and null error on blank or empty object input", () => {
+    assert.deepEqual(parseMetadataFilterInput(""), { filter: null, error: null });
+    assert.deepEqual(parseMetadataFilterInput("   \t\n "), { filter: null, error: null });
+    assert.deepEqual(parseMetadataFilterInput("{}"), { filter: null, error: null });
+  });
+
+  it("parseMetadataFilterInput parses key=value pairs with scalar coercion, quotes, and nested JSON", () => {
+    assert.deepEqual(parseMetadataFilterInput("project=billing, env=prod"), {
+      filter: { project: "billing", env: "prod" },
+      error: null,
+    });
+
+    assert.deepEqual(
+      parseMetadataFilterInput(
+        'active=true, archived=false, owner=null, priority=2, score=-3.5, exact="123", flag=\'true\', note="hello, world", tags=["a","b"], nested={"tier":1}',
+      ),
+      {
+        filter: {
+          active: true,
+          archived: false,
+          owner: null,
+          priority: 2,
+          score: -3.5,
+          exact: "123",
+          flag: "true",
+          note: "hello, world",
+          tags: ["a", "b"],
+          nested: { tier: 1 },
+        },
+        error: null,
+      },
+    );
+
+    // Trailing comma after valid pair is accepted gracefully while typing.
+    assert.deepEqual(parseMetadataFilterInput("project=billing, "), {
+      filter: { project: "billing" },
+      error: null,
+    });
+
+    // Escaped quotes inside quoted strings.
+    assert.deepEqual(parseMetadataFilterInput('quote="say \\"hi\\"", single=\'it\\\'s ok\''), {
+      filter: { quote: 'say "hi"', single: "it's ok" },
+      error: null,
+    });
+  });
+
+  it("parseMetadataFilterInput parses raw JSON objects and strips prototype-pollution keys", () => {
+    assert.deepEqual(
+      parseMetadataFilterInput('{"project":"billing","priority":1,"tags":["prod"]}'),
+      {
+        filter: { project: "billing", priority: 1, tags: ["prod"] },
+        error: null,
+      },
+    );
+
+    const polluted = parseMetadataFilterInput('{"project":"billing","__proto__":{"admin":true}}');
+    assert.equal(polluted.error, null);
+    assert.deepEqual(polluted.filter, { project: "billing" });
+    assert.equal(Object.prototype.hasOwnProperty.call(polluted.filter, "__proto__"), false);
+  });
+
+  it("parseMetadataFilterInput returns helpful errors for invalid syntax", () => {
+    for (const invalid of [
+      '{"project": "billing"',
+      "project",
+      "=billing",
+      "project=",
+      ",",
+      "project=billing,,env=prod",
+      'project="unterminated',
+      "tags=[1, 2",
+      "tags=[bad json]",
+      "__proto__=bad",
+      "constructor=bad",
+    ]) {
+      const parsed = parseMetadataFilterInput(invalid);
+      assert.equal(parsed.filter, null, `expected null filter for invalid input: ${invalid}`);
+      assert.ok(
+        typeof parsed.error === "string" && parsed.error.length > 0,
+        `expected non-empty error for invalid input: ${invalid}`,
+      );
+    }
+  });
+
+  it("matchesClientMetadata implements JSONB @> containment semantics", () => {
+    assert.equal(matchesClientMetadata(undefined, null), true);
+    assert.equal(matchesClientMetadata(undefined, {}), true);
+    assert.equal(matchesClientMetadata({ project: "billing" }, null), true);
+    assert.equal(matchesClientMetadata(undefined, { project: "billing" }), false);
+
+    const meta = {
+      project: "billing",
+      env: "prod",
+      priority: 2,
+      active: true,
+      owner: null,
+      tags: ["finance", "q4", { team: "core", region: "us" }],
+      nested: { tier: 1, region: "us-east", extra: true },
+    };
+
+    assert.equal(matchesClientMetadata(meta, { project: "billing" }), true);
+    assert.equal(matchesClientMetadata(meta, { project: "billing", priority: 2, active: true, owner: null }), true);
+    assert.equal(matchesClientMetadata(meta, { priority: "2" }), false);
+    assert.equal(matchesClientMetadata(meta, { missing: true }), false);
+    assert.equal(matchesClientMetadata(meta, { tags: ["q4"] }), true);
+    assert.equal(matchesClientMetadata(meta, { tags: ["q4", "finance"] }), true);
+    assert.equal(matchesClientMetadata(meta, { tags: [{ team: "core" }] }), true);
+    assert.equal(matchesClientMetadata(meta, { tags: ["missing"] }), false);
+    assert.equal(matchesClientMetadata(meta, { nested: { tier: 1 } }), true);
+    assert.equal(matchesClientMetadata(meta, { nested: { tier: 2 } }), false);
+    assert.equal(matchesClientMetadata({ tags: "not-an-array" }, { tags: ["a"] }), false);
+  });
+
+  it("displayableMetadataEntries hides internal system keys and formats clean pairs", () => {
+    assert.deepEqual(displayableMetadataEntries(undefined), []);
+    const entries = displayableMetadataEntries({
+      keptPrivateAt: "2026-01-01T00:00:00Z",
+      sharedFrom: "user-1",
+      sharedAt: "2026-01-02T00:00:00Z",
+      mediaExtraction: { method: "vision" },
+      documentExtraction: { format: "pdf" },
+      episodeOf: "doc://1",
+      episodeOrdinal: 1,
+      kind: "pdf",
+      filename: "spec.pdf",
+      _internal: "hidden",
+      project: " billing ",
+      priority: 2,
+      active: true,
+      emptyString: "   ",
+      nullVal: null,
+      tags: ["core", "v2"],
+      emptyArr: [],
+      nested: { tier: 1 },
+      emptyObj: {},
+      longText: "x".repeat(80),
+    });
+
+    assert.deepEqual(entries, [
+      ["project", "billing"],
+      ["priority", "2"],
+      ["active", "true"],
+      ["tags", "core, v2"],
+      ["nested", '{"tier":1}'],
+      ["longText", `${"x".repeat(63)}…`],
+    ]);
+  });
+
+  it("buildMetadataFromPairs trims keys, skips empty/forbidden keys, and parses scalar & JSON values", () => {
+    assert.equal(buildMetadataFromPairs([]), undefined);
+    assert.equal(buildMetadataFromPairs([{ key: "  ", value: "ignored" }]), undefined);
+    assert.equal(buildMetadataFromPairs([{ key: "__proto__", value: "nope" }]), undefined);
+
+    const built = buildMetadataFromPairs([
+      { key: " project ", value: " billing " },
+      { key: "env", value: "prod" },
+      { key: "active", value: "true" },
+      { key: "archived", value: "false" },
+      { key: "owner", value: "null" },
+      { key: "priority", value: "3" },
+      { key: "quotedNum", value: '"42"' },
+      { key: "tags", value: '["a","b"]' },
+      { key: "nested", value: '{"tier":2}' },
+      { key: "badJson", value: "[not-json" },
+      { key: "", value: "skipped" },
+    ]);
+
+    assert.deepEqual(built, {
+      project: "billing",
+      env: "prod",
+      active: true,
+      archived: false,
+      owner: null,
+      priority: 3,
+      quotedNum: "42",
+      tags: ["a", "b"],
+      nested: { tier: 2 },
+      badJson: "[not-json",
+    });
+  });
+
+  it("formatMetadataFilterSummary produces compact pill labels", () => {
+    assert.equal(formatMetadataFilterSummary(null), "");
+    assert.equal(
+      formatMetadataFilterSummary({ project: "billing", priority: 2, note: "hello world" }),
+      'project=billing, priority=2, note="hello world"',
+    );
+  });
+});
+
 

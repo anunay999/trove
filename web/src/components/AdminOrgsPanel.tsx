@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { UploadDocumentModal } from "@/components/UploadDocumentModal";
 import {
   createAdminGraph,
   createAdminGraphKey,
@@ -24,11 +25,11 @@ import {
   fetchAdminGraphs,
   fetchAdminGraphKeys,
   fetchAdminOrgs,
+  formatUploadSummary,
   notifyAdminOrgsUpdated,
   revokeAdminGraphKey,
   updateAdminGraph,
   updateAdminOrg,
-  uploadSourceFile,
   wipeAdminGraph,
   type GraphSpaceRecord,
   type OrgRecord,
@@ -36,10 +37,9 @@ import {
   type SpaceKeyRecord,
   type SpaceKeyScope,
   type UploadSourceResult,
+  type UploadSummary,
 } from "@/lib/api";
 import { formatSpaceRef, isValidSlug, slugifyInput } from "@/lib/spaceState";
-
-const UPLOAD_ACCEPT = ".pdf,.docx,.pptx,.ppt,.xlsx,.txt,.md";
 
 const SPACE_SCOPES: readonly { scope: SpaceKeyScope; label: string }[] = [
   { scope: "graph:read", label: "Read" },
@@ -57,41 +57,12 @@ const STATUS_DOT: Record<OrgStatus, string> = {
   suspended: "bg-red-500",
 };
 
-type UploadFeedback = {
-  title: string;
-  chars: number;
-  units: number;
-  detail: string | null;
-};
-
 type ConfirmTarget =
   | { kind: "delete-org"; orgSlug: string }
   | { kind: "wipe-graph"; orgSlug: string; graphSlug: string }
   | { kind: "delete-graph"; orgSlug: string; graphSlug: string }
   | { kind: "revoke-key"; orgSlug: string; graphSlug: string; keyId: string }
   | null;
-
-function formatUploadFeedback(result: UploadSourceResult): UploadFeedback {
-  const unitChars = result.textUnits.reduce((sum, u) => sum + u.text.length, 0);
-  const chars = result.source.contentText?.length || unitChars;
-  const parts: string[] = [];
-  if (result.document?.format) parts.push(result.document.format.toUpperCase());
-  if (typeof result.document?.pageCount === "number") {
-    parts.push(`${result.document.pageCount} ${result.document.pageCount === 1 ? "page" : "pages"}`);
-  }
-  if (typeof result.document?.slideCount === "number") {
-    parts.push(`${result.document.slideCount} ${result.document.slideCount === 1 ? "slide" : "slides"}`);
-  }
-  if (typeof result.document?.sheetCount === "number") {
-    parts.push(`${result.document.sheetCount} ${result.document.sheetCount === 1 ? "sheet" : "sheets"}`);
-  }
-  return {
-    title: result.source.title,
-    chars,
-    units: result.textUnits.length,
-    detail: parts.length > 0 ? parts.join(" · ") : null,
-  };
-}
 
 function GraphKeysDrawer({
   orgSlug,
@@ -401,11 +372,12 @@ export function AdminOrgsPanel({
     Record<string, { name: string; slug: string; slugTouched: boolean }>
   >({});
 
-  // Per-graph upload state & feedback
-  const [uploadingRef, setUploadingRef] = useState<string | null>(null);
-  const [uploadFeedbackByRef, setUploadFeedbackByRef] = useState<Record<string, UploadFeedback>>({});
-  const [uploadErrorByRef, setUploadErrorByRef] = useState<Record<string, string>>({});
-  const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  // Upload modal target & per-graph upload summary feedback
+  const [uploadModalTarget, setUploadModalTarget] = useState<{
+    orgSlug: string;
+    ref: string;
+  } | null>(null);
+  const [uploadFeedbackByRef, setUploadFeedbackByRef] = useState<Record<string, UploadSummary>>({});
 
   const loadOrgGraphs = useCallback(async (slug: string) => {
     setLoadingOrgGraphs((prev) => ({ ...prev, [slug]: true }));
@@ -630,36 +602,19 @@ export function AdminOrgsPanel({
     }
   };
 
-  const handleUploadFile = async (graph: GraphSpaceRecord, file: File) => {
-    const ref = formatSpaceRef(graph.orgSlug, graph.slug);
-    setUploadingRef(ref);
-    setUploadErrorByRef((prev) => {
-      const next = { ...prev };
-      delete next[ref];
-      return next;
-    });
-    setUploadFeedbackByRef((prev) => {
-      const next = { ...prev };
-      delete next[ref];
-      return next;
-    });
-    try {
-      const result = await uploadSourceFile(file, {}, ref);
+  const handleModalUploaded = useCallback(
+    (result: UploadSourceResult) => {
+      if (!uploadModalTarget) return;
+      const { orgSlug: targetOrg, ref } = uploadModalTarget;
       setUploadFeedbackByRef((prev) => ({
         ...prev,
-        [ref]: formatUploadFeedback(result),
+        [ref]: formatUploadSummary(result),
       }));
-      await loadOrgGraphs(graph.orgSlug);
+      void loadOrgGraphs(targetOrg);
       notifyAdminOrgsUpdated();
-    } catch (cause) {
-      setUploadErrorByRef((prev) => ({
-        ...prev,
-        [ref]: cause instanceof Error ? cause.message : "Upload failed.",
-      }));
-    } finally {
-      setUploadingRef(null);
-    }
-  };
+    },
+    [uploadModalTarget, loadOrgGraphs],
+  );
 
   const normalizedOrgSlug = orgSlug.trim().toLowerCase();
   const orgSlugInvalid = normalizedOrgSlug.length > 0 && !isValidSlug(normalizedOrgSlug);
@@ -947,9 +902,7 @@ export function AdminOrgsPanel({
                               const graphSuspended = graph.status === "suspended";
                               const effectiveSuspended = orgSuspended || graphSuspended;
                               const keysOpen = openKeysGraph === ref;
-                              const isUploading = uploadingRef === ref;
                               const uploadFeedback = uploadFeedbackByRef[ref];
-                              const uploadError = uploadErrorByRef[ref];
                               const confirmingWipe =
                                 confirm?.kind === "wipe-graph" &&
                                 confirm.orgSlug === org.slug &&
@@ -1004,28 +957,15 @@ export function AdminOrgsPanel({
                                         Open in Graph
                                       </button>
 
-                                      <input
-                                        ref={(node) => {
-                                          fileInputRefs.current[ref] = node;
-                                        }}
-                                        type="file"
-                                        accept={UPLOAD_ACCEPT}
-                                        className="hidden"
-                                        onChange={(event) => {
-                                          const file = event.target.files?.[0];
-                                          event.currentTarget.value = "";
-                                          if (file) void handleUploadFile(graph, file);
-                                        }}
-                                      />
                                       <button
                                         type="button"
-                                        disabled={effectiveSuspended || isUploading}
-                                        title="Upload PDF, DOCX, PPTX, PPT, XLSX, TXT, or MD directly into this graph"
-                                        onClick={() => fileInputRefs.current[ref]?.click()}
+                                        disabled={effectiveSuspended}
+                                        title="Upload PDF, DOCX, PPTX, PPT, XLSX, TXT, MD, image, or audio into this graph with optional metadata tags"
+                                        onClick={() => setUploadModalTarget({ orgSlug: org.slug, ref })}
                                         className="inline-flex h-7 items-center gap-1 rounded-md border bg-card px-2.5 text-[11.5px] text-foreground transition-colors hover:border-foreground/30 disabled:cursor-not-allowed disabled:opacity-45"
                                       >
                                         <Upload className="size-3 text-muted-foreground" aria-hidden />
-                                        {isUploading ? "Uploading…" : "Upload File"}
+                                        Upload File
                                       </button>
 
                                       <button
@@ -1144,25 +1084,6 @@ export function AdminOrgsPanel({
                                     </div>
                                   ) : null}
 
-                                  {uploadError ? (
-                                    <div className="mt-2.5 flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
-                                      <span>Upload failed: {uploadError}</span>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setUploadErrorByRef((prev) => {
-                                            const next = { ...prev };
-                                            delete next[ref];
-                                            return next;
-                                          })
-                                        }
-                                        aria-label="Dismiss upload error"
-                                      >
-                                        <X className="size-3.5" />
-                                      </button>
-                                    </div>
-                                  ) : null}
-
                                   {uploadFeedback ? (
                                     <div className="mt-2.5 flex items-center justify-between gap-2 rounded-md border border-[var(--cta-bg)]/35 bg-[var(--cta-bg)]/10 px-3 py-2 text-[12px] text-foreground">
                                       <span>
@@ -1224,6 +1145,14 @@ export function AdminOrgsPanel({
           </div>
         )}
       </div>
+
+      <UploadDocumentModal
+        open={uploadModalTarget !== null}
+        onClose={() => setUploadModalTarget(null)}
+        targetSpace={uploadModalTarget?.ref ?? null}
+        targetLabel={uploadModalTarget?.ref ?? null}
+        onUploaded={handleModalUploaded}
+      />
     </section>
   );
 }
