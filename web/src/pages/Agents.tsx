@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, Lock } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fetchKeys, fetchSkillBody, type Stats } from "@/lib/api";
+import { formatSpaceDisplay } from "@/lib/spaceState";
 import { STATUS } from "@/lib/viz";
 
 // Single authoritative home for connecting, teaching, and maintaining agents.
@@ -28,31 +29,41 @@ const LINT_LABEL: Record<string, string> = {
 const CLIENTS = ["Claude Code", "Codex", "Cursor", "Any MCP client"] as const;
 type Client = (typeof CLIENTS)[number];
 
-function clientSnippet(client: Client, key: string): { label: string; code: string; hint: string } {
+function clientSnippet(
+  client: Client,
+  key: string,
+  mcpUrl: string,
+  headerSpace: string | null,
+): { label: string; code: string; hint: string } {
+  const urlArg = mcpUrl.includes("?") ? `"${mcpUrl}"` : mcpUrl;
+  const jsonHeaders = headerSpace
+    ? `{\n        "Authorization": "Bearer ${key}",\n        "X-Trove-Space": "${headerSpace}"\n      }`
+    : `{ "Authorization": "Bearer ${key}" }`;
+
   if (client === "Claude Code") {
     return {
       label: "terminal",
-      code: `claude mcp add --transport http trove ${MCP_URL} --header "Authorization: Bearer ${key}"`,
+      code: `claude mcp add --transport http trove ${urlArg} --header "Authorization: Bearer ${key}"`,
       hint: "Run in any terminal. Tools like remember, recall, and grep appear in every Claude Code session.",
     };
   }
   if (client === "Codex") {
     return {
       label: "~/.codex/config.toml",
-      code: `[mcp_servers.trove]\ncommand = "npx"\nargs = ["-y", "mcp-remote", "${MCP_URL}", "--header", "Authorization: Bearer ${key}"]`,
+      code: `[mcp_servers.trove]\ncommand = "npx"\nargs = ["-y", "mcp-remote", "${mcpUrl}", "--header", "Authorization: Bearer ${key}"]`,
       hint: "Add to ~/.codex/config.toml. mcp-remote bridges Codex's stdio MCP to the hosted endpoint.",
     };
   }
   if (client === "Cursor") {
     return {
       label: "~/.cursor/mcp.json",
-      code: `{\n  "mcpServers": {\n    "trove": {\n      "url": "${MCP_URL}",\n      "headers": { "Authorization": "Bearer ${key}" }\n    }\n  }\n}`,
+      code: `{\n  "mcpServers": {\n    "trove": {\n      "url": "${mcpUrl}",\n      "headers": ${jsonHeaders}\n    }\n  }\n}`,
       hint: "Add to ~/.cursor/mcp.json (or via Cursor Settings → MCP → Add server).",
     };
   }
   return {
     label: "mcp.json",
-    code: `{\n  "mcpServers": {\n    "trove": {\n      "url": "${MCP_URL}",\n      "headers": { "Authorization": "Bearer ${key}" }\n    }\n  }\n}`,
+    code: `{\n  "mcpServers": {\n    "trove": {\n      "url": "${mcpUrl}",\n      "headers": ${jsonHeaders}\n    }\n  }\n}`,
     hint: "Works with any Streamable HTTP MCP client.",
   };
 }
@@ -160,7 +171,19 @@ function Segmented<T extends string>({ options, value, onChange, label }: {
   );
 }
 
-export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?: () => void }) {
+export function Agents({
+  stats,
+  activeSpace = null,
+  pinnedSpaceSlug = null,
+  onOpenKeys,
+  onOpenAdmin,
+}: {
+  stats: Stats | null;
+  activeSpace?: string | null;
+  pinnedSpaceSlug?: string | null;
+  onOpenKeys?: () => void;
+  onOpenAdmin?: () => void;
+}) {
   const [client, setClient] = useState<Client>("Claude Code");
   const [activeKeySecret, setActiveKeySecret] = useState<string | null>(null);
   const [activeKeyName, setActiveKeyName] = useState<string | null>(null);
@@ -191,6 +214,12 @@ export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?
     };
   }, [onOpenKeys]);
 
+  // Pinned trove_* keys are locked server-side to one graph, so they use clean /mcp.
+  // Admin-selected spaces pass ?space=<org>/<graph> (and X-Trove-Space in JSON configs).
+  const targetedSpace = pinnedSpaceSlug ? null : activeSpace;
+  const effectiveMcpUrl = targetedSpace ? `${MCP_URL}?space=${targetedSpace}` : MCP_URL;
+  const displaySpace = pinnedSpaceSlug ?? activeSpace;
+
   const counts = useMemo(() => {
     const byCode = new Map<string, number>();
     for (const finding of stats?.lint.findings ?? []) {
@@ -211,32 +240,84 @@ export function Agents({ stats, onOpenKeys }: { stats: Stats | null; onOpenKeys?
       parts.length === 0
         ? `Lint reports no open findings across ${nodes} notes.`
         : `Lint reports ${findings} open findings across ${nodes} notes: ${parts.join(", ")}.`;
-    return `Curate my Trove graph (MCP server "trove" at ${MCP_URL}). ${report}`;
-  }, [stats, counts, nodes, findings]);
+    const graphLabel = displaySpace ? `the "${displaySpace}" Trove graph` : "my Trove graph";
+    return `Curate ${graphLabel} (MCP server "trove" at ${effectiveMcpUrl}). ${report}`;
+  }, [stats, counts, nodes, findings, displaySpace, effectiveMcpUrl]);
 
   const shortPrompt = situation
     ? `${situation}\n\nFollow the trove-curate skill. If it is not installed, read ${CURATE_SKILL_URL} and follow it.`
     : "";
   const fullPrompt = situation && procedure ? `${situation}\n\n${procedure}` : "";
 
-  const snippet = clientSnippet(client, activeKeySecret ?? "trove_your_key_here");
+  const snippet = clientSnippet(
+    client,
+    activeKeySecret ?? "trove_your_key_here",
+    effectiveMcpUrl,
+    targetedSpace,
+  );
 
   return (
     <div className="flex flex-col">
       <div className="pb-6">
-        <h1 className="font-display text-xl font-medium tracking-[-0.025em]">Agents</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-display text-xl font-medium tracking-[-0.025em]">Agents</h1>
+          {displaySpace ? (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 px-2 py-0.5 font-mono text-[11px] text-foreground">
+              {pinnedSpaceSlug ? <Lock className="size-3 text-[var(--cta-bg)]" aria-hidden /> : null}
+              {formatSpaceDisplay(displaySpace)}
+            </span>
+          ) : null}
+        </div>
         <p className="mt-1.5 max-w-[65ch] text-[13px] leading-relaxed text-muted-foreground">
           Connect any MCP client to your shared memory, install optional companion skills, and run curation passes when lint surfaces drift.
         </p>
       </div>
 
-      <Section title="Connect" lede="Point an agent at your graph." meta={MCP_URL}>
+      <Section title="Connect" lede="Point an agent at your graph." meta={effectiveMcpUrl}>
+        {pinnedSpaceSlug ? (
+          <div
+            role="status"
+            className="mb-4 flex items-start gap-2.5 rounded-lg border border-[var(--cta-bg)]/35 bg-[var(--cta-bg)]/10 px-3.5 py-2.5 text-[12.5px]"
+          >
+            <Lock className="mt-0.5 size-3.5 shrink-0 text-[var(--cta-bg)]" aria-hidden />
+            <div className="min-w-0 leading-relaxed text-foreground">
+              Connected with a space-pinned key locked to{" "}
+              <code className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11.5px]">
+                {formatSpaceDisplay(pinnedSpaceSlug)}
+              </code>
+              . Point agents at clean{" "}
+              <code className="rounded bg-background/80 px-1 py-0.5 font-mono text-[11.5px]">/mcp</code> — no{" "}
+              <code className="font-mono text-[11.5px]">?space=</code> parameter or{" "}
+              <code className="font-mono text-[11.5px]">X-Trove-Space</code> header is needed.
+            </div>
+          </div>
+        ) : null}
+
         <div className="flex flex-col gap-3">
           <Segmented options={CLIENTS} value={client} onChange={setClient} label="Client" />
           <CodeBlock label={snippet.label} code={snippet.code} />
         </div>
         <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">
           {snippet.hint}{" "}
+          {targetedSpace ? (
+            <>
+              Snippets target{" "}
+              <code className="rounded bg-secondary px-1 py-0.5 font-mono text-[11.5px] text-foreground">
+                {targetedSpace}
+              </code>{" "}
+              via <code className="font-mono text-[11.5px] text-foreground">?space=</code> (or the{" "}
+              <code className="font-mono text-[11.5px] text-foreground">X-Trove-Space</code> header). For least-privilege agents, mint a pinned{" "}
+              <code className="font-mono text-[11.5px] text-foreground">trove_*</code> key in{" "}
+              {onOpenAdmin ? (
+                <button type="button" onClick={onOpenAdmin} className="text-foreground underline-offset-4 hover:underline">
+                  Admin → Orgs &amp; graphs
+                </button>
+              ) : (
+                <span className="text-foreground">Admin</span>
+              )}{" "}
+              — pinned keys need no <code className="font-mono text-[11.5px] text-foreground">?space=</code> param.{" "}
+            </>
+          ) : null}
           {activeKeyName ? (
             <>
               Prefilled with your active <span className="font-mono text-[12px] text-foreground">{activeKeyName}</span> key.{" "}

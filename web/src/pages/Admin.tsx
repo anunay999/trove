@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { AdminOrgsPanel } from "@/components/AdminOrgsPanel";
 import {
   fetchAdminBillingPlans,
   fetchUsers,
@@ -213,8 +214,7 @@ function PlanLimitsEditor() {
   );
 }
 
-export function Admin({ selfClerkUserId }: { selfClerkUserId?: string }) {
-  const { billingEnabled } = getRuntimeConfig();
+function ClerkUsersPanel({ selfClerkUserId }: { selfClerkUserId?: string }) {
   const [users, setUsers] = useState<AppUser[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -279,148 +279,182 @@ export function Admin({ selfClerkUserId }: { selfClerkUserId?: string }) {
   };
 
   return (
+    <section className="mt-10 border-t pt-6">
+      <div className="flex items-baseline justify-between gap-4">
+        <h3 className="text-sm font-medium">Members &amp; access</h3>
+        {users !== null ? (
+          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+            {users.length} member{users.length === 1 ? "" : "s"}
+            {waitlisted.length > 0 ? ` · ${waitlisted.length} waitlisted` : ""}
+          </span>
+        ) : null}
+      </div>
+
+      {error && <p className="mt-3 text-[13px] text-destructive">{error}</p>}
+
+      <form
+        className="mt-4 flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void sendInvite();
+        }}
+      >
+        <label htmlFor="waitlist-invite" className="sr-only">Email to let in</label>
+        <input
+          id="waitlist-invite"
+          type="email"
+          required
+          placeholder="email from the waitlist"
+          value={inviteEmail}
+          onChange={(event) => setInviteEmail(event.target.value)}
+          className="h-8 min-w-[240px] flex-1 rounded-md border bg-transparent px-3 text-[13px] outline-none focus-visible:border-[var(--signal)]"
+        />
+        <button
+          type="submit"
+          disabled={inviting || !inviteEmail.trim()}
+          className="h-8 rounded-md bg-[var(--signal)] px-3 text-[13px] font-medium text-black disabled:opacity-50"
+        >
+          {inviting ? "Letting in…" : "Let in"}
+        </button>
+      </form>
+      {inviteNote && <p className="mt-2 text-[13px] text-muted-foreground">{inviteNote}</p>}
+
+      {waitlisted.length > 0 && (
+        <p className="mt-4 rounded-md border border-[var(--signal)]/40 bg-[var(--signal)]/5 px-4 py-2.5 text-[13px]">
+          {waitlisted.length} sign-up{waitlisted.length === 1 ? "" : "s"} waiting for access.
+        </p>
+      )}
+
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr className="border-b font-mono text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
+              <th className="py-2.5 pr-4 font-medium">User</th>
+              <th className="px-4 py-2.5 font-medium">Role</th>
+              <th className="px-4 py-2.5 font-medium">Status</th>
+              <th className="px-4 py-2.5 font-medium">Joined</th>
+              <th className="px-4 py-2.5 font-medium">Access</th>
+              <th className="py-2.5 pl-4 font-medium">View as</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y">
+            {users === null ? (
+              <tr><td colSpan={6} className="py-6 text-[13px] text-muted-foreground">Loading…</td></tr>
+            ) : users.length === 0 ? (
+              <tr><td colSpan={6} className="py-6 text-[13px] text-muted-foreground">No users yet.</td></tr>
+            ) : users.map((user) => {
+              const isSelf = !!selfClerkUserId && user.clerkUserId === selfClerkUserId;
+              const isViewing = viewingAs === user.clerkUserId;
+              return (
+                <tr key={user.id}>
+                  <td className="py-3 pr-4">
+                    <p className="font-medium">{user.displayName ?? user.email ?? user.clerkUserId}</p>
+                    {user.email && user.displayName && (
+                      <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{user.email}</p>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-[13px] capitalize">{user.role}</td>
+                  <td className="px-4 py-3">
+                    <span className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.05em] ${STATUS_STYLE[user.status]}`}>
+                      {user.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[12px] tabular-nums text-muted-foreground">{user.createdAt.slice(0, 10)}</td>
+                  <td className="px-4 py-3">
+                    {isSelf ? (
+                      <span className="text-[12px] text-muted-foreground">You</span>
+                    ) : (
+                      <Select
+                        value={user.status}
+                        disabled={busy === user.clerkUserId}
+                        onValueChange={(value) => void changeStatus(user.clerkUserId, value as AppUser["status"])}
+                      >
+                        <SelectTrigger size="sm" className="w-[144px] text-[12px]">
+                          <SelectValue>
+                            <span className="flex items-center gap-2">
+                              <span className={`size-1.5 shrink-0 rounded-full ${STATUS_DOT[user.status]}`} />
+                              {STATUS_LABEL[user.status]}
+                            </span>
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent align="end">
+                          {STATUS_OPTIONS.map((option) => (
+                            <SelectItem key={option.value} value={option.value} className="text-[12px]">
+                              <span className="flex items-center gap-2">
+                                <span className={`size-1.5 shrink-0 rounded-full ${STATUS_DOT[option.value]}`} />
+                                {STATUS_LABEL[option.value]}
+                                <span className="text-muted-foreground">· {option.hint}</span>
+                              </span>
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </td>
+                  <td className="py-3 pl-4">
+                    {isSelf || user.status !== "active" ? (
+                      <span className="text-[12px] text-muted-foreground">—</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => switchToUser(isViewing ? null : user.clerkUserId)}
+                        className="h-8 rounded-md border px-2.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        {isViewing ? "Stop viewing" : "View as"}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+export function Admin({
+  selfClerkUserId,
+  canManageOrgs = false,
+  showClerkAdmin = false,
+  activeSpace = null,
+  onSelectSpace,
+  onOpenGraphInSpace,
+}: {
+  selfClerkUserId?: string;
+  canManageOrgs?: boolean;
+  showClerkAdmin?: boolean;
+  activeSpace?: string | null;
+  onSelectSpace?: (space: string | null) => void;
+  onOpenGraphInSpace?: (space: string) => void;
+}) {
+  const { billingEnabled, clerkPublishableKey } = getRuntimeConfig();
+  const clerkEnabled = !!clerkPublishableKey;
+  const showBillingPlans = billingEnabled && clerkEnabled && showClerkAdmin;
+
+  return (
     <div>
       <h2 className="font-display text-xl font-medium tracking-[-0.025em]">Admin</h2>
       <p className="mt-1.5 max-w-[65ch] text-[13px] leading-relaxed text-muted-foreground">
-        {billingEnabled
-          ? "Adjust plan limits live without redeploying, manage member access, or inspect any active account with View as."
-          : "Manage member access or inspect any active account with View as."}
+        {showClerkAdmin
+          ? showBillingPlans
+            ? "Manage organizations, isolated graphs, pinned keys, plan limits, and member access."
+            : "Manage organizations, isolated graphs, pinned keys, and member access."
+          : "Provision organizations and isolated graph spaces, upload documents directly, and mint space-pinned API keys."}
       </p>
 
-      {billingEnabled ? <PlanLimitsEditor /> : null}
+      {canManageOrgs ? (
+        <AdminOrgsPanel
+          activeSpace={activeSpace}
+          onSelectSpace={onSelectSpace}
+          onOpenGraphInSpace={onOpenGraphInSpace}
+        />
+      ) : null}
 
-      <section className="mt-10 border-t pt-6">
-        <div className="flex items-baseline justify-between gap-4">
-          <h3 className="text-sm font-medium">Members &amp; access</h3>
-          {users !== null ? (
-            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {users.length} member{users.length === 1 ? "" : "s"}
-              {waitlisted.length > 0 ? ` · ${waitlisted.length} waitlisted` : ""}
-            </span>
-          ) : null}
-        </div>
+      {showBillingPlans ? <PlanLimitsEditor /> : null}
 
-        {error && <p className="mt-3 text-[13px] text-destructive">{error}</p>}
-
-        <form
-          className="mt-4 flex flex-wrap items-center gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void sendInvite();
-          }}
-        >
-          <label htmlFor="waitlist-invite" className="sr-only">Email to let in</label>
-          <input
-            id="waitlist-invite"
-            type="email"
-            required
-            placeholder="email from the waitlist"
-            value={inviteEmail}
-            onChange={(event) => setInviteEmail(event.target.value)}
-            className="h-8 min-w-[240px] flex-1 rounded-md border bg-transparent px-3 text-[13px] outline-none focus-visible:border-[var(--signal)]"
-          />
-          <button
-            type="submit"
-            disabled={inviting || !inviteEmail.trim()}
-            className="h-8 rounded-md bg-[var(--signal)] px-3 text-[13px] font-medium text-black disabled:opacity-50"
-          >
-            {inviting ? "Letting in…" : "Let in"}
-          </button>
-        </form>
-        {inviteNote && <p className="mt-2 text-[13px] text-muted-foreground">{inviteNote}</p>}
-
-        {waitlisted.length > 0 && (
-          <p className="mt-4 rounded-md border border-[var(--signal)]/40 bg-[var(--signal)]/5 px-4 py-2.5 text-[13px]">
-            {waitlisted.length} sign-up{waitlisted.length === 1 ? "" : "s"} waiting for access.
-          </p>
-        )}
-
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b font-mono text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
-                <th className="py-2.5 pr-4 font-medium">User</th>
-                <th className="px-4 py-2.5 font-medium">Role</th>
-                <th className="px-4 py-2.5 font-medium">Status</th>
-                <th className="px-4 py-2.5 font-medium">Joined</th>
-                <th className="px-4 py-2.5 font-medium">Access</th>
-                <th className="py-2.5 pl-4 font-medium">View as</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {users === null ? (
-                <tr><td colSpan={6} className="py-6 text-[13px] text-muted-foreground">Loading…</td></tr>
-              ) : users.length === 0 ? (
-                <tr><td colSpan={6} className="py-6 text-[13px] text-muted-foreground">No users yet.</td></tr>
-              ) : users.map((user) => {
-                const isSelf = !!selfClerkUserId && user.clerkUserId === selfClerkUserId;
-                const isViewing = viewingAs === user.clerkUserId;
-                return (
-                  <tr key={user.id}>
-                    <td className="py-3 pr-4">
-                      <p className="font-medium">{user.displayName ?? user.email ?? user.clerkUserId}</p>
-                      {user.email && user.displayName && (
-                        <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{user.email}</p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-[13px] capitalize">{user.role}</td>
-                    <td className="px-4 py-3">
-                      <span className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.05em] ${STATUS_STYLE[user.status]}`}>
-                        {user.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-[12px] tabular-nums text-muted-foreground">{user.createdAt.slice(0, 10)}</td>
-                    <td className="px-4 py-3">
-                      {isSelf ? (
-                        <span className="text-[12px] text-muted-foreground">You</span>
-                      ) : (
-                        <Select
-                          value={user.status}
-                          disabled={busy === user.clerkUserId}
-                          onValueChange={(value) => void changeStatus(user.clerkUserId, value as AppUser["status"])}
-                        >
-                          <SelectTrigger size="sm" className="w-[144px] text-[12px]">
-                            <SelectValue>
-                              <span className="flex items-center gap-2">
-                                <span className={`size-1.5 shrink-0 rounded-full ${STATUS_DOT[user.status]}`} />
-                                {STATUS_LABEL[user.status]}
-                              </span>
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectContent align="end">
-                            {STATUS_OPTIONS.map((option) => (
-                              <SelectItem key={option.value} value={option.value} className="text-[12px]">
-                                <span className="flex items-center gap-2">
-                                  <span className={`size-1.5 shrink-0 rounded-full ${STATUS_DOT[option.value]}`} />
-                                  {STATUS_LABEL[option.value]}
-                                  <span className="text-muted-foreground">· {option.hint}</span>
-                                </span>
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
-                    </td>
-                    <td className="py-3 pl-4">
-                      {isSelf || user.status !== "active" ? (
-                        <span className="text-[12px] text-muted-foreground">—</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => switchToUser(isViewing ? null : user.clerkUserId)}
-                          className="h-8 rounded-md border px-2.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground"
-                        >
-                          {isViewing ? "Stop viewing" : "View as"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      {showClerkAdmin ? <ClerkUsersPanel selfClerkUserId={selfClerkUserId} /> : null}
     </div>
   );
 }

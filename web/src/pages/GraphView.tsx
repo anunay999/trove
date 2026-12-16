@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { GraphChat, RetrievalHud, type ChatTurn, type Stage } from "@/components/GraphChat";
 import { usePrefersReducedMotion, type ChatHighlights } from "@/lib/graphChatState";
 import { plainText, renderDocument } from "@/lib/markdown";
+import { formatSpaceDisplay } from "@/lib/spaceState";
 import { typeColor } from "@/lib/viz";
 import {
   expandGraphNodes,
@@ -317,6 +318,7 @@ export function GraphView({
   dark,
   layoutOwner: _layoutOwner = null,
   scope = "mine",
+  activeSpace = null,
   onScopeChange,
   onNavigateUsage,
   initialNodeId = null,
@@ -326,6 +328,8 @@ export function GraphView({
   /** Retained for caller compatibility; Rings layout is deterministic and needs no cache. */
   layoutOwner?: string | null;
   scope?: Scope;
+  /** Active isolated graph space (`<org>/<graph>`) when selected or pinned. */
+  activeSpace?: string | null;
   /** Set only when the caller is in a team; without it the scope control is hidden. */
   onScopeChange?: (scope: Scope) => void;
   /** Jump to Settings → Usage & billing (optionally to `#cleanup`). */
@@ -579,6 +583,7 @@ export function GraphView({
         controller.signal,
         {
           scope,
+          space: activeSpace,
           onConnect: () => {
             if (!disposed) {
               backoffMs = 2000;
@@ -627,7 +632,7 @@ export function GraphView({
       clearTimers();
       stopStream();
     };
-  }, [scope]);
+  }, [scope, activeSpace]);
 
   const closeChat = useCallback(() => {
     setChatOpen(false);
@@ -1297,7 +1302,7 @@ export function GraphView({
           hudOpen={hudOpen}
           externalHoverId={chatCitationHoverId}
           focusType={focusType}
-          teamIds={scope === "all" ? teamIds : undefined}
+          teamIds={scope === "all" && !activeSpace ? teamIds : undefined}
           livePulses={livePulses}
           livePulseVersion={livePulseVersion}
           onSelect={selectNode}
@@ -1310,11 +1315,19 @@ export function GraphView({
 
       {graph && graph.nodes.length === 0 ? (
         <div role="status" className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
-          <h2 className="text-[17px] font-medium">{scope === "team" ? "No team memories yet" : "No memories yet"}</h2>
+          <h2 className="text-[17px] font-medium">
+            {activeSpace
+              ? `No memories in ${formatSpaceDisplay(activeSpace)} yet`
+              : scope === "team"
+                ? "No team memories yet"
+                : "No memories yet"}
+          </h2>
           <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
-            {scope === "mine"
-              ? "Tell your agent to remember something."
-              : "Tell your agent to save a memory to the team, or ask it which of your memories to share."}
+            {activeSpace
+              ? "Upload a document in Admin or tell a connected agent to remember something in this graph."
+              : scope === "mine"
+                ? "Tell your agent to remember something."
+                : "Tell your agent to save a memory to the team, or ask it which of your memories to share."}
           </p>
         </div>
       ) : null}
@@ -1383,15 +1396,15 @@ export function GraphView({
                 setActiveMatch(0);
               }}
               onKeyDown={onSearchKey}
-              placeholder={SCOPE_SEARCH[scope]}
-              aria-label={SCOPE_SEARCH[scope]}
+              placeholder={activeSpace ? `Search ${formatSpaceDisplay(activeSpace)}` : SCOPE_SEARCH[scope]}
+              aria-label={activeSpace ? `Search ${formatSpaceDisplay(activeSpace)}` : SCOPE_SEARCH[scope]}
               className="h-11 min-w-0 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
             <kbd className="shrink-0 rounded-md border border-border/60 px-1.5 text-xs text-muted-foreground">
               ⌘K
             </kbd>
           </div>
-          {onScopeChange ? (
+          {onScopeChange && !activeSpace ? (
             <div className="border-t border-border/70 p-2">
               <Theme theme={gothicTheme} mode={dark ? "dark" : "light"}>
                 <ToggleButtonGroup
@@ -1580,7 +1593,7 @@ export function GraphView({
         <div
           className={`pointer-events-auto absolute z-20 ${
             selected && !docOpen
-              ? onScopeChange
+              ? onScopeChange && !activeSpace
                 ? "left-4 top-32"
                 : "left-4 top-[4.5rem]"
               : "top-4"

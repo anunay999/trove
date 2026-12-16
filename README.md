@@ -43,7 +43,7 @@ Use it hosted at **[mytrove.in](https://mytrove.in)** or self-host it for free i
 - **JSONB metadata filtering & inline source provenance** — Tag sources and memory nodes with structured JSON `metadata` (project, team, customer, filename), filter `recall`, `grep`, and `search` by metadata, and get inline `sources` citations (titles, URIs, filenames) right in the response.
 - **Graph Chat & built-in Web UI** — Ask questions in plain English with streamed, cited answers beside an interactive graph explorer, activity heatmap, document reader, and graph health checks.
 - **MCP, REST API, CLI & Obsidian import** — Connect Claude Code, Claude Desktop, Cursor, Codex, custom HTTP clients, or the CLI — and seed your graph from an existing Obsidian markdown vault.
-- **Isolated orgs, graphs & team workspaces** — Self-host headless multi-org deployments with isolated graphs and pinned `trove_*` space keys via the Admin API (no Clerk required), or add Clerk for web dashboard login with personal (`mine`) and shared (`team`) spaces and built-in secret leak checks.
+- **Isolated orgs, graphs & team workspaces** — Self-host multi-org deployments with isolated graphs and pinned `trove_*` space keys using the built-in Web UI (`/admin` manager + header graph switcher), CLI, or Admin API with `TROVE_SERVICE_TOKENS` (no Clerk required), or add Clerk for web dashboard login with personal (`mine`) and shared (`team`) spaces and built-in secret leak checks.
 - **Self-hostable & MIT licensed** — Ships as one multi-arch Docker image (`ghcr.io/anunay999/trove`) containing both the API and Web UI. Free and unlimited to self-host under the [MIT License](LICENSE).
 
 ## 60-Second Self-Host Quickstart
@@ -58,7 +58,7 @@ curl -fsSLO https://raw.githubusercontent.com/anunay999/trove/main/docker-compos
 Open **http://127.0.0.1:8787** for the dashboard, or point your MCP client at **`http://127.0.0.1:8787/mcp`**.
 
 - **Turn on semantic search & Graph Chat:** uncomment `OPENAI_API_KEY` in `docker-compose.selfhost.yml` (or set `TROVE_EMBEDDING_API_KEY` for embeddings only without LLM calls).
-- **Company multi-org & isolated graphs (no Clerk required):** set a master `TROVE_SERVICE_TOKENS` admin token, create organizations and isolated graphs via `/v1/admin/orgs`, and issue pinned `trove_*` keys to teams and agents — see [docs/deployment.md](docs/deployment.md#2-company-self-hosting-admin-account--multi-org-workflow).
+- **Company multi-org & isolated graphs (no Clerk required):** set a master `TROVE_SERVICE_TOKENS` admin token to manage orgs, isolated graphs, and pinned `trove_*` keys in the Web UI (`/admin` + header graph switcher), CLI, or `/v1/admin/orgs` — see [docs/deployment.md](docs/deployment.md#2-company-self-hosting-admin-account--multi-org-workflow).
 - **Turn on multi-tenant Clerk auth & team web login:** set `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, and `TROVE_ADMIN_EMAILS` as runtime environment variables — **zero Docker image rebuild required** (billing and plan limits stay off, sign-ups stay open, and teams can create organizations in-app).
 - **Try it without Postgres (ephemeral in-memory):**
   ```bash

@@ -37,7 +37,7 @@ TROVE_SERVICE_TOKENS='trove_admin_<secret>|company-admin|graph:admin'
 
 Available scopes: `graph:read`, `graph:write`, `graph:export`, `graph:admin`.
 
-A `graph:admin` token unlocks the **Admin Orgs & Isolated Graphs API** (`/v1/admin/orgs/*`) so you can create separate organizations and graphs, mint pinned `trove_*` space keys for each team or agent, and target any graph from backend pipelines — with **no Clerk account required**. See [Section 2](#2-company-self-hosting-admin-account--multi-org-workflow) below for the full step-by-step workflow.
+A `graph:admin` token unlocks the **Admin Orgs & Isolated Graphs** manager across all three surfaces — the built-in **Web UI** (`/admin` + header Graph Switcher), the **CLI** (`orgs`/`graphs`/`keys`/`upload --space`), and the **REST API** (`/v1/admin/orgs/*`) — so you can create separate organizations and graphs, mint pinned `trove_*` space keys for each team or agent, and target any graph with **no Clerk account required**. See [Section 2](#2-company-self-hosting-admin-account--multi-org-workflow) below for the full step-by-step workflow.
 
 ### Mode C — Multi-Tenant Clerk Auth (Teams & Dashboard Login)
 
@@ -56,13 +56,18 @@ How runtime Clerk self-hosting works:
 - **Sign-ups stay open** by default (set `TROVE_WAITLIST=1` only if you want new users held for `/admin` approval).
 - **In-app organization creation** is enabled in the dashboard team switcher so users can create teams and invite members directly (see [docs/workspaces.md](workspaces.md)).
 - The **claude.ai / Claude Desktop OAuth connector** works out of the box (see [docs/oauth.md](oauth.md)).
-- You can start in Mode B (headless) and add Clerk later on the same Postgres database — all existing orgs, isolated graphs, and pinned `trove_*` keys keep working, and Clerk admins listed in `TROVE_ADMIN_EMAILS` can also call `/v1/admin/orgs/*`.
+- You can start in Mode B (token-based) and add Clerk later on the same Postgres database — all existing orgs, isolated graphs, and pinned `trove_*` keys keep working, and Clerk admins listed in `TROVE_ADMIN_EMAILS` can also manage them in `/admin` and `/v1/admin/orgs/*`.
 
 ---
 
 ## 2. Company Self-Hosting: Admin Account & Multi-Org Workflow
 
-If your company wants one self-hosted Trove server backing multiple departments, customers, or products — each with a **100% isolated knowledge graph** — you can run the entire workflow headlessly with just Postgres and one master admin token.
+If your company wants one self-hosted Trove server backing multiple departments, customers, or products — each with a **100% isolated knowledge graph** — you can run the entire workflow with just Postgres and one master admin token (**no Clerk required**).
+
+Operators can manage organizations, isolated graphs, pinned keys, document uploads, and live graph switching through whichever surface fits best:
+- **Web UI (no Clerk required):** Open your Trove URL, connect with your `TROVE_SERVICE_TOKENS` `graph:admin` token, open the **Admin** (`/admin`) tab to create orgs, graphs, and show-once pinned `trove_*` keys (plus suspend, wipe, or delete), and use the **header Graph Switcher** to inspect any isolated graph across Overview, Graph View, Activity, and space-aware MCP snippets in **Agents**. Teammates given a pinned `trove_*` key can also paste it into the same Web UI and see their graph with a locked space pill.
+- **CLI:** Use `npm run cli -- orgs|graphs|keys|upload` with `--space <org>/<graph>` or `TROVE_SPACE=<org>/<graph>` (see [docs/cli.md](cli.md)).
+- **REST API:** Call `/v1/admin/orgs/*` and `POST /v1/sources/upload` directly with `X-Trove-Space` (see [docs/agent-api.md](agent-api.md#5-admin-orgs-isolated-graphs--pinned-keys)).
 
 ### Step 1 — Set Your Master Admin Token (No Clerk Required)
 
@@ -85,7 +90,27 @@ Keep `$ADMIN_TOKEN` strictly in your backend / ops secret store. End users and a
 
 ### Step 2 — Create an Organization, Isolated Graphs & Pinned Keys
 
-Use your master admin token to create an organization, provision isolated graphs inside it, and mint a show-once pinned `trove_*` key for each graph:
+Choose any of the three interfaces below — they all write to the exact same Postgres tables:
+
+**Option A — Web UI (`/admin`, no Clerk required):**
+1. Open your Trove URL (e.g. `https://trove.acme.com`) and paste `$ADMIN_TOKEN` into the Connect token form.
+2. Click **Admin** in the top navigation bar (`/admin`) to open the **Organizations & Isolated Graphs** panel.
+3. Create an org (`acme`), add isolated graphs (`eng`, `sales`), and mint a show-once pinned `trove_*` key for each graph.
+4. Use the **header Graph Switcher** (or **Open in Graph** inside `/admin`) to switch live between `All / Default`, `acme / eng`, and `acme / sales`. The **Agents** tab automatically updates MCP config snippets for the active graph.
+
+**Option B — CLI (`scripts/trove.ts`):**
+
+```bash
+export TROVE_BASE_URL="https://trove.acme.com"   # or http://127.0.0.1:8787 locally
+export TROVE_SERVICE_TOKEN="$ADMIN_TOKEN"
+
+npm run cli -- orgs create acme "Acme Corp"
+npm run cli -- graphs create acme eng "Engineering"
+npm run cli -- graphs create acme sales "Sales"
+npm run cli -- keys create acme eng "eng-agents" --scopes read,write
+```
+
+**Option C — REST API (`curl`):**
 
 ```bash
 export TROVE_URL="https://trove.acme.com"   # or http://127.0.0.1:8787 locally
@@ -114,13 +139,13 @@ curl -fsS -X POST "$TROVE_URL/v1/admin/orgs/acme/graphs/eng/keys" \
   -d '{"name":"eng-agents","scopes":["graph:read","graph:write"]}'
 ```
 
-The last command returns `{ "key": "trove_...", "record": { ... } }`. Copy `key` immediately — Trove stores only its SHA-256 hash.
+Creating a key returns `{ "key": "trove_...", "record": { ... } }` (and displays the key once in `/admin`). Copy `key` immediately — Trove stores only its SHA-256 hash.
 
-- **Day-2 lifecycle:** You can suspend an org or graph (`PATCH .../acme` or `PATCH .../graphs/eng` with `{"status":"suspended"}`), revoke a key (`DELETE .../keys/:keyId`), wipe a graph's data while keeping its keys (`POST .../graphs/eng/wipe`), or delete a graph/org completely (`DELETE`). See [docs/agent-api.md](agent-api.md#5-admin-orgs-isolated-graphs--pinned-keys) for every endpoint.
+- **Day-2 lifecycle:** Suspend/activate an org or graph, revoke a key, wipe a graph's data while keeping its keys active, or delete a graph/org completely — from `/admin`, via CLI (`orgs`/`graphs`/`keys`), or via REST ([docs/agent-api.md](agent-api.md#5-admin-orgs-isolated-graphs--pinned-keys)).
 
 ### Step 3 — Give Teams Pinned Keys & Feed Documents from Backend Pipelines
 
-**Teams & AI agents (MCP or HTTP):** Hand each team its graph's pinned `trove_*` key. Clients point straight at `/mcp` (or `/v1/*`) with zero extra headers or URL parameters:
+**Teams & AI agents (MCP, Web UI, or HTTP):** Hand each team its graph's pinned `trove_*` key. Clients point straight at `/mcp` (or `/v1/*`, or the Web UI Connect screen) with zero extra headers or URL parameters:
 
 ```bash
 # Engineering agents — permanently pinned to acme/eng
@@ -130,10 +155,15 @@ claude mcp add trove --transport http "$TROVE_URL/mcp" \
 
 Pinned keys are **strictly isolated and fail-closed**: an `acme/eng` key cannot read or write `acme/sales`, and trying to override it with `X-Trove-Space: acme/sales` returns `403 space_forbidden`.
 
-**Backend document pipelines (no R2 required):** Your ETL scripts or internal apps can use the master `graph:admin` token with the `X-Trove-Space: <org>/<graph>` header to upload PDFs, Word docs, PowerPoint decks, Excel spreadsheets, or Markdown/text files (`.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md`, up to 15 MB) straight into any graph:
+**Backend document pipelines & CLI uploads (no R2 required):** Upload PDFs, Word docs, PowerPoint decks, Excel spreadsheets, or Markdown/text files (`.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md`, up to 15 MB) straight into any graph via the CLI or `POST /v1/sources/upload`:
 
 ```bash
-# Upload a PDF or Office document directly into acme/eng (no S3/R2 needed)
+# Via CLI (uses X-Trove-Space: acme/eng automatically)
+npm run cli -- --space acme/eng upload ./architecture-rfc.pdf \
+  --title "Q3 Architecture RFC" \
+  --metadata '{"team":"platform","quarter":"Q3"}'
+
+# Or via curl directly
 curl -fsS -X POST "$TROVE_URL/v1/sources/upload" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "X-Trove-Space: acme/eng" \
@@ -146,9 +176,9 @@ Trove extracts structured page, slide, or sheet Markdown text automatically, rec
 
 *(If an ops agent needs MCP access across graphs using the master admin token, connect to `"$TROVE_URL/mcp?space=acme/eng"` or send `X-Trove-Space: acme/eng` — see [docs/mcp.md](mcp.md).)*
 
-### Step 4 — Optional: Add Clerk Later for Human Web Dashboard Login
+### Step 4 — Optional: Add Clerk Later for Individual User Accounts & OAuth
 
-Whenever human teammates want to browse graphs in the Web UI, run Graph Chat in the browser, or connect claude.ai via OAuth, add Clerk as runtime env vars on the same deployment — **zero Docker image rebuild, zero data migration**:
+The built-in Web UI already works in Mode B with your admin token or pinned `trove_*` keys. Whenever you also want individual Clerk user accounts, personal (`mine`) vs. shared (`team`) workspaces, or claude.ai OAuth connectors, add Clerk as runtime env vars on the same deployment — **zero Docker image rebuild, zero data migration**:
 
 ```bash
 CLERK_SECRET_KEY=sk_live_...
@@ -158,7 +188,7 @@ TROVE_ADMIN_EMAILS=admin@acme.com
 
 Restart the container:
 - Your existing `TROVE_SERVICE_TOKENS` admin token, Admin API orgs/graphs, and all pinned `trove_*` keys keep working seamlessly.
-- Users listed in `TROVE_ADMIN_EMAILS` gain admin access in both the Web UI and `/v1/admin/orgs/*`.
+- Users listed in `TROVE_ADMIN_EMAILS` gain admin access in both the Web UI (`/admin` + header Graph Switcher) and `/v1/admin/orgs/*`.
 
 ---
 

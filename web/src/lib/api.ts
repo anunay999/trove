@@ -1,3 +1,5 @@
+import { getActiveSpace } from "@/lib/spaceState";
+
 export type NodeType =
   | "entity" | "project" | "pattern" | "domain" | "person" | "infrastructure"
   | "claim" | "decision" | "task" | "question" | "community" | "view";
@@ -230,13 +232,23 @@ export function setImpersonation(clerkUserId: string | null): void {
   else window.localStorage.removeItem(IMPERSONATE_KEY);
 }
 
-async function authHeaders(): Promise<Record<string, string>> {
+type AuthHeaderOptions = {
+  includeSpace?: boolean;
+  spaceOverride?: string | null;
+};
+
+async function authHeaders(options: AuthHeaderOptions = {}): Promise<Record<string, string>> {
   const session = sessionTokenProvider ? await sessionTokenProvider().catch(() => null) : null;
   const token = session ?? window.localStorage.getItem("trove_token");
   const impersonate = getImpersonation();
+  const includeSpace = options.includeSpace !== false;
+  const space = includeSpace
+    ? (options.spaceOverride !== undefined ? options.spaceOverride : getActiveSpace())
+    : null;
   return {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(impersonate ? { "X-Trove-Impersonate": impersonate } : {}),
+    ...(space ? { "X-Trove-Space": space } : {}),
   };
 }
 
@@ -250,40 +262,96 @@ async function authHeaders(): Promise<Record<string, string>> {
  */
 export class HttpError extends Error {
   readonly status: number;
+  readonly code?: string;
 
-  constructor(path: string, status: number) {
-    super(`${path} failed: ${status}`);
+  constructor(path: string, status: number, message?: string, code?: string) {
+    super(message ?? `${path} failed: ${status}`);
     this.name = "HttpError";
     this.status = status;
+    this.code = code;
   }
 }
 
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { headers: await authHeaders(), ...(signal ? { signal } : {}) });
+async function readHttpError(path: string, response: Response): Promise<HttpError> {
+  const raw = await response.text().catch(() => "");
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { message?: unknown; error?: unknown };
+      const message = typeof parsed.message === "string" && parsed.message.trim()
+        ? parsed.message.trim()
+        : typeof parsed.error === "string" && parsed.error.trim()
+          ? parsed.error.trim()
+          : undefined;
+      const code = typeof parsed.error === "string" ? parsed.error : undefined;
+      return new HttpError(path, response.status, message, code);
+    } catch {
+      // Non-JSON error body; keep status-based message.
+    }
+  }
+  return new HttpError(path, response.status);
+}
+
+type GetJsonOptions = {
+  signal?: AbortSignal;
+  includeSpace?: boolean;
+  spaceOverride?: string | null;
+};
+
+async function getJson<T>(path: string, optionsOrSignal?: AbortSignal | GetJsonOptions): Promise<T> {
+  const options: GetJsonOptions =
+    optionsOrSignal && "aborted" in optionsOrSignal
+      ? { signal: optionsOrSignal }
+      : (optionsOrSignal ?? {});
+  const response = await fetch(path, {
+    headers: await authHeaders({
+      includeSpace: options.includeSpace,
+      spaceOverride: options.spaceOverride,
+    }),
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
   if (!response.ok) {
-    throw new HttpError(path, response.status);
+    throw await readHttpError(path, response);
   }
   return response.json() as Promise<T>;
 }
 
-async function sendJson<T>(path: string, options: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+async function sendJson<T>(
+  path: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    signal?: AbortSignal;
+    includeSpace?: boolean;
+    spaceOverride?: string | null;
+  } = {},
+): Promise<T> {
   const response = await fetch(path, {
     method: options.method ?? "POST",
     headers: {
       ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
-      ...(await authHeaders()),
+      ...(await authHeaders({
+        includeSpace: options.includeSpace,
+        spaceOverride: options.spaceOverride,
+      })),
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) {
-    throw new Error(`${path} failed: ${response.status}`);
+    throw await readHttpError(path, response);
   }
   return response.json() as Promise<T>;
 }
 
 const scoped = (path: string, scope: Scope) => (scope === "mine" ? path : `${path}?scope=${scope}`);
-export const fetchStats = (scope: Exclude<Scope, "all"> = "mine"): Promise<Stats> => getJson<Stats>(scoped("/v1/stats", scope));
+export const fetchStats = (
+  scope: Exclude<Scope, "all"> = "mine",
+  space?: string | null,
+): Promise<Stats> =>
+  getJson<Stats>(
+    scoped("/v1/stats", scope),
+    space !== undefined ? { spaceOverride: space } : undefined,
+  );
 
 /** A companion skill's markdown, frontmatter stripped. Public route; no auth. */
 export async function fetchSkillBody(name: string): Promise<string> {
@@ -295,6 +363,7 @@ export async function fetchSkillBody(name: string): Promise<string> {
 export type FetchGraphOptions = {
   limit?: number;
   focus?: string | null;
+  space?: string | null;
 };
 
 export function fetchGraph(scope: Scope = "mine", opts?: FetchGraphOptions): Promise<GraphSnapshot> {
@@ -303,7 +372,10 @@ export function fetchGraph(scope: Scope = "mine", opts?: FetchGraphOptions): Pro
   if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
   if (opts?.focus) params.set("focus", opts.focus);
   const qs = params.toString();
-  return getJson<GraphSnapshot>(qs ? `/v1/graph?${qs}` : "/v1/graph");
+  return getJson<GraphSnapshot>(
+    qs ? `/v1/graph?${qs}` : "/v1/graph",
+    opts?.space !== undefined ? { spaceOverride: opts.space } : undefined,
+  );
 }
 
 export type GraphSearchResponse = {
@@ -507,12 +579,21 @@ export const fetchLeaderboard = (
 export async function streamLiveEvents(
   onEvent: (event: LiveEvent) => void,
   signal: AbortSignal,
-  options: { scope?: Scope; onConnect?: () => void } = {},
+  options: { scope?: Scope; space?: string | null; onConnect?: () => void } = {},
 ): Promise<void> {
-  const url = scoped("/v1/events/stream", options.scope ?? "mine");
+  const params = new URLSearchParams();
+  const scope = options.scope ?? "mine";
+  if (scope !== "mine") params.set("scope", scope);
+  const space = options.space !== undefined ? options.space : getActiveSpace();
+  if (space) params.set("space", space);
+  const qs = params.toString();
+  const url = qs ? `/v1/events/stream?${qs}` : "/v1/events/stream";
   const response = await fetch(url, {
     method: "GET",
-    headers: { Accept: "text/event-stream", ...(await authHeaders()) },
+    headers: {
+      Accept: "text/event-stream",
+      ...(await authHeaders({ includeSpace: true, spaceOverride: space })),
+    },
     signal,
   });
   if (!response.ok || !response.body) {
@@ -793,6 +874,14 @@ export type Me = {
   hasTeam?: boolean;
   /** Clerk organization of the active team; null in a personal tenant. */
   teamOrgId?: string | null;
+  /** Caller has admin privileges (Clerk admin, graph:admin service token, or disabled auth). */
+  isAdmin?: boolean;
+  /** Caller can manage isolated orgs, graphs, and space-pinned API keys. */
+  canManageOrgs?: boolean;
+  /** Isolated graph slug (`<org>/<graph>`) when pinned or active. */
+  spaceSlug?: string | null;
+  /** Non-null when authenticated with a space-pinned `trove_*` API key. */
+  pinnedSpaceId?: string | null;
 };
 
 export type ApiKeySummary = {
@@ -827,7 +916,7 @@ export const IMPERSONATION_BOUNCE_KEY = "trove_impersonate_error";
 
 export async function fetchMe(): Promise<Me> {
   try {
-    return await getJson<Me>("/v1/me");
+    return await getJson<Me>("/v1/me", { includeSpace: false });
   } catch (cause) {
     const target = getImpersonation();
     // ONLY a 403. Every way the server can refuse an impersonation is a 403 —
@@ -1070,3 +1159,214 @@ export type RecallReplay = {
 export function fetchRecallReceipt(id: string, signal?: AbortSignal): Promise<RecallReplay> {
   return getJson<RecallReplay>(`/v1/receipts/${encodeURIComponent(id)}`, signal);
 }
+
+// ---- Isolated organizations, graphs, space-pinned keys & document upload ----
+
+export type OrgStatus = "active" | "suspended";
+
+export type SpaceKeyScope = "graph:read" | "graph:write" | "graph:export";
+
+export type OrgRecord = {
+  id: string;
+  slug: string;
+  name: string;
+  status: OrgStatus;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  graphCount?: number;
+};
+
+export type GraphSpaceRecord = {
+  id: string;
+  tenantId: string;
+  orgSlug: string;
+  slug: string;
+  name: string;
+  status: OrgStatus;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  nodeCount?: number;
+  sourceCount?: number;
+  keyCount?: number;
+};
+
+export type SpaceKeyRecord = {
+  id: string;
+  tenantId: string;
+  spaceId: string;
+  orgSlug: string;
+  graphSlug: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+};
+
+export type UploadSourceResult = {
+  source: SourceDocument;
+  textUnits: Array<{ id: string; sourceId: string; text: string; ordinal?: number }>;
+  extraction: string;
+  document: {
+    format: string;
+    mimeType: string;
+    method: string;
+    pageCount?: number;
+    slideCount?: number;
+    sheetCount?: number;
+  } | null;
+  suggestedHubs?: unknown[];
+};
+
+export const ADMIN_ORGS_UPDATED_EVENT = "trove:admin-orgs-updated";
+
+export function notifyAdminOrgsUpdated(): void {
+  window.dispatchEvent(new CustomEvent(ADMIN_ORGS_UPDATED_EVENT));
+}
+
+export const fetchAdminOrgs = (): Promise<{ orgs: OrgRecord[] }> =>
+  getJson<{ orgs: OrgRecord[] }>("/v1/admin/orgs", { includeSpace: false });
+
+export const createAdminOrg = (input: {
+  slug: string;
+  name: string;
+  metadata?: Record<string, unknown>;
+}): Promise<{ org: OrgRecord }> =>
+  sendJson<{ org: OrgRecord }>("/v1/admin/orgs", { body: input, includeSpace: false });
+
+export const fetchAdminOrg = (
+  orgSlug: string,
+): Promise<{ org: OrgRecord; graphs: GraphSpaceRecord[] }> =>
+  getJson<{ org: OrgRecord; graphs: GraphSpaceRecord[] }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}`,
+    { includeSpace: false },
+  );
+
+export const updateAdminOrg = (
+  orgSlug: string,
+  patch: { name?: string; metadata?: Record<string, unknown>; status?: OrgStatus },
+): Promise<{ org: OrgRecord }> =>
+  sendJson<{ org: OrgRecord }>(`/v1/admin/orgs/${encodeURIComponent(orgSlug)}`, {
+    method: "PATCH",
+    body: patch,
+    includeSpace: false,
+  });
+
+export const deleteAdminOrg = (
+  orgSlug: string,
+): Promise<{ deleted: true; purgedSpaces: number; deletedBlobs: number }> =>
+  sendJson<{ deleted: true; purgedSpaces: number; deletedBlobs: number }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}`,
+    { method: "DELETE", includeSpace: false },
+  );
+
+export const fetchAdminGraphs = (
+  orgSlug: string,
+): Promise<{ graphs: GraphSpaceRecord[] }> =>
+  getJson<{ graphs: GraphSpaceRecord[] }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}/graphs`,
+    { includeSpace: false },
+  );
+
+export const createAdminGraph = (
+  orgSlug: string,
+  input: { slug: string; name?: string; metadata?: Record<string, unknown> },
+): Promise<{ graph: GraphSpaceRecord }> =>
+  sendJson<{ graph: GraphSpaceRecord }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}/graphs`,
+    { body: input, includeSpace: false },
+  );
+
+export const updateAdminGraph = (
+  orgSlug: string,
+  graphSlug: string,
+  patch: { name?: string; metadata?: Record<string, unknown>; status?: OrgStatus },
+): Promise<{ graph: GraphSpaceRecord }> =>
+  sendJson<{ graph: GraphSpaceRecord }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}/graphs/${encodeURIComponent(graphSlug)}`,
+    { method: "PATCH", body: patch, includeSpace: false },
+  );
+
+export const wipeAdminGraph = (
+  orgSlug: string,
+  graphSlug: string,
+): Promise<{ wiped: true; deletedBlobs: number }> =>
+  sendJson<{ wiped: true; deletedBlobs: number }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}/graphs/${encodeURIComponent(graphSlug)}/wipe`,
+    { method: "POST", includeSpace: false },
+  );
+
+export const deleteAdminGraph = (
+  orgSlug: string,
+  graphSlug: string,
+): Promise<{ deleted: true; deletedBlobs: number }> =>
+  sendJson<{ deleted: true; deletedBlobs: number }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}/graphs/${encodeURIComponent(graphSlug)}`,
+    { method: "DELETE", includeSpace: false },
+  );
+
+export const fetchAdminGraphKeys = (
+  orgSlug: string,
+  graphSlug: string,
+): Promise<{ keys: SpaceKeyRecord[] }> =>
+  getJson<{ keys: SpaceKeyRecord[] }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}/graphs/${encodeURIComponent(graphSlug)}/keys`,
+    { includeSpace: false },
+  );
+
+export const createAdminGraphKey = (
+  orgSlug: string,
+  graphSlug: string,
+  input: { name: string; scopes?: SpaceKeyScope[] },
+): Promise<{ key: string; record: SpaceKeyRecord }> =>
+  sendJson<{ key: string; record: SpaceKeyRecord }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}/graphs/${encodeURIComponent(graphSlug)}/keys`,
+    { body: input, includeSpace: false },
+  );
+
+export const revokeAdminGraphKey = (
+  orgSlug: string,
+  graphSlug: string,
+  keyId: string,
+): Promise<{ revoked: true }> =>
+  sendJson<{ revoked: true }>(
+    `/v1/admin/orgs/${encodeURIComponent(orgSlug)}/graphs/${encodeURIComponent(graphSlug)}/keys/${encodeURIComponent(keyId)}`,
+    { method: "DELETE", includeSpace: false },
+  );
+
+/**
+ * Direct multipart upload to `POST /v1/sources/upload`.
+ * Attaches `X-Trove-Space` for `targetSpace` (or the active space when omitted).
+ */
+export async function uploadSourceFile(
+  file: File,
+  opts: {
+    title?: string;
+    uri?: string;
+    caption?: string;
+    metadata?: Record<string, unknown>;
+  } = {},
+  targetSpace?: string | null,
+): Promise<UploadSourceResult> {
+  const form = new FormData();
+  form.append("file", file);
+  if (opts.title?.trim()) form.append("title", opts.title.trim());
+  if (opts.uri?.trim()) form.append("uri", opts.uri.trim());
+  if (opts.caption?.trim()) form.append("caption", opts.caption.trim());
+  if (opts.metadata !== undefined) form.append("metadata", JSON.stringify(opts.metadata));
+
+  const response = await fetch("/v1/sources/upload", {
+    method: "POST",
+    headers: await authHeaders({
+      includeSpace: true,
+      ...(targetSpace !== undefined ? { spaceOverride: targetSpace } : {}),
+    }),
+    body: form,
+  });
+  if (!response.ok) {
+    throw await readHttpError("/v1/sources/upload", response);
+  }
+  return response.json() as Promise<UploadSourceResult>;
+}
+

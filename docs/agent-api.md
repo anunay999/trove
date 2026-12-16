@@ -18,7 +18,7 @@ Trove exposes a clean HTTP JSON API alongside MCP — both share the same graph 
 | `GET /ready` | Public | Store readiness check (`{ ok, service, store }`) |
 | `GET /v1/config` | Public | Uncached (`Cache-Control: no-store`) runtime frontend config so a single Docker image configures itself from env vars without rebuilding: `{ clerkPublishableKey, billingEnabled, posthogToken, allowOrgCreation, selfHosted }` |
 | `GET /v1/tools` | `graph:read` | Machine-readable tool catalog (shared with MCP) |
-| `GET /v1/me` | Authenticated | Current caller identity, active tenant/space, scopes, and impersonation status |
+| `GET /v1/me` | Authenticated | Current caller identity, active tenant/space (`spaceSlug`, `pinnedSpaceId`), scopes, impersonation status, `isAdmin`, and `canManageOrgs`. Ignores `X-Trove-Space` / `X-Trove-Org` so stale browser selections never break identity probes. |
 | `PUT /v1/me/communications` | Authenticated | Update digest / email communication preferences |
 | `GET /v1/keys` · `POST /v1/keys` · `DELETE /v1/keys/:id` | Authenticated | List, create, and revoke per-user `trove_` API keys |
 
@@ -51,8 +51,8 @@ Send credentials via `Authorization: Bearer <token>`. Trove resolves bearer toke
 
 | Header | Purpose |
 |---|---|
-| `X-Trove-Space` | Target an isolated org graph: `<org>/<graph>`, `<graph>` (when paired with `X-Trove-Org`), or `<spaceUuid>`. Requires `graph:admin` (or a matching pinned `trove_*` key). Fail-closed: `404 space_not_found`, `403 space_forbidden`, `403 space_suspended`. Cannot be combined with `X-Trove-Impersonate` (`400 invalid_header_combination`). |
-| `X-Trove-Org` | Optional companion org slug header when `X-Trove-Space` passes only `<graph>`. |
+| `X-Trove-Space` | Target an isolated org graph: `<org>/<graph>`, `<graph>` (when paired with `X-Trove-Org`), or `<spaceUuid>`. Requires `graph:admin` (or a matching pinned `trove_*` key). Fail-closed: `404 space_not_found`, `403 space_forbidden`, `403 space_suspended`. Cannot be combined with `X-Trove-Impersonate` (`400 invalid_header_combination`). Ignored on `GET /v1/me` and global `/v1/admin/*` routes. |
+| `X-Trove-Org` | Optional companion org slug header when `X-Trove-Space` passes only `<graph>` (also ignored on `GET /v1/me` and `/v1/admin/*`). |
 | `X-Trove-Interface` | Overrides audit attribution on `graph_event.interface_id` (defaults to `http`, `mcp`, or `cli`) |
 | `X-Request-Id` | Preserved on `graph_event.request_id` for end-to-end request tracing |
 | `X-Trove-Impersonate` | **Admin-only (`/v1` only, never `/mcp`):** Pass a `<clerkUserId>` to read/write that user's graph while keeping your own `actor_id` in the audit log. Does not expose or manage the target's API keys or `/v1/admin/*`. Rejects non-admins (`403 insufficient_scope`), unknown targets (`403 unknown_user`), waitlisted/suspended targets (`403 inactive_user`), and combining with `X-Trove-Space`/`X-Trove-Org` (`400 invalid_header_combination`). |
@@ -365,12 +365,14 @@ Once created, target an isolated graph in either of two ways:
    - `X-Trove-Space: <org>/<graph>`, **or**
    - `X-Trove-Org: <org>` + `X-Trove-Space: <graph>`, **or**
    - `X-Trove-Space: <spaceUuid>`
-   *(On MCP, `?space=<org>/<graph>` is also supported.)*
+   *(On MCP and live SSE `GET /v1/events/stream`, `?space=<org>/<graph>` — plus optional `?org=<org>` — is also supported.)*
+
+`GET /v1/me` and global `/v1/admin/*` endpoints (`/v1/admin/orgs*`, `/v1/admin/users*`, `/v1/admin/waitlist/invite`, `/v1/admin/billing/*`) intentionally **ignore** `X-Trove-Space` and `X-Trove-Org`, so a stale or deleted browser space selection never breaks identity checks or locks out the `/admin` dashboard.
 
 All isolation checks **fail closed**:
 - Unknown org or graph → `404 space_not_found`
 - Suspended org or graph (for both pinned keys and admin headers) → `403 space_suspended`
-- Non-admin caller setting `X-Trove-Space`, or pinned key trying to address another graph → `403 space_forbidden`
+- Non-admin caller setting `X-Trove-Space` (or `?space=`), or pinned key trying to address another graph → `403 space_forbidden`
 - Combining `X-Trove-Impersonate` with `X-Trove-Space`, `X-Trove-Org`, or `?space=` → `400 invalid_header_combination`
 
 ---
@@ -415,7 +417,7 @@ All isolation checks **fail closed**:
 |---|---|---|
 | **Graph Explorer** | `GET /v1/graph`, `GET /v1/graph/search`, `POST /v1/graph/expand`, `GET /v1/timeline`, `POST /v1/project`, `GET /v1/stats`, `GET /v1/leaderboard` | Powers the web mind map, timeline, and projections (`graph:read`) |
 | **Saved Views** | `GET /v1/views`, `POST /v1/views`, `POST /v1/views/read`, `POST /v1/views/delete` | Durable mind-map layouts (`graph:read` / `graph:write:update`) |
-| **Sync Events** | `GET /v1/events`, `GET /v1/events/stream` (SSE) | Cursor-paginated append-only mutation log (`afterCursor`, `nextCursor`, `hasMore`) (`graph:admin`) |
+| **Sync Events** | `GET /v1/events` (`graph:admin`), `GET /v1/events/stream` (`graph:read`, SSE) | Cursor-paginated append-only mutation log (`afterCursor`, `nextCursor`, `hasMore`); live SSE stream supports `?space=<org>/<graph>` (and optional `?org=<org>`) plus `X-Trove-Space` / `X-Trove-Org` with fail-closed space isolation |
 | **Health & Jobs** | `GET /v1/lint`, `GET /v1/jobs`, `POST /v1/jobs`, `POST /v1/jobs/run` | Graph lint diagnostics and durable maintenance queue (`dream`, `lint_graph`, projection/embedding refresh) (`graph:admin`) |
 | **Cleanup** | `GET /v1/cleanup/candidates`, `POST /v1/cleanup/retire-notes`, `POST /v1/cleanup/delete-sources` | Review and clean up stale notes or unreferenced sources (`graph:admin`) |
 | **Obsidian Export** | `GET /v1/export/obsidian` | Deterministic markdown vault export (`files` map + SHA-256 `manifest`) (`graph:export`) |

@@ -21,6 +21,7 @@ import {
   type Stats,
 } from "@/lib/api";
 import { getRuntimeConfig } from "@/lib/runtimeConfig";
+import { formatSpaceDisplay } from "@/lib/spaceState";
 
 type UsageScope = Exclude<Scope, "all">;
 
@@ -28,6 +29,8 @@ export interface UsageActivityProps {
   stats: Stats | null;
   statsLoading?: boolean;
   scope?: UsageScope;
+  activeSpace?: string | null;
+  pinnedSpaceSlug?: string | null;
   onScopeChange?: (scope: UsageScope) => void;
   hasAccountSettings?: boolean;
 }
@@ -221,11 +224,14 @@ export function UsageActivity({
   stats,
   statsLoading = false,
   scope = "mine",
+  activeSpace = null,
+  pinnedSpaceSlug = null,
   onScopeChange,
   hasAccountSettings = false,
 }: UsageActivityProps) {
   const { billingEnabled: runtimeBillingEnabled } = getRuntimeConfig();
   const [billing, setBilling] = useState<BillingState | null>(null);
+  const isolatedSpace = pinnedSpaceSlug ?? activeSpace ?? null;
 
   useEffect(() => {
     if (!hasAccountSettings || !runtimeBillingEnabled) return;
@@ -363,14 +369,22 @@ export function UsageActivity({
             <h1 className="font-display text-[22px] font-medium leading-tight tracking-[-0.03em] text-foreground">
               Usage &amp; activity
             </h1>
-            {onScopeChange ? <ScopeSwitch scope={scope} onChange={onScopeChange} /> : null}
+            {isolatedSpace ? (
+              <span className="rounded-md border border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 px-2 py-0.5 font-mono text-[11px] text-foreground">
+                {formatSpaceDisplay(isolatedSpace)}
+              </span>
+            ) : onScopeChange ? (
+              <ScopeSwitch scope={scope} onChange={onScopeChange} />
+            ) : null}
           </div>
           <p className="mt-1.5 text-[13.5px] leading-snug text-muted-foreground">
-            {scope === "team"
-              ? "Shared team memory cadence, graph composition, and live activity log."
-              : runtimeBillingEnabled
-                ? "Memory cadence, daily activity pulse, graph composition, and workspace quotas."
-                : "Memory cadence, daily activity pulse, graph composition, and live activity log."}
+            {isolatedSpace
+              ? `Memory cadence, daily activity pulse, graph composition, and live activity log for ${formatSpaceDisplay(isolatedSpace)}.`
+              : scope === "team"
+                ? "Shared team memory cadence, graph composition, and live activity log."
+                : runtimeBillingEnabled
+                  ? "Memory cadence, daily activity pulse, graph composition, and workspace quotas."
+                  : "Memory cadence, daily activity pulse, graph composition, and live activity log."}
           </p>
         </div>
       </div>

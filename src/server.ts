@@ -45,10 +45,12 @@ import {
 import { TeamSpaceError } from "./spaces.js";
 import {
   AuthError,
+  ORG_HEADER,
   applyImpersonation,
   applySpaceTargeting,
   assertStrictProductionConfig,
   authErrorBody,
+  isAdminCaller,
   listServiceTokenSummaries,
   operationContextFromAuth,
   requireAuthFromHeaders,
@@ -81,7 +83,7 @@ import { isSmokeEvent } from "./events.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
 import { buildMorningBriefing, buildTopicBrief } from "./briefing.js";
-import { attachLiveEventBridge, publishLiveEvent } from "./liveEvents.js";
+import { attachLiveEventBridge, createLiveEventStreamResponse, publishLiveEvent } from "./liveEvents.js";
 import { createPgNotifier, PG_CHANNEL_EVENT, PG_CHANNEL_JOB } from "./pgNotify.js";
 import { buildCompositionSwarm, buildVitalitySwarm, classifyGraphVitality } from "./vitality.js";
 import { sourceDaySeries } from "./sourceStats.js";
@@ -606,10 +608,42 @@ export function createApp(deps: CreateAppDeps): Hono {
     void lifecycle.usageMoved({ id: auth.identity.userId, email: auth.identity.email }, plan, "chats", chats, period);
   }
 
-  const authorizeRequest = deps.authorizeRequest ?? (async (headers: Headers, scopes: TroveScope[]): Promise<AuthContext | Response> => {
+  type AuthorizeOptions = {
+    skipSpaceTargeting?: boolean;
+    querySpace?: string | undefined;
+    queryOrg?: string | undefined;
+  };
+
+  const authorizeWithOptions = async (
+    headers: Headers,
+    scopes: TroveScope[],
+    options: AuthorizeOptions = {},
+  ): Promise<AuthContext | Response> => {
+    if (deps.authorizeRequest) {
+      return deps.authorizeRequest(headers, scopes);
+    }
     try {
       const auth = await requireAuthFromHeaders(headers, scopes, "http", authResolvers, orgStore);
-      const targeted = await applySpaceTargeting(auth, headers, undefined, orgStore);
+      let targeted = auth;
+      if (!options.skipSpaceTargeting) {
+        let targetHeaders = headers;
+        const qOrg = options.queryOrg?.trim() || undefined;
+        if (qOrg) {
+          const existingOrg = headers.get(ORG_HEADER)?.trim() || undefined;
+          if (existingOrg && existingOrg !== qOrg) {
+            throw new AuthError(
+              400,
+              "invalid_header_combination",
+              "Conflicting X-Trove-Org header and org query parameter.",
+            );
+          }
+          if (!existingOrg) {
+            targetHeaders = new Headers(headers);
+            targetHeaders.set(ORG_HEADER, qOrg);
+          }
+        }
+        targeted = await applySpaceTargeting(auth, targetHeaders, options.querySpace, orgStore);
+      }
       // With no user directory (no DATABASE_URL) nothing resolves, so the header
       // is refused rather than ignored — a silently dropped impersonation would
       // write into the caller's own graph while the caller believed otherwise.
@@ -626,7 +660,13 @@ export function createApp(deps: CreateAppDeps): Hono {
       });
       throw error;
     }
-  });
+  };
+
+  const authorizeRequest = (headers: Headers, scopes: TroveScope[]): Promise<AuthContext | Response> =>
+    authorizeWithOptions(headers, scopes);
+
+  const authorizeWithoutSpaceTargeting = (headers: Headers, scopes: TroveScope[]): Promise<AuthContext | Response> =>
+    authorizeWithOptions(headers, scopes, { skipSpaceTargeting: true });
 
   /**
    * Always the real caller, never an impersonated account: API keys are bearer
@@ -784,6 +824,27 @@ app.use("/mcp", cors({
   exposeHeaders: ["mcp-session-id", "mcp-protocol-version"],
 }));
 
+// Live breathing event stream (SSE): registered ahead of createGraphRouter so
+// browser EventSource / fetch clients can target an isolated graph via ?space=
+// (and optional ?org=) in addition to X-Trove-Space / X-Trove-Org headers.
+app.get("/v1/events/stream", async (context) => {
+  const auth = await authorizeWithOptions(context.req.raw.headers, ["graph:read"], {
+    querySpace: context.req.query("space"),
+    queryOrg: context.req.query("org"),
+  });
+  if (auth instanceof Response) return auth;
+  const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team", "all"]);
+  if (scope instanceof Response) return scope;
+  const ownerIds: Array<string | null> =
+    !scope.team
+      ? [scope.own.ownerId ?? null]
+      : scope.choice === "team"
+        ? [scope.team.ownerId ?? null]
+        : [scope.own.ownerId ?? null, scope.team.ownerId ?? null];
+  const lastEventId = context.req.header("last-event-id") ?? context.req.query("lastEventId") ?? null;
+  return createLiveEventStreamResponse(ownerIds, context.req.raw.signal, { lastEventId });
+});
+
 // Mount modular domain routers (health/readiness, graph/events, core memory CRUD, Wave 2 policy/receipts/skills, admin orgs).
 app.route("/", createHealthRouter({ store, driver, authorizeRequest, resolveAuthMode: getAuthMode }));
 app.route("/", createGraphRouter({ store, authorizeRequest }));
@@ -802,7 +863,7 @@ app.route("/", createMemoryRouter({
 app.route("/", createPolicyRouter({ policyStore, authorizeRequest }));
 app.route("/", createReceiptsRouter({ store, receiptStore, authorizeRequest }));
 app.route("/", createGraduatedSkillsRouter({ graduatedSkillStore, authorizeRequest }));
-app.route("/", createAdminOrgsRouter({ orgStore, store, blobConfig, authorizeRequest }));
+app.route("/", createAdminOrgsRouter({ orgStore, store, blobConfig, authorizeRequest: authorizeWithoutSpaceTargeting }));
 
 // OAuth 2.0 Protected Resource Metadata (RFC 9728). Browser MCP connectors
 // (claude.ai) read this to discover the Clerk authorization server. Served at
@@ -1779,8 +1840,9 @@ app.get("/v1/export/obsidian", async (context) => {
 // ---- Identity, per-user API keys, admin ----------------------------------
 
 // Who am I? Passes with zero scopes so waitlisted users can see their status.
+// Ignores X-Trove-Space / X-Trove-Org so stale browser selections never break identity probes.
 app.get("/v1/me", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, []);
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
   // Trigger the one-time first-sign-in welcome email for newly active users.
   if (
@@ -1815,6 +1877,7 @@ app.get("/v1/me", async (context) => {
       console.error("[loops] first_sign_in error:", error instanceof Error ? error.message : error);
     });
   }
+  const admin = isAdminCaller(auth);
   return context.json({
     actorId: auth.actorId,
     mode: auth.mode,
@@ -1833,6 +1896,10 @@ app.get("/v1/me", async (context) => {
     // Set while an admin is viewing Trove as someone else; the dashboard shows
     // this account's graph and keys, and offers the way back.
     impersonating: auth.impersonating ?? null,
+    // True for active Clerk admins, service tokens carrying `graph:admin`, or local-dev superusers.
+    isAdmin: admin,
+    // True when this caller can manage orgs, isolated graphs, and space-pinned API keys via /v1/admin/orgs*.
+    canManageOrgs: admin && Boolean(orgStore),
   });
 });
 
@@ -2122,7 +2189,7 @@ app.post("/v1/cleanup/delete-sources", async (context) => {
 });
 
 app.get("/v1/admin/users", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, []);
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
@@ -2130,7 +2197,7 @@ app.get("/v1/admin/users", async (context) => {
 });
 
 app.post("/v1/admin/users/approve", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, []);
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
@@ -2152,7 +2219,7 @@ app.post("/v1/admin/users/approve", async (context) => {
 
 // Grant / revoke access: move a user between waitlisted / active / suspended.
 app.post("/v1/admin/users/status", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, []);
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
@@ -2193,7 +2260,7 @@ app.post("/v1/waitlist", async (context) => {
 // welcome sequence starts from that). An email with no account gets a Clerk
 // invitation that marks it pre-approved, and the "you're in" email with its link.
 app.post("/v1/admin/waitlist/invite", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, []);
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
@@ -2225,7 +2292,7 @@ app.post("/v1/admin/waitlist/invite", async (context) => {
 
 // Live-configurable plan limits & per-user overrides (no redeploy needed).
 app.get("/v1/admin/billing/plans", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, []);
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
@@ -2247,7 +2314,7 @@ app.get("/v1/admin/billing/plans", async (context) => {
 });
 
 app.put("/v1/admin/billing/plans/:id", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, []);
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
@@ -2262,7 +2329,7 @@ app.put("/v1/admin/billing/plans/:id", async (context) => {
 });
 
 app.put("/v1/admin/billing/users/:userId/overrides", async (context) => {
-  const auth = await authorizeRequest(context.req.raw.headers, []);
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
   const identity = requireAdmin(auth);
   if (identity instanceof Response) return identity;
