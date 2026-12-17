@@ -26,6 +26,11 @@ export function Settings({
   onSectionChange,
   canViewKeys,
   canViewAdmin,
+  canManageOrgs = false,
+  showClerkAdmin = false,
+  activeSpace = null,
+  onSelectSpace,
+  onOpenGraphInSpace,
   selfClerkUserId,
   onOpenAgents,
   onOpenUsage,
@@ -34,11 +39,31 @@ export function Settings({
   onSectionChange: (next: SettingsSection) => void;
   canViewKeys: boolean;
   canViewAdmin: boolean;
+  canManageOrgs?: boolean;
+  showClerkAdmin?: boolean;
+  activeSpace?: string | null;
+  onSelectSpace?: (space: string | null) => void;
+  onOpenGraphInSpace?: (space: string) => void;
   selfClerkUserId?: string;
   onOpenAgents?: () => void;
   onOpenUsage?: () => void;
 }) {
   const { billingEnabled } = getRuntimeConfig();
+
+  // Token-mode or local-auth admins have no Clerk API-keys section; render Admin directly.
+  if (!canViewKeys && canViewAdmin) {
+    return (
+      <Admin
+        selfClerkUserId={selfClerkUserId}
+        canManageOrgs={canManageOrgs}
+        showClerkAdmin={showClerkAdmin}
+        activeSpace={activeSpace}
+        onSelectSpace={onSelectSpace}
+        onOpenGraphInSpace={onOpenGraphInSpace}
+      />
+    );
+  }
+
   const groups: NavGroup[] = [
     ...(canViewKeys
       ? [{
@@ -120,7 +145,14 @@ export function Settings({
         {active === "keys" ? (
           <ApiKeys onOpenAgents={onOpenAgents} />
         ) : (
-          <Admin selfClerkUserId={selfClerkUserId} />
+          <Admin
+            selfClerkUserId={selfClerkUserId}
+            canManageOrgs={canManageOrgs}
+            showClerkAdmin={showClerkAdmin}
+            activeSpace={activeSpace}
+            onSelectSpace={onSelectSpace}
+            onOpenGraphInSpace={onOpenGraphInSpace}
+          />
         )}
       </div>
     </div>

@@ -3103,6 +3103,7 @@ export class PgGraphStore implements GraphStore {
         lastAccessedAt: node.lastAccessedAt,
         degree,
         vitality,
+        ...(node.metadata && Object.keys(node.metadata).length > 0 ? { metadata: node.metadata } : {}),
       };
     });
   }
@@ -3147,7 +3148,7 @@ export class PgGraphStore implements GraphStore {
     if (uuidSeeds.length === 0 && slugSeeds.length === 0) return [];
 
     const seedResult = await this.pool.query(
-      `select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at
+      `select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at, n.metadata
        from node n
        where n.deleted_at is null
          and ($1 or n.owner_id = $2)
@@ -3197,7 +3198,7 @@ export class PgGraphStore implements GraphStore {
            from nbr_edges
            group by nbr_id
          )
-         select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at
+         select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at, n.metadata
          from best_nbr b
          join node n on n.id = b.nbr_id
          where n.deleted_at is null and ($2 or n.owner_id = $3)
@@ -3335,7 +3336,7 @@ export class PgGraphStore implements GraphStore {
       ),
       this.pool.query(
         `with live_nodes as (
-           select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at
+           select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at, n.metadata
            from node n
            where n.deleted_at is null and ($1 or n.owner_id = $2)
          ),
@@ -3435,7 +3436,7 @@ export class PgGraphStore implements GraphStore {
            union
            select id from review_orphans
          )
-         select ln.id, ln.type, ln.slug, ln.title, ln.updated_at, ln.access_count, ln.last_accessed_at,
+         select ln.id, ln.type, ln.slug, ln.title, ln.updated_at, ln.access_count, ln.last_accessed_at, ln.metadata,
                 coalesce(d.degree, 0) as degree
          from candidate_ids c
          join live_nodes ln on ln.id = c.id
@@ -3542,7 +3543,7 @@ export class PgGraphStore implements GraphStore {
     const fetchCap = Math.min(60, limit * 3);
 
     const result = await this.pool.query(
-      `select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at,
+      `select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at, n.metadata,
               case
                 when lower(n.title) = lower($3) or lower(n.slug) = lower($3) then 0
                 when n.title ilike $4 escape '\\' or n.slug ilike $4 escape '\\' then 1
@@ -5791,6 +5792,7 @@ const CITED_TEXT_SQL = `(select string_agg(tu.text, E'\\n') from annotation a jo
 const SAME_FACT_MAX_DISTANCE = 0.35;
 
 function mapLightweightNode(row: Record<string, unknown>): LightweightVitalityNode {
+  const metadata = row.metadata !== undefined && row.metadata !== null ? asRecord(row.metadata) : undefined;
   return {
     id: String(row.id),
     type: row.type as GraphNode["type"],
@@ -5801,6 +5803,7 @@ function mapLightweightNode(row: Record<string, unknown>): LightweightVitalityNo
     lastAccessedAt: row.last_accessed_at === null || row.last_accessed_at === undefined
       ? null
       : toIso(row.last_accessed_at),
+    ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
   };
 }
 

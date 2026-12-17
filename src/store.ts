@@ -1817,6 +1817,7 @@ export class InMemoryGraphStore implements GraphStore {
         lastAccessedAt: node.lastAccessedAt,
         degree: deg,
         vitality,
+        ...(node.metadata && Object.keys(node.metadata).length > 0 ? { metadata: node.metadata } : {}),
       };
     };
 

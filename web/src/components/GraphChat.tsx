@@ -11,10 +11,14 @@ import {
 } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { ArrowUp, ChevronRight, ExternalLink, FileText, Sparkles, Square, X } from "lucide-react";
+import { ArrowUp, ChevronRight, ExternalLink, FileText, SlidersHorizontal, Sparkles, Square, X } from "lucide-react";
 import { ResizeHandle, type ResizableProps } from "@astryxdesign/core/Resizable";
 import { Theme } from "@astryxdesign/core/theme";
 import { formatWhen, typeColor } from "@/lib/viz";
+import {
+  formatMetadataFilterSummary,
+  parseMetadataFilterInput,
+} from "@/lib/metadataFilter";
 import {
   PlanLimitClientError,
   notifyBillingUpdated,
@@ -740,6 +744,9 @@ export function GraphChat({
   lastWritten,
   turns: controlledTurns,
   onTurnsChange,
+  metadataFilter,
+  metadataFilterInput,
+  onMetadataFilterInputChange,
 }: {
   onHighlights: (highlights: ChatHighlights) => void;
   onFocusNode: (nodeId: string) => void;
@@ -772,12 +779,56 @@ export function GraphChat({
   /** Optional lifted thread state so closing and reopening preserves the conversation. */
   turns?: ChatTurn[];
   onTurnsChange?: Dispatch<SetStateAction<ChatTurn[]>>;
+  /** Optional active metadata filter forwarded to POST /v1/graph-chat. */
+  metadataFilter?: Record<string, unknown> | null;
+  /** Optional raw metadata filter input string synced with GraphView. */
+  metadataFilterInput?: string;
+  /** Optional callback to update the raw metadata filter string from inside Graph Chat. */
+  onMetadataFilterInputChange?: (value: string) => void;
 }) {
   const [internalTurns, setInternalTurns] = useState<ChatTurn[]>([]);
   const turns = controlledTurns ?? internalTurns;
   const setTurns = onTurnsChange ?? setInternalTurns;
   const [question, setQuestion] = useState("");
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const isControlledFilter = onMetadataFilterInputChange !== undefined;
+  const [localFilterInput, setLocalFilterInput] = useState("");
+  const [localClearedProp, setLocalClearedProp] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const rawFilterInput = isControlledFilter ? (metadataFilterInput ?? "") : localFilterInput;
+  const parsedFilter = useMemo(() => parseMetadataFilterInput(rawFilterInput), [rawFilterInput]);
+  const activeMetadataFilter = useMemo<Record<string, unknown> | null>(() => {
+    if (isControlledFilter) {
+      if (rawFilterInput.trim().length > 0) return parsedFilter.filter;
+      return metadataFilter ?? null;
+    }
+    if (rawFilterInput.trim().length > 0) return parsedFilter.filter;
+    return localClearedProp ? null : (metadataFilter ?? null);
+  }, [isControlledFilter, rawFilterInput, parsedFilter.filter, metadataFilter, localClearedProp]);
+  const activeFilterSummary = useMemo(
+    () => formatMetadataFilterSummary(activeMetadataFilter),
+    [activeMetadataFilter],
+  );
+  const updateFilterInput = useCallback(
+    (next: string) => {
+      if (onMetadataFilterInputChange) {
+        onMetadataFilterInputChange(next);
+      } else {
+        setLocalFilterInput(next);
+        setLocalClearedProp(next.trim().length === 0);
+      }
+    },
+    [onMetadataFilterInputChange],
+  );
+  const clearFilter = useCallback(() => {
+    if (onMetadataFilterInputChange) {
+      onMetadataFilterInputChange("");
+    } else {
+      setLocalFilterInput("");
+      setLocalClearedProp(true);
+    }
+    setFilterOpen(false);
+  }, [onMetadataFilterInputChange]);
   const abortRef = useRef<AbortController | null>(null);
   const runningTurnIdRef = useRef<string | null>(null);
   const replayTurnIdRef = useRef<string | null>(null);
@@ -975,7 +1026,12 @@ export function GraphChat({
     let sawDone = false;
     let expandedNodes = 0;
     try {
-      for await (const event of streamGraphChat(query, controller.signal, history)) {
+      for await (const event of streamGraphChat(
+        query,
+        controller.signal,
+        history,
+        activeMetadataFilter ? { metadata: activeMetadataFilter } : undefined,
+      )) {
         switch (event.type) {
           case "start":
             break;
@@ -1179,7 +1235,7 @@ export function GraphChat({
         finish: turn.finish ?? (controller.signal.aborted ? "stopped" : null),
       }));
     }
-  }, [question, running, begin, push, onPacked, reportNodesSeen, setTurns, updateTurn]);
+  }, [question, running, begin, push, onPacked, reportNodesSeen, setTurns, updateTurn, activeMetadataFilter]);
 
   return (
     <div className={`chat ${dark ? "dark" : ""}`}>
@@ -1200,6 +1256,17 @@ export function GraphChat({
       <header className="chat-head">
         <span className="chat-orb" data-busy={busy || undefined} aria-hidden />
         <h2 className="chat-title">Ask your memory</h2>
+        <button
+          type="button"
+          className="chat-ghost chat-icon"
+          data-active={activeMetadataFilter || filterOpen ? "" : undefined}
+          aria-expanded={filterOpen}
+          aria-label="Filter chat by metadata"
+          title="Filter retrieval by metadata (e.g. project=billing)"
+          onClick={() => setFilterOpen((open) => !open)}
+        >
+          <SlidersHorizontal size={14} aria-hidden />
+        </button>
         {turns.length > 0 ? (
           <button type="button" className="chat-ghost" onClick={reset}>
             New chat
@@ -1333,6 +1400,59 @@ export function GraphChat({
           </div>
         )}
       </div>
+
+      {activeMetadataFilter || filterOpen || parsedFilter.error ? (
+        <div className="chat-filter-bar">
+          {activeMetadataFilter ? (
+            <span className="chat-filter-pill" title={`Metadata: ${activeFilterSummary}`}>
+              <button
+                type="button"
+                className="chat-filter-pill-btn"
+                onClick={() => setFilterOpen(true)}
+              >
+                <span className="chat-filter-pill-label">Metadata:</span>
+                <span className="chat-filter-pill-val">{activeFilterSummary}</span>
+              </button>
+              <button
+                type="button"
+                className="chat-filter-pill-clear"
+                aria-label="Clear chat metadata filter"
+                onClick={clearFilter}
+              >
+                <X size={11} aria-hidden />
+              </button>
+            </span>
+          ) : null}
+          {filterOpen || parsedFilter.error ? (
+            <div className="chat-filter-row">
+              <input
+                type="text"
+                value={rawFilterInput}
+                onChange={(event) => updateFilterInput(event.target.value)}
+                placeholder="project=billing, env=prod or JSON"
+                aria-label="Chat metadata filter"
+                data-invalid={parsedFilter.error ? "" : undefined}
+                className="chat-filter-input"
+              />
+              {rawFilterInput ? (
+                <button
+                  type="button"
+                  className="chat-ghost chat-icon"
+                  aria-label="Clear filter input"
+                  onClick={clearFilter}
+                >
+                  <X size={13} aria-hidden />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {parsedFilter.error ? (
+            <p className="chat-filter-err" role="alert">
+              {parsedFilter.error}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="chat-compose">
         <Composer

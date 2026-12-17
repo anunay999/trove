@@ -9,13 +9,16 @@ import {
   GitFork,
   Plug,
   Sparkles,
+  Upload,
   X,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConnectAgentsGrid } from "@/components/bencho/ConnectAgentsGrid";
 import { TopicDigestViewer } from "@/components/TopicDigestViewer";
+import { UploadDocumentModal } from "@/components/UploadDocumentModal";
 import { RollingNumber } from "@/components/StatTile";
 import { formatWhen } from "@/lib/viz";
+import { formatSpaceDisplay } from "@/lib/spaceState";
 import {
   fetchBriefing,
   fetchTopicBrief,
@@ -59,29 +62,37 @@ function syncBriefUrl(slug: string | null): void {
 
 function buildCuratePrompt(input: {
   scope: OverviewScope;
+  activeSpace?: string | null;
   issueCount: number;
   topicTitle?: string;
   topicSlug?: string;
   focusTitle?: string;
   focusTag?: string;
 }): string {
-  const spaceNote = input.scope === "team" ? "our team Trove memory" : "my Trove memory";
+  const spaceNote = input.activeSpace
+    ? `the "${input.activeSpace}" Trove graph`
+    : input.scope === "team"
+      ? "our team Trove memory"
+      : "my Trove memory";
+  const mcpTarget = input.activeSpace
+    ? `${MCP_URL}?space=${encodeURIComponent(input.activeSpace)}`
+    : MCP_URL;
   if (input.focusTitle) {
     return (
-      `Fix the "${input.focusTitle}" note (${input.focusTag ?? "needs review"}) in ${spaceNote} (${MCP_URL}).\n\n` +
+      `Fix the "${input.focusTitle}" note (${input.focusTag ?? "needs review"}) in ${spaceNote} (${mcpTarget}).\n\n` +
       `Run /mcp__trove__trove-curate (or follow ${CURATE_SKILL_URL}) to resolve conflicts, link missing sources, and retire outdated duplicates cleanly.`
     );
   }
   if (input.topicTitle && input.topicSlug) {
     return (
-      `Review and tidy the "${input.topicTitle}" topic (${input.topicSlug}) in ${spaceNote} (${MCP_URL}).\n\n` +
+      `Review and tidy the "${input.topicTitle}" topic (${input.topicSlug}) in ${spaceNote} (${mcpTarget}).\n\n` +
       `Run /mcp__trove__trove-curate (or follow ${CURATE_SKILL_URL}) to resolve open issues, link supporting sources, and keep the digest current.`
     );
   }
   const summary =
     input.issueCount > 0
-      ? `There ${input.issueCount === 1 ? "is 1 issue" : `are ${input.issueCount} issues`} that need attention in ${spaceNote} (${MCP_URL}).`
-      : `Run a quick memory health check across ${spaceNote} (${MCP_URL}).`;
+      ? `There ${input.issueCount === 1 ? "is 1 issue" : `are ${input.issueCount} issues`} that need attention in ${spaceNote} (${mcpTarget}).`
+      : `Run a quick memory health check across ${spaceNote} (${mcpTarget}).`;
   return (
     `${summary}\n\n` +
     `Run /mcp__trove__trove-curate (or follow ${CURATE_SKILL_URL}) to resolve conflicts, merge duplicates, and add missing sources.`
@@ -100,6 +111,10 @@ async function copyText(text: string): Promise<boolean> {
 export function Overview({
   stats,
   scope = "mine",
+  activeSpace = null,
+  canUpload = false,
+  uploadTargetSpace,
+  onUploaded,
   onScopeChange,
   onOpenGraph,
   onExploreInGraph,
@@ -109,6 +124,13 @@ export function Overview({
   stats: Stats | null;
   dark: boolean;
   scope?: OverviewScope;
+  activeSpace?: string | null;
+  /** True when caller has write/ingest permission (graph:write, graph:admin, or disabled local auth). */
+  canUpload?: boolean;
+  /** Explicit X-Trove-Space header override for uploads (null for pinned keys or default space). */
+  uploadTargetSpace?: string | null;
+  /** Refresh stats/counts after a document upload succeeds. */
+  onUploaded?: () => void;
   /** Set only for team members; without it the scope control is hidden. */
   onScopeChange?: (scope: OverviewScope) => void;
   onOpenGraph?: () => void;
@@ -116,7 +138,19 @@ export function Overview({
   onOpenAgents?: () => void;
   onOpenUsage?: () => void;
 }) {
-  if (stats && stats.totals.nodes === 0 && scope === "team") {
+  const [uploadOpen, setUploadOpen] = useState(false);
+
+  const uploadModal = canUpload ? (
+    <UploadDocumentModal
+      open={uploadOpen}
+      onClose={() => setUploadOpen(false)}
+      targetSpace={uploadTargetSpace}
+      targetLabel={activeSpace}
+      onUploaded={() => onUploaded?.()}
+    />
+  ) : null;
+
+  if (stats && stats.totals.nodes === 0 && scope === "team" && !activeSpace) {
     return (
       <div className="flex flex-col">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-6">
@@ -127,6 +161,16 @@ export function Overview({
             {onScopeChange ? <ScopeSwitch scope={scope} onChange={onScopeChange} /> : null}
           </div>
           <div className="flex items-center gap-2">
+            {canUpload ? (
+              <button
+                type="button"
+                onClick={() => setUploadOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-3 text-[12.5px] font-medium text-foreground transition-colors hover:border-foreground/30"
+              >
+                <Upload className="size-3.5 text-muted-foreground" aria-hidden />
+                Upload
+              </button>
+            ) : null}
             {onOpenAgents ? (
               <button
                 type="button"
@@ -145,20 +189,26 @@ export function Overview({
             Tell your agent to save a note to the team, or ask it which of your memories to share.
           </p>
         </div>
+        {uploadModal}
       </div>
     );
   }
 
   return (
-    <OverviewBody
-      stats={stats}
-      scope={scope}
-      onScopeChange={onScopeChange}
-      onOpenGraph={onOpenGraph}
-      onExploreInGraph={onExploreInGraph}
-      onOpenAgents={onOpenAgents}
-      onOpenUsage={onOpenUsage}
-    />
+    <>
+      <OverviewBody
+        stats={stats}
+        scope={scope}
+        activeSpace={activeSpace}
+        onOpenUpload={canUpload ? () => setUploadOpen(true) : undefined}
+        onScopeChange={onScopeChange}
+        onOpenGraph={onOpenGraph}
+        onExploreInGraph={onExploreInGraph}
+        onOpenAgents={onOpenAgents}
+        onOpenUsage={onOpenUsage}
+      />
+      {uploadModal}
+    </>
   );
 }
 
@@ -283,6 +333,8 @@ function SectionHeader({
 function OverviewBody({
   stats,
   scope,
+  activeSpace = null,
+  onOpenUpload,
   onScopeChange,
   onOpenGraph,
   onExploreInGraph,
@@ -291,19 +343,30 @@ function OverviewBody({
 }: {
   stats: Stats | null;
   scope: OverviewScope;
+  activeSpace?: string | null;
+  onOpenUpload?: () => void;
   onScopeChange?: (scope: OverviewScope) => void;
   onOpenGraph?: () => void;
   onExploreInGraph?: (nodeId: string) => void;
   onOpenAgents?: () => void;
   onOpenUsage?: () => void;
 }) {
-  const [briefing, setBriefing] = useState<MorningBriefing | null>(null);
+  const [briefingState, setBriefingState] = useState<{
+    key: string;
+    data: MorningBriefing | null;
+  } | null>(null);
+  const spaceKey = activeSpace ?? "";
+  const briefingKey = `${spaceKey}::${scope}`;
+  const briefing = briefingState?.key === briefingKey ? briefingState.data : null;
+
   const [slugState, setSlugState] = useState<{
     scope: OverviewScope;
+    space: string;
     slug: string | null;
     nonce: number;
   }>(() => ({
     scope,
+    space: spaceKey,
     slug: briefSlugFromSearch(window.location.search),
     nonce: 0,
   }));
@@ -317,11 +380,11 @@ function OverviewBody({
   const [installCopied, setInstallCopied] = useState(false);
 
   const selectedSlug =
-    slugState.scope === scope
+    slugState.scope === scope && slugState.space === spaceKey
       ? slugState.slug
       : briefSlugFromSearch(window.location.search);
   const briefRequestKey = selectedSlug
-    ? `${scope}:${selectedSlug}:${slugState.nonce}`
+    ? `${spaceKey}:${scope}:${selectedSlug}:${slugState.nonce}`
     : null;
 
   const hasStats = stats !== null;
@@ -332,29 +395,29 @@ function OverviewBody({
   useEffect(() => {
     const onPop = () => {
       const next = briefSlugFromSearch(window.location.search);
-      setSlugState((prev) => ({ scope, slug: next, nonce: prev.nonce + 1 }));
+      setSlugState((prev) => ({ scope, space: spaceKey, slug: next, nonce: prev.nonce + 1 }));
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [scope]);
+  }, [scope, spaceKey]);
 
-  // Load Morning Briefing whenever scope or memory totals change.
+  // Load Morning Briefing whenever scope, active space, or memory totals change.
   useEffect(() => {
     if (!hasStats) return;
     let cancelled = false;
     void fetchBriefing(scope)
       .then((result) => {
-        if (!cancelled) setBriefing(result);
+        if (!cancelled) setBriefingState({ key: briefingKey, data: result });
       })
       .catch(() => {
-        if (!cancelled) setBriefing(null);
+        if (!cancelled) setBriefingState({ key: briefingKey, data: null });
       });
     return () => {
       cancelled = true;
     };
-  }, [scope, hasStats, statsNodes, statsEvents]);
+  }, [scope, briefingKey, hasStats, statsNodes, statsEvents]);
 
-  // Fetch the selected topic digest whenever selectedSlug or scope changes.
+  // Fetch the selected topic digest whenever selectedSlug, scope, or space changes.
   useEffect(() => {
     if (!selectedSlug || !briefRequestKey) return;
     let cancelled = false;
@@ -391,16 +454,16 @@ function OverviewBody({
 
   const openTopicBrief = useCallback(
     (slug: string) => {
-      setSlugState((prev) => ({ scope, slug, nonce: prev.nonce + 1 }));
+      setSlugState((prev) => ({ scope, space: spaceKey, slug, nonce: prev.nonce + 1 }));
       syncBriefUrl(slug);
     },
-    [scope],
+    [scope, spaceKey],
   );
 
   const closeTopicBrief = useCallback(() => {
-    setSlugState((prev) => ({ scope, slug: null, nonce: prev.nonce + 1 }));
+    setSlugState((prev) => ({ scope, space: spaceKey, slug: null, nonce: prev.nonce + 1 }));
     syncBriefUrl(null);
-  }, [scope]);
+  }, [scope, spaceKey]);
 
   const handleExploreInGraph = useCallback(
     (nodeId: string) => {
@@ -479,7 +542,9 @@ function OverviewBody({
   const headline =
     briefing?.headline ??
     (stats.totals.nodes === 0
-      ? "Your memory is empty — save your first note from any connected agent."
+      ? activeSpace
+        ? `No memories in ${formatSpaceDisplay(activeSpace)} yet — upload a document or connect an agent.`
+        : "Your memory is empty — save your first note from any connected agent."
       : issueCount > 0
         ? `${stats.totals.nodes} memories saved · ${issueCount} ${issueCount === 1 ? "needs" : "need"} a quick fix`
         : `Everything looks clean · ${activeCount} memories active`);
@@ -487,7 +552,7 @@ function OverviewBody({
   const handleGlobalClaudeFix = () => {
     void triggerClaudePrompt(
       "global",
-      buildCuratePrompt({ scope, issueCount }),
+      buildCuratePrompt({ scope, activeSpace, issueCount }),
       "Copied — paste in Claude Code (or run /mcp__trove__trove-curate)",
     );
   };
@@ -499,9 +564,19 @@ function OverviewBody({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="font-display text-[22px] font-medium leading-tight tracking-[-0.03em] text-foreground">
-              {scope === "team" ? "Team memory" : "Your memory"}
+              {activeSpace
+                ? formatSpaceDisplay(activeSpace)
+                : scope === "team"
+                  ? "Team memory"
+                  : "Your memory"}
             </h1>
-            {onScopeChange ? <ScopeSwitch scope={scope} onChange={onScopeChange} /> : null}
+            {activeSpace ? (
+              <span className="rounded-md border border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 px-2 py-0.5 font-mono text-[10.5px] uppercase tracking-[0.06em] text-[var(--cta-bg)]">
+                isolated graph
+              </span>
+            ) : onScopeChange ? (
+              <ScopeSwitch scope={scope} onChange={onScopeChange} />
+            ) : null}
           </div>
           <p className="mt-1.5 text-[13.5px] leading-snug text-muted-foreground">
             {headline}
@@ -509,6 +584,17 @@ function OverviewBody({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenUpload ? (
+            <button
+              type="button"
+              onClick={onOpenUpload}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-3 text-[12.5px] font-medium text-foreground transition-colors hover:border-foreground/30"
+            >
+              <Upload className="size-3.5 text-muted-foreground" aria-hidden />
+              Upload
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={handleGlobalClaudeFix}
@@ -664,6 +750,7 @@ function OverviewBody({
                             itemKey,
                             buildCuratePrompt({
                               scope,
+                              activeSpace,
                               issueCount,
                               focusTitle: item.title,
                               focusTag: tag,

@@ -661,6 +661,110 @@
   font-size: 11px;
 }
 
+/* ── Metadata filter bar ────────────────────────────────────────────── */
+
+.chat-ghost[data-active] {
+  color: var(--c-sig);
+  background: color-mix(in srgb, var(--c-sig) 12%, transparent);
+}
+.chat-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--c-line);
+  background: color-mix(in srgb, var(--c-raise) 55%, var(--background));
+}
+.chat-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  align-self: flex-start;
+  padding: 3px 6px 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--c-sig) 40%, var(--c-line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-sig) 10%, transparent);
+  color: var(--c-ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.chat-filter-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.chat-filter-pill-label {
+  color: var(--c-sig);
+  flex: none;
+}
+.chat-filter-pill-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-filter-pill-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-dim);
+  cursor: pointer;
+  flex: none;
+  transition: background 120ms, color 120ms;
+}
+.chat-filter-pill-clear:hover {
+  background: color-mix(in srgb, var(--c-ink) 12%, transparent);
+  color: var(--c-ink);
+}
+.chat-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-filter-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--c-line);
+  border-radius: 7px;
+  background: var(--background);
+  color: var(--c-ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 140ms;
+}
+.chat-filter-input::placeholder {
+  color: var(--c-dim);
+}
+.chat-filter-input:focus {
+  border-color: color-mix(in srgb, var(--c-sig) 55%, var(--c-line));
+}
+.chat-filter-input[data-invalid] {
+  border-color: color-mix(in srgb, var(--destructive) 65%, var(--c-line));
+}
+.chat-filter-err {
+  margin: 0;
+  color: var(--destructive);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chat *,
   .hud * {

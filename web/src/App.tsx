@@ -16,10 +16,18 @@ import { WaitlistGate } from "@/pages/WaitlistGate";
 import { Gauge, KeyRound, ShieldCheck } from "lucide-react";
 import { motion } from "motion/react";
 import { AuthControls, type AccountMenuItem } from "@/components/AuthControls";
+import { GraphSpaceSwitcher } from "@/components/GraphSpaceSwitcher";
 import { TeamSwitcher } from "@/components/TeamSwitcher";
 import { LoginDrawer } from "@/components/LoginDrawer";
 import { QuotaBanner } from "@/components/QuotaBanner";
 import { UserSwitcher, switchToUser, userLabel } from "@/components/UserSwitcher";
+import {
+  getActiveSpace,
+  setActiveSpace,
+  subscribeActiveSpace,
+  syncActiveSpaceFromUrl,
+  writeSpaceToSearch,
+} from "@/lib/spaceState";
 import {
   fetchGraph,
   fetchMe,
@@ -83,6 +91,16 @@ function searchWithoutOverviewParams(search: string): string {
   return next ? `?${next}` : "";
 }
 
+function searchWithoutGraphParams(search: string): string {
+  const params = new URLSearchParams(search);
+  params.delete("scope");
+  params.delete("brief");
+  params.delete("node");
+  params.delete("receipt");
+  const next = params.toString();
+  return next ? `?${next}` : "";
+}
+
 function nodeIdFromSearch(search: string): string | null {
   const raw = new URLSearchParams(search).get("node")?.trim();
   return raw ? raw : null;
@@ -118,18 +136,17 @@ export default function App() {
   // carries the reason across so the switcher is not silently inert.
   const [error, setError] = useState<string | null>(() => takeImpersonationBounce());
   const [me, setMe] = useState<Me | null>(null);
+  const [activeSpace, setActiveSpaceState] = useState<string | null>(() => getActiveSpace());
+  useEffect(() => subscribeActiveSpace(setActiveSpaceState), []);
   // Whose memories each page shows. Overview has no "all": its rollups are per space.
   const [overviewScope, setOverviewScope] = useState<Exclude<Scope, "all">>(() =>
     overviewScopeFromSearch(window.location.search),
   );
   const [graphScope, setGraphScope] = useState<Scope>("mine");
-  // A key-only dashboard never gets `me` (that is the Clerk session's answer), so the mount probe's team flag stands in.
+  // Fallback team flag when /v1/me resolved on mount before Clerk session settled.
   const [probedTeam, setProbedTeam] = useState(false);
-  const hasTeam = !!(me?.hasTeam ?? probedTeam);
-  // Agents reads lint from the same stats, and that is always your own graph.
-  const statsScope = hasTeam && (tab === "overview" || tab === "usage") ? overviewScope : "mine";
-  const snapshotScope = hasTeam ? graphScope : "mine";
   const [signedIn, setSignedIn] = useState(false);
+  const signedInRef = useRef(false);
   const [drawer, setDrawer] = useState<{ open: boolean; mode: "sign-in" | "sign-up"; email?: string }>({ open: false, mode: "sign-in" });
   /**
    * What a signed-out visitor sees on the app host.
@@ -161,47 +178,111 @@ export default function App() {
   // With Clerk enabled, a stored API key no longer auto-opens the dashboard —
   // the landing is the front door; the key path is an explicit choice.
   const [tokenDashboard, setTokenDashboard] = useState(false);
+  const [hasApiToken, setHasApiToken] = useState(() => !!window.localStorage.getItem("trove_token"));
 
   useEffect(() => {
     document.documentElement.classList.add("dark");
     window.localStorage.removeItem("trove_theme");
   }, []);
 
-  // /v1/me is where the API says whether it wants a credential at all. A local
-  // or demo server started with auth off answers mode "disabled" to anyone, and
-  // then parking on the connect form asks for a key that server would ignore —
-  // which is how the dashboard managed to render with no tab row at all. A
-  // Clerk session change is not the only way to learn this, so ask once at
-  // mount, on every path. Kept apart from `me`: this is the server's mode, not
-  // the caller's identity, and it must never race the session's own answer.
+  // /v1/me reports auth mode, identity, admin/org permissions, and pinned space
+  // metadata (ignoring X-Trove-Space so stale space selections never break auth).
   const [authDisabled, setAuthDisabled] = useState(false);
+  const authDisabledRef = useRef(false);
   const [authProbed, setAuthProbed] = useState(false);
+  const meSeq = useRef(0);
+
+  const applyMeResult = useCallback((result: Me) => {
+    const disabled = result.mode === "disabled";
+    authDisabledRef.current = disabled;
+    setAuthDisabled(disabled);
+    setProbedTeam(!!result.hasTeam);
+    setMe(result);
+    // Pinned keys are locked server-side and non-admins cannot target spaces;
+    // drop any stale localStorage space so data requests never send a bogus header.
+    if ((result.pinnedSpaceId || !result.canManageOrgs) && getActiveSpace() !== null) {
+      setActiveSpace(null, { syncUrl: true });
+    }
+  }, []);
+
+  const refreshMe = useCallback(async (): Promise<Me | null> => {
+    const seq = (meSeq.current += 1);
+    try {
+      const result = await fetchMe();
+      if (seq !== meSeq.current) return null;
+      applyMeResult(result);
+      return result;
+    } catch {
+      if (seq === meSeq.current && !signedInRef.current) {
+        setMe(null);
+      }
+      return null;
+    }
+  }, [applyMeResult]);
+
   useEffect(() => {
     let live = true;
+    const seq = (meSeq.current += 1);
     void fetchMe()
       .then((result) => {
-        if (!live) return;
-        setAuthDisabled(result.mode === "disabled");
-        setProbedTeam(!!result.hasTeam);
+        if (!live || seq !== meSeq.current) return;
+        applyMeResult(result);
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (live && seq === meSeq.current && !signedInRef.current) {
+          setMe(null);
+        }
+      })
       .finally(() => {
         if (live) setAuthProbed(true);
       });
     return () => {
       live = false;
     };
-  }, []);
+  }, [applyMeResult]);
 
-  const hasApiToken = !!window.localStorage.getItem("trove_token");
+  const identity = me?.identity ?? null;
+  const impersonating = me?.impersonating ?? null;
+  const pinnedSpaceSlug = me?.pinnedSpaceId && me?.spaceSlug ? me.spaceSlug : null;
+  const isWaitlisted = signedIn && identity != null && identity.status !== "active";
+  const activeIdentityAdmin = identity?.role === "admin" && identity.status === "active";
+  const showClerkAdmin = Boolean(clerkEnabled && signedIn && activeIdentityAdmin && !impersonating);
+  const canManageOrgs = !impersonating && !isWaitlisted && Boolean(me?.canManageOrgs);
+  const isAdmin =
+    !impersonating &&
+    !isWaitlisted &&
+    Boolean(me?.isAdmin || me?.canManageOrgs || activeIdentityAdmin);
+  const canUpload =
+    !isWaitlisted &&
+    (authDisabled ||
+      me?.mode === "disabled" ||
+      Boolean(
+        me?.scopes.some(
+          (scope) =>
+            scope === "graph:write" ||
+            scope === "graph:write:ingest" ||
+            scope === "graph:admin",
+        ),
+      ));
+
+  // Effective isolated space displayed across Overview, GraphView, Usage, and Agents.
+  // Pinned keys don't need X-Trove-Space (server pins them); admin switcher sends activeSpace.
+  const requestSpace = pinnedSpaceSlug ? null : (canManageOrgs ? activeSpace : null);
+  const effectiveSpace = pinnedSpaceSlug ?? requestSpace;
+  const hasTeam = !!(me?.hasTeam ?? probedTeam);
+  const showTeamScope = hasTeam && !effectiveSpace;
+  // Agents reads lint from the same stats, and that is always your own graph.
+  const statsScope = showTeamScope && (tab === "overview" || tab === "usage") ? overviewScope : "mine";
+  const snapshotScope = showTeamScope ? graphScope : "mine";
+
   const tokenMode = !signedIn && hasApiToken && (tokenDashboard || !clerkEnabled);
-  const canLoad = signedIn || tokenMode || authDisabled;
+  const canLoad = signedIn || authDisabled || (tokenMode && authProbed);
 
   /**
    * Decoupled, route-scoped loaders with independent sequence guards:
    * - Never fire guaranteed 401s before auth is settled (e.g. anonymous / bot visits).
    * - Only fetch /v1/graph when the Graph tab is active, and only fetch /v1/stats
-   *   when Overview or Agents is active. Changing one scope never refetches the other.
+   *   when Overview, Agents, or Usage is active. Changing one scope never refetches the other.
    */
   const statsSeq = useRef(0);
   const graphSeq = useRef(0);
@@ -210,7 +291,7 @@ export default function App() {
     setError(null);
     setStatsLoading(true);
     try {
-      const statsResult = await fetchStats(statsScope);
+      const statsResult = await fetchStats(statsScope, requestSpace);
       if (seq !== statsSeq.current) return;
       setStats(statsResult);
     } catch (cause) {
@@ -219,7 +300,7 @@ export default function App() {
     } finally {
       if (seq === statsSeq.current) setStatsLoading(false);
     }
-  }, [statsScope]);
+  }, [statsScope, requestSpace]);
 
   const loadGraph = useCallback(async () => {
     const seq = (graphSeq.current += 1);
@@ -229,6 +310,7 @@ export default function App() {
       const graphResult = await fetchGraph(snapshotScope, {
         limit: 180,
         ...(focus ? { focus } : {}),
+        space: requestSpace,
       });
       if (seq !== graphSeq.current) return;
       setSnapshot(graphResult);
@@ -236,7 +318,7 @@ export default function App() {
       if (seq !== graphSeq.current) return;
       setError(cause instanceof Error ? cause.message : "Failed to load Trove graph.");
     }
-  }, [snapshotScope]);
+  }, [snapshotScope, requestSpace]);
 
   const load = useCallback(async () => {
     if (tab === "graph") {
@@ -256,29 +338,53 @@ export default function App() {
     if (tab === "graph") void loadGraph();
   }, [canLoad, tab, loadGraph]);
 
-  const onSessionChange = useCallback((isSignedIn: boolean, loaded: boolean) => {
-    setClerkLoaded(loaded);
-    setSignedIn(isSignedIn);
-    if (isSignedIn) {
-      setDrawer((current) => ({ ...current, open: false }));
-      void fetchMe().then(setMe).catch(() => setMe(null));
-    } else {
-      setMe(null);
-      // A "view as" choice belongs to the admin who made it, not to the
-      // browser. Once Clerk has settled on signed-out, drop it so the next
-      // person to sign in here starts in their own account. Gated on `loaded`
-      // because Clerk reports signed-out while it is still restoring.
-      if (loaded && getImpersonation()) setImpersonation(null);
-    }
-  }, []);
+  const onSessionChange = useCallback(
+    (isSignedIn: boolean, loaded: boolean) => {
+      const wasSignedIn = signedInRef.current;
+      signedInRef.current = isSignedIn;
+      setClerkLoaded(loaded);
+      setSignedIn(isSignedIn);
+      if (isSignedIn) {
+        setDrawer((current) => ({ ...current, open: false }));
+        void refreshMe();
+      } else if (wasSignedIn || (loaded && !window.localStorage.getItem("trove_token") && !authDisabledRef.current)) {
+        setMe(null);
+        // A "view as" or space choice belongs to the admin who made it, not to the
+        // browser. Once Clerk has settled on signed-out, drop it so the next
+        // person to sign in here starts clean.
+        if (loaded) {
+          if (getImpersonation()) setImpersonation(null);
+          if (getActiveSpace()) setActiveSpace(null, { syncUrl: false });
+        }
+      }
+    },
+    [refreshMe],
+  );
 
-  const identity = me?.identity ?? null;
-  const impersonating = me?.impersonating ?? null;
-  // A layout belongs to the graph it describes, and viewing as someone else is
-  // a different graph again.
+  // Sync persisted localStorage space into URL when an admin opens the app without ?space=.
+  useEffect(() => {
+    if (!canManageOrgs || pinnedSpaceSlug || !activeSpace) return;
+    const nextSearch = writeSpaceToSearch(window.location.search, activeSpace);
+    if (nextSearch !== window.location.search) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${nextSearch}${window.location.hash}`,
+      );
+    }
+  }, [canManageOrgs, pinnedSpaceSlug, activeSpace]);
+
+  // A layout belongs to the graph it describes, and viewing as someone else or
+  // switching to an isolated graph space is a different graph again.
   const layoutOwner = layoutOwnerKey(identity, impersonating);
-  const isWaitlisted = signedIn && identity != null && identity.status !== "active";
-  const isAdmin = identity?.role === "admin" && identity.status === "active";
+  const graphLayoutOwner = (() => {
+    const base = layoutOwner ?? (effectiveSpace ? "space" : null);
+    if (!base) return null;
+    const withSpace = effectiveSpace ? `${base}~space:${effectiveSpace}` : base;
+    return snapshotScope !== "mine" ? `${withSpace}~${snapshotScope}` : withSpace;
+  })();
+  const graphKey = `${effectiveSpace ?? "default"}::${snapshotScope}`;
+
   const dashboardReady = !error && (signedIn ? !isWaitlisted : tokenMode || authDisabled);
   const clerkSettling = clerkEnabled && !clerkLoaded;
   const showLanding = isFrontDoor;
@@ -294,21 +400,28 @@ export default function App() {
 
   const disconnectKey = useCallback(() => {
     window.localStorage.removeItem("trove_token");
+    setHasApiToken(false);
     clearLayout();
     setImpersonation(null);
+    setActiveSpace(null, { syncUrl: true });
     setTokenDashboard(false);
-    setSignedOutView(defaultSignedOutView(clerkEnabled));
+    // Land on the token connect form so switching between admin & pinned keys is one step.
+    setSignedOutView("connect");
+    if (!authDisabledRef.current) setMe(null);
     setStats(null);
     setSnapshot(null);
     setError(null);
-  }, [clerkEnabled]);
+  }, []);
 
   const hasAccountSettings = signedIn && identity?.status === "active";
-  const allTabs: Tab[] = hasAccountSettings
-    ? (isAdmin
-        ? ["overview", "graph", "agents", "usage", "keys", "settings", "admin"]
-        : ["overview", "graph", "agents", "usage", "keys", "settings"])
-    : ["overview", "graph", "agents", "usage"];
+  const allTabs: Tab[] = [
+    "overview",
+    "graph",
+    "agents",
+    "usage",
+    ...(hasAccountSettings ? (["keys", "settings"] as const) : []),
+    ...(isAdmin ? (["admin"] as const) : []),
+  ];
   // "View as" is a lens on another member's graph; account settings, billing,
   // API keys, and admin controls belong to your own account.
   const tabs: Tab[] = impersonating
@@ -316,7 +429,8 @@ export default function App() {
     : allTabs;
   const activeTab: Tab = tabs.includes(tab) ? tab : "overview";
   const accountMenu = clerkEnabled && !isFrontDoor && signedIn;
-  // Primary header destinations: Overview, Graph, Agents, Usage, and (when signed in) Settings.
+  // Primary header destinations: Overview, Graph, Agents, Usage, plus Settings (Clerk accounts)
+  // or Admin directly (token-mode / local-dev admins without Clerk).
   const navTabs: Array<{ id: Tab; label: string; active: boolean }> = [
     { id: "overview", label: "Overview", active: activeTab === "overview" },
     { id: "graph", label: "Graph", active: activeTab === "graph" },
@@ -324,43 +438,87 @@ export default function App() {
     { id: "usage", label: "Usage", active: activeTab === "usage" },
     ...(tabs.includes("keys")
       ? [{ id: "keys" as const, label: "Settings", active: isSettingsTab(activeTab) }]
-      : []),
+      : tabs.includes("admin")
+        ? [{ id: "admin" as const, label: "Admin", active: activeTab === "admin" }]
+        : []),
   ];
 
   // Clicking a tab is a navigation, not a state change: push it, so back and
   // forward walk the tabs instead of walking out of the app.
-  const selectTab = useCallback((next: Tab, hash = "") => {
-    setTab(next);
-    if (next === "graph") {
-      graphFocusNodeIdRef.current = null;
-      setGraphFocusNodeId(null);
-    }
-    const nextPath = pathForTab(next);
-    const nextSearch = next === "overview" || next === "usage"
-      ? (overviewScope === "team" ? "?scope=team" : "")
-      : searchWithoutOverviewParams(window.location.search);
-    if (
-      window.location.pathname !== nextPath
-      || window.location.search !== nextSearch
-      || window.location.hash !== hash
-    ) {
-      window.history.pushState(null, "", nextPath + nextSearch + hash);
-    }
-    if (hash) {
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    }
-  }, [overviewScope]);
+  const selectTab = useCallback(
+    (next: Tab, hash = "") => {
+      setTab(next);
+      if (next === "graph") {
+        graphFocusNodeIdRef.current = null;
+        setGraphFocusNodeId(null);
+      }
+      const nextPath = pathForTab(next);
+      const baseSearch =
+        next === "overview" || next === "usage"
+          ? (showTeamScope && overviewScope === "team" ? "?scope=team" : "")
+          : searchWithoutOverviewParams(window.location.search);
+      const nextSearch = writeSpaceToSearch(baseSearch, canManageOrgs ? activeSpace : null);
+      if (
+        window.location.pathname !== nextPath ||
+        window.location.search !== nextSearch ||
+        window.location.hash !== hash
+      ) {
+        window.history.pushState(null, "", nextPath + nextSearch + hash);
+      }
+      if (hash) {
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      }
+    },
+    [overviewScope, showTeamScope, canManageOrgs, activeSpace],
+  );
 
-  const exploreInGraph = useCallback((nodeId: string) => {
-    if (statsScope === "team" && hasTeam) setGraphScope("team");
-    graphFocusNodeIdRef.current = nodeId;
-    setGraphFocusNodeId(nodeId);
+  const handleSelectSpace = useCallback((next: string | null) => {
+    const cleanedSearch = searchWithoutGraphParams(window.location.search);
+    const normalized = setActiveSpace(next, { syncUrl: false });
+    const nextSearch = writeSpaceToSearch(cleanedSearch, normalized);
+    const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(window.history.state, "", nextUrl);
+    }
+    graphFocusNodeIdRef.current = null;
+    setGraphFocusNodeId(null);
+    setStats(null);
+    setSnapshot(null);
+    setError(null);
+  }, []);
+
+  const handleOpenGraphInSpace = useCallback((space: string) => {
+    const normalized = setActiveSpace(space, { syncUrl: false });
+    graphFocusNodeIdRef.current = null;
+    setGraphFocusNodeId(null);
+    setStats(null);
+    setSnapshot(null);
+    setError(null);
     setTab("graph");
-    const nextUrl = `/graph?node=${encodeURIComponent(nodeId)}`;
+    const nextSearch = writeSpaceToSearch("", normalized);
+    const nextUrl = `/graph${nextSearch}`;
     if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
       window.history.pushState(null, "", nextUrl);
     }
-  }, [statsScope, hasTeam]);
+  }, []);
+
+  const exploreInGraph = useCallback(
+    (nodeId: string) => {
+      if (statsScope === "team" && showTeamScope) setGraphScope("team");
+      graphFocusNodeIdRef.current = nodeId;
+      setGraphFocusNodeId(nodeId);
+      setTab("graph");
+      const params = new URLSearchParams();
+      params.set("node", nodeId);
+      if (canManageOrgs && activeSpace) params.set("space", activeSpace);
+      const nextUrl = `/graph?${params.toString()}`;
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        window.history.pushState(null, "", nextUrl);
+      }
+    },
+    [statsScope, showTeamScope, canManageOrgs, activeSpace],
+  );
 
   const accountMenuItems: AccountMenuItem[] = tabs.flatMap((candidate) => {
     const item = MENU_TABS[candidate];
@@ -389,6 +547,7 @@ export default function App() {
     const onPopState = () => {
       setTab(tabFromPath(window.location.pathname));
       setOverviewScope(overviewScopeFromSearch(window.location.search));
+      syncActiveSpaceFromUrl(window.location.search);
       const nextNode = nodeIdFromSearch(window.location.search);
       graphFocusNodeIdRef.current = nextNode;
       setGraphFocusNodeId(nextNode);
@@ -500,6 +659,15 @@ export default function App() {
                 allowOrgCreation={config.allowOrgCreation}
               />
             ) : null}
+            {dashboardReady && !showLanding && !impersonating ? (
+              <GraphSpaceSwitcher
+                canManageOrgs={canManageOrgs}
+                pinnedSpaceSlug={pinnedSpaceSlug}
+                activeSpace={activeSpace}
+                onSelectSpace={handleSelectSpace}
+                onManageOrgs={tabs.includes("admin") ? () => selectTab("admin") : undefined}
+              />
+            ) : null}
           </div>
           {dashboardReady && !showLanding && (
             <nav className="order-last -mx-6 flex w-[calc(100%+3rem)] items-center gap-1 overflow-x-auto px-6 py-1 [scrollbar-width:none] sm:order-none sm:mx-0 sm:w-auto sm:min-w-0 sm:shrink sm:justify-center sm:px-0 [&::-webkit-scrollbar]:hidden">
@@ -539,6 +707,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={disconnectKey}
+                title="Disconnect or switch API token"
                 className="h-7 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-[var(--muted)] hover:text-foreground"
               >
                 Disconnect
@@ -555,7 +724,7 @@ export default function App() {
                 <path d={GITHUB_PATH} />
               </svg>
             </a>
-            {isAdmin && identity && dashboardReady && (
+            {showClerkAdmin && identity && dashboardReady && (
               <UserSwitcher self={identity} impersonating={impersonating} />
             )}
             {/* The front door has no session of its own to show: Log in always goes to the app. */}
@@ -645,8 +814,13 @@ export default function App() {
         <div className="mx-auto mt-24 w-full max-w-sm rounded-xl border bg-card p-8 shadow-[0_30px_60px_-40px_var(--ice-deep)]">
           <h2 className="text-2xl font-medium tracking-[-0.025em]">Connect to Trove</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
-            Enter your API key to open the dashboard.
+            Enter a service token or space-pinned <code className="font-mono text-[12px]">trove_*</code> key to open the dashboard.
           </p>
+          {error ? (
+            <p className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive">
+              {error}
+            </p>
+          ) : null}
           <form
             className="mt-5 flex flex-col gap-3"
             onSubmit={(event) => {
@@ -654,11 +828,22 @@ export default function App() {
               const value = new FormData(event.currentTarget).get("token");
               if (typeof value === "string" && value.trim()) {
                 window.localStorage.setItem("trove_token", value.trim());
+                setHasApiToken(true);
+                setActiveSpace(null, { syncUrl: true });
                 setTokenDashboard(true);
-                // Without Clerk this stays on the key form, so a key the
-                // server refuses brings the form back instead of a bare 401.
-                setSignedOutView(defaultSignedOutView(clerkEnabled));
-                void load();
+                setError(null);
+                void refreshMe().then((resolved) => {
+                  if (resolved) {
+                    setSignedOutView(defaultSignedOutView(clerkEnabled));
+                    void load();
+                  } else {
+                    window.localStorage.removeItem("trove_token");
+                    setHasApiToken(false);
+                    setTokenDashboard(false);
+                    setSignedOutView("connect");
+                    setError("API key was rejected or the server is unreachable.");
+                  }
+                });
               }
             }}
           >
@@ -691,6 +876,15 @@ export default function App() {
           <p className="mt-2 font-mono text-[11px] text-muted-foreground">
             Is the Trove API running on :8787?
           </p>
+          {activeSpace ? (
+            <button
+              type="button"
+              onClick={() => handleSelectSpace(null)}
+              className="mt-4 h-8 rounded-md border bg-background px-3 text-[12.5px] font-medium text-foreground transition-colors hover:border-foreground/30"
+            >
+              Switch back to All / Default
+            </button>
+          ) : null}
         </div>
       ) : activeTab === "overview" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
@@ -698,9 +892,13 @@ export default function App() {
             stats={stats}
             dark={dark}
             scope={statsScope}
-            onScopeChange={hasTeam ? changeOverviewScope : undefined}
+            activeSpace={effectiveSpace}
+            canUpload={canUpload}
+            uploadTargetSpace={requestSpace}
+            onUploaded={() => void loadStats()}
+            onScopeChange={showTeamScope ? changeOverviewScope : undefined}
             onOpenGraph={() => {
-              if (statsScope === "team" && hasTeam) setGraphScope("team");
+              if (statsScope === "team" && showTeamScope) setGraphScope("team");
               selectTab("graph");
             }}
             onExploreInGraph={exploreInGraph}
@@ -712,12 +910,16 @@ export default function App() {
         <main className="min-h-0 flex-1">
           <Suspense fallback={<div className="h-full w-full" />}>
             <GraphView
-              key={snapshotScope}
+              key={graphKey}
               snapshot={snapshot}
               dark={dark}
-              layoutOwner={layoutOwner && snapshotScope !== "mine" ? `${layoutOwner}~${snapshotScope}` : layoutOwner}
+              layoutOwner={graphLayoutOwner}
               scope={snapshotScope}
-              onScopeChange={hasTeam ? changeGraphScope : undefined}
+              activeSpace={effectiveSpace}
+              canUpload={canUpload}
+              uploadTargetSpace={requestSpace}
+              onUploaded={() => void loadGraph()}
+              onScopeChange={showTeamScope ? changeGraphScope : undefined}
               initialNodeId={graphFocusNodeId}
               onNavigateUsage={tabs.includes("usage") ? (hash) => selectTab("usage", hash ?? "") : undefined}
             />
@@ -725,7 +927,13 @@ export default function App() {
         </main>
       ) : activeTab === "agents" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-          <Agents stats={stats} onOpenKeys={tabs.includes("keys") ? () => selectTab("keys") : undefined} />
+          <Agents
+            stats={stats}
+            activeSpace={activeSpace}
+            pinnedSpaceSlug={pinnedSpaceSlug}
+            onOpenKeys={tabs.includes("keys") ? () => selectTab("keys") : undefined}
+            onOpenAdmin={tabs.includes("admin") ? () => selectTab("admin") : undefined}
+          />
         </main>
       ) : activeTab === "usage" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
@@ -733,7 +941,9 @@ export default function App() {
             stats={stats}
             statsLoading={statsLoading}
             scope={statsScope}
-            onScopeChange={hasTeam ? changeOverviewScope : undefined}
+            activeSpace={activeSpace}
+            pinnedSpaceSlug={pinnedSpaceSlug}
+            onScopeChange={showTeamScope ? changeOverviewScope : undefined}
             hasAccountSettings={hasAccountSettings && !impersonating}
           />
         </main>
@@ -744,6 +954,11 @@ export default function App() {
             onSectionChange={(section) => selectTab(section)}
             canViewKeys={tabs.includes("keys")}
             canViewAdmin={tabs.includes("admin")}
+            canManageOrgs={canManageOrgs}
+            showClerkAdmin={showClerkAdmin}
+            activeSpace={activeSpace}
+            onSelectSpace={handleSelectSpace}
+            onOpenGraphInSpace={handleOpenGraphInSpace}
             selfClerkUserId={identity?.clerkUserId}
             onOpenAgents={() => selectTab("agents")}
             onOpenUsage={() => selectTab("usage")}
