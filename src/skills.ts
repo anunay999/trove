@@ -28,20 +28,161 @@ export type Skill = {
   body: string;
   /** The file as shipped, frontmatter included. */
   raw: string;
+  /** Optional agentskills.io license identifier (e.g. "MIT"). */
+  license?: string;
+  /** Optional agentskills.io compatibility note. */
+  compatibility?: string;
+  /** Optional agentskills.io metadata key-value map. */
+  metadata?: Record<string, string>;
+  /** Optional agentskills.io `allowed-tools` list. */
+  allowedTools?: string[];
 };
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-function parseFrontmatter(raw: string): { name: string | undefined; description: string | undefined; body: string } {
+type ParsedFrontmatter = {
+  name: string | undefined;
+  description: string | undefined;
+  license: string | undefined;
+  compatibility: string | undefined;
+  metadata: Record<string, string> | undefined;
+  allowedTools: string[] | undefined;
+  body: string;
+};
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed;
+    } catch {
+      // Fall back to outer quote strip.
+    }
+    return trimmed.slice(1, -1);
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/g, "'");
+  }
+  return trimmed;
+}
+
+function parseAllowedToolsValue(inlineValue: string | undefined, listItems: string[]): string[] | undefined {
+  const rawItems: string[] = [];
+  if (listItems.length > 0) {
+    rawItems.push(...listItems);
+  } else if (inlineValue) {
+    const trimmed = inlineValue.trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      const inner = trimmed.slice(1, -1).trim();
+      if (inner) {
+        for (const part of inner.split(",")) rawItems.push(unquoteYamlScalar(part));
+      }
+    } else if (trimmed.includes(",")) {
+      for (const part of trimmed.split(",")) rawItems.push(unquoteYamlScalar(part));
+    } else {
+      for (const part of unquoteYamlScalar(trimmed).split(/\s+/)) rawItems.push(part);
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawItems) {
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function parseFrontmatter(raw: string): ParsedFrontmatter {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw);
-  if (!match) return { name: undefined, description: undefined, body: raw };
+  if (!match) {
+    return {
+      name: undefined,
+      description: undefined,
+      license: undefined,
+      compatibility: undefined,
+      metadata: undefined,
+      allowedTools: undefined,
+      body: raw,
+    };
+  }
   const fields: Record<string, string> = {};
+  const metadata: Record<string, string> = {};
+  const allowedToolsList: string[] = [];
+  let activeBlock: "metadata" | "allowed-tools" | null = null;
+
   for (const line of (match[1] ?? "").split(/\r?\n/)) {
+    const trimmedLine = line.trim();
+    if (!trimmedLine || trimmedLine.startsWith("#")) continue;
+
+    if (/^\s+/.test(line) && activeBlock !== null) {
+      if (activeBlock === "metadata") {
+        const colon = trimmedLine.indexOf(":");
+        if (colon > 0) {
+          const key = unquoteYamlScalar(trimmedLine.slice(0, colon));
+          const val = unquoteYamlScalar(trimmedLine.slice(colon + 1));
+          if (key) metadata[key] = val;
+        }
+        continue;
+      }
+      if (activeBlock === "allowed-tools") {
+        const listMatch = /^-\s+(.+)$/.exec(trimmedLine);
+        if (listMatch?.[1]) {
+          allowedToolsList.push(unquoteYamlScalar(listMatch[1]));
+        }
+        continue;
+      }
+    }
+
+    activeBlock = null;
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
-    fields[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+    const key = line.slice(0, colon).trim();
+    const rawValue = line.slice(colon + 1).trim();
+
+    if (key === "metadata") {
+      if (!rawValue) {
+        activeBlock = "metadata";
+      } else if (rawValue.startsWith("{") && rawValue.endsWith("}")) {
+        try {
+          const parsed: unknown = JSON.parse(rawValue);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const [mk, mv] of Object.entries(parsed as Record<string, unknown>)) {
+              if (mv !== undefined && mv !== null) metadata[mk] = String(mv);
+            }
+          }
+        } catch {
+          // Ignore malformed inline metadata object.
+        }
+      }
+      continue;
+    }
+
+    if (key === "allowed-tools") {
+      if (!rawValue) {
+        activeBlock = "allowed-tools";
+      } else {
+        fields["allowed-tools"] = rawValue;
+      }
+      continue;
+    }
+
+    fields[key] = unquoteYamlScalar(rawValue);
   }
-  return { name: fields.name, description: fields.description, body: raw.slice(match[0].length).trim() };
+
+  const allowedTools = parseAllowedToolsValue(fields["allowed-tools"], allowedToolsList);
+
+  return {
+    name: fields.name,
+    description: fields.description,
+    license: fields.license || undefined,
+    compatibility: fields.compatibility || undefined,
+    metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+    allowedTools,
+    body: raw.slice(match[0].length).trim(),
+  };
 }
 
 const DEFAULT_SKILLS_DIR = "skills";
@@ -70,6 +211,10 @@ export function loadSkills(dir?: string): Map<string, Skill> {
       description: parsed.description ?? "",
       body: parsed.body,
       raw,
+      ...(parsed.license ? { license: parsed.license } : {}),
+      ...(parsed.compatibility ? { compatibility: parsed.compatibility } : {}),
+      ...(parsed.metadata ? { metadata: parsed.metadata } : {}),
+      ...(parsed.allowedTools ? { allowedTools: parsed.allowedTools } : {}),
     });
   }
   return skills;
@@ -329,6 +474,20 @@ export function listSkills(dir?: string): Skill[] {
 export function getSkill(name: string, dir?: string): Skill | null {
   if (!SKILL_NAME.test(name)) return null;
   return skills(dir).get(name) ?? null;
+}
+
+/**
+ * Load the markdown body of a portable `agentskills.io` `SKILL.md` by name so
+ * declarative memory strategies can reuse standard skill files as prompt
+ * templates without executing an agent loop.
+ */
+export function resolveSkillPromptTemplate(skillName: string, dir?: string): string | null {
+  const trimmed = skillName.trim();
+  if (!trimmed) return null;
+  const skill = getSkill(trimmed, dir);
+  if (!skill) return null;
+  const body = skill.body.trim();
+  return body.length > 0 ? body : null;
 }
 
 /** `GET /skills.md`: one line per skill, plus how to install and where the raw files are. */

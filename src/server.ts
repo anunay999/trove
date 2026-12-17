@@ -29,6 +29,7 @@ import {
   readViewInputSchema,
   readDocumentInputSchema,
   readSourceInputSchema,
+  redriveJobsInputSchema,
   runJobInputSchema,
   updateInputSchema,
   writeSpaceSchema,
@@ -45,7 +46,6 @@ import {
 import { TeamSpaceError } from "./spaces.js";
 import {
   AuthError,
-  ORG_HEADER,
   applyImpersonation,
   applySpaceTargeting,
   assertStrictProductionConfig,
@@ -191,7 +191,14 @@ import { createMemoryRouter, liveOwnerForOperation, parseJsonOrThrow } from "./r
 import { createPolicyRouter } from "./routes/policy.js";
 import { createReceiptsRouter } from "./routes/receipts.js";
 import { createGraduatedSkillsRouter } from "./routes/skills.js";
+import { createThreadsRouter } from "./routes/threads.js";
 import { createPostHogProxyHandler } from "./routes/posthogProxy.js";
+import type { SpaceByPathResolver, StrategyLlmCompleter } from "./strategies.js";
+import {
+  InMemoryThreadStore,
+  PgThreadStore,
+  type ThreadStore,
+} from "./threadStore.js";
 import {
   InMemoryGraduatedSkillStore,
   PgGraduatedSkillStore,
@@ -375,6 +382,9 @@ export type CreateAppDeps = {
   policyStore?: WorkspacePolicyStore;
   receiptStore?: RecallReceiptStore;
   graduatedSkillStore?: GraduatedSkillStore;
+  threadStore?: ThreadStore;
+  strategyLlm?: StrategyLlmCompleter | null;
+  onJobWorkerWake?: () => void;
   clerkPublishableKey?: string | null;
   posthogToken?: string | null;
   onMcpHandler?: (handler: ReturnType<typeof createMcpHandler>) => void;
@@ -418,6 +428,27 @@ export function createApp(deps: CreateAppDeps): Hono {
     ?? (pgPool ? new PgReceiptStore(pgPool) : new InMemoryReceiptStore());
   const graduatedSkillStore: GraduatedSkillStore = deps.graduatedSkillStore
     ?? (pgPool ? new PgGraduatedSkillStore(pgPool) : new InMemoryGraduatedSkillStore());
+  const threadStore: ThreadStore = deps.threadStore
+    ?? (pgPool ? new PgThreadStore(pgPool) : new InMemoryThreadStore());
+  const resolveSpaceByPath: SpaceByPathResolver | null = orgStore
+    ? async (namespacePath: string) => {
+        const resolved = await orgStore.resolveGraphRef(namespacePath, undefined, { autoProvision: true });
+        if (!resolved || resolved.status !== "active" || resolved.orgStatus !== "active") return null;
+        return {
+          spaceId: resolved.spaceId,
+          namespacePath: resolved.namespacePath,
+          ancestorSpaceIds: resolved.ancestorSpaceIds,
+        };
+      }
+    : null;
+
+  store.configureJobHost?.({
+    policyStore,
+    graduatedSkillStore,
+    receiptStore,
+    threadStore,
+    resolveSpaceByPath,
+  });
 
   const utilityCountsHook: TroveServiceHooks = {
     beforeRecall(ctx) {
@@ -612,6 +643,7 @@ export function createApp(deps: CreateAppDeps): Hono {
     skipSpaceTargeting?: boolean;
     querySpace?: string | undefined;
     queryOrg?: string | undefined;
+    queryReadScope?: string | undefined;
   };
 
   const authorizeWithOptions = async (
@@ -626,23 +658,14 @@ export function createApp(deps: CreateAppDeps): Hono {
       const auth = await requireAuthFromHeaders(headers, scopes, "http", authResolvers, orgStore);
       let targeted = auth;
       if (!options.skipSpaceTargeting) {
-        let targetHeaders = headers;
-        const qOrg = options.queryOrg?.trim() || undefined;
-        if (qOrg) {
-          const existingOrg = headers.get(ORG_HEADER)?.trim() || undefined;
-          if (existingOrg && existingOrg !== qOrg) {
-            throw new AuthError(
-              400,
-              "invalid_header_combination",
-              "Conflicting X-Trove-Org header and org query parameter.",
-            );
-          }
-          if (!existingOrg) {
-            targetHeaders = new Headers(headers);
-            targetHeaders.set(ORG_HEADER, qOrg);
-          }
-        }
-        targeted = await applySpaceTargeting(auth, targetHeaders, options.querySpace, orgStore);
+        targeted = await applySpaceTargeting(
+          auth,
+          headers,
+          options.querySpace,
+          orgStore,
+          options.queryOrg,
+          options.queryReadScope,
+        );
       }
       // With no user directory (no DATABASE_URL) nothing resolves, so the header
       // is refused rather than ignored — a silently dropped impersonation would
@@ -707,6 +730,7 @@ export function createApp(deps: CreateAppDeps): Hono {
         policyStore,
         receiptStore,
         graduatedSkillStore,
+        threadStore,
         service,
         beforeWrite: (write) => assertRoomToWrite(authContext, write),
         afterImport: ({ space, importBytes }) => recordImportAdded(authContext, space, importBytes),
@@ -793,11 +817,17 @@ app.use("*", async (context, next) => {
 
 app.use("/v1/billing/webhook", bodyLimit({ maxSize: 256 * KB, onError: onPayloadTooLarge }));
 app.use("/v1/ingest", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
+app.use("/v1/otel/traces", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
 app.use("/v1/sources/upload", bodyLimit({ maxSize: 20 * MB, onError: onPayloadTooLarge }));
 app.use("/mcp", bodyLimit({ maxSize: 10 * MB, onError: onPayloadTooLarge }));
 app.use("/v1/*", async (context, next) => {
   const path = context.req.path;
-  if (path === "/v1/ingest" || path === "/v1/billing/webhook" || path === "/v1/sources/upload") return next();
+  if (
+    path === "/v1/ingest"
+    || path === "/v1/otel/traces"
+    || path === "/v1/billing/webhook"
+    || path === "/v1/sources/upload"
+  ) return next();
   return defaultApiBodyLimit(context, next);
 });
 
@@ -810,6 +840,7 @@ app.use("/mcp", cors({
     "X-Trove-Interface",
     "X-Trove-Space",
     "X-Trove-Org",
+    "X-Trove-Read-Scope",
     "X-Request-Id",
     "mcp-session-id",
     "Last-Event-ID",
@@ -826,11 +857,12 @@ app.use("/mcp", cors({
 
 // Live breathing event stream (SSE): registered ahead of createGraphRouter so
 // browser EventSource / fetch clients can target an isolated graph via ?space=
-// (and optional ?org=) in addition to X-Trove-Space / X-Trove-Org headers.
+// (and optional ?org= / ?readScope=) in addition to X-Trove-* headers.
 app.get("/v1/events/stream", async (context) => {
   const auth = await authorizeWithOptions(context.req.raw.headers, ["graph:read"], {
     querySpace: context.req.query("space"),
     queryOrg: context.req.query("org"),
+    queryReadScope: context.req.query("readScope"),
   });
   if (auth instanceof Response) return auth;
   const scope = dashboardScope(auth, context.req.query("scope"), ["mine", "team", "all"]);
@@ -845,12 +877,13 @@ app.get("/v1/events/stream", async (context) => {
   return createLiveEventStreamResponse(ownerIds, context.req.raw.signal, { lastEventId });
 });
 
-// Mount modular domain routers (health/readiness, graph/events, core memory CRUD, Wave 2 policy/receipts/skills, admin orgs).
+// Mount modular domain routers (health/readiness, graph/events, core memory CRUD, threads/OTel, policy/receipts/skills, admin orgs).
 app.route("/", createHealthRouter({ store, driver, authorizeRequest, resolveAuthMode: getAuthMode }));
 app.route("/", createGraphRouter({ store, authorizeRequest }));
 app.route("/", createMemoryRouter({
   store,
   service,
+  threadStore,
   authorizeRequest,
   assertRoomToWrite,
   assertRoomToRecall,
@@ -859,6 +892,15 @@ app.route("/", createMemoryRouter({
       billingStore.invalidateUsage(auth.ownerId ?? auth.identity.userId);
     }
   },
+}));
+app.route("/", createThreadsRouter({
+  store,
+  threadStore,
+  policyStore,
+  orgStore,
+  resolveSpaceByPath,
+  ...(deps.strategyLlm !== undefined ? { strategyLlm: deps.strategyLlm } : {}),
+  authorizeRequest,
 }));
 app.route("/", createPolicyRouter({ policyStore, authorizeRequest }));
 app.route("/", createReceiptsRouter({ store, receiptStore, authorizeRequest }));
@@ -906,7 +948,14 @@ app.get("/v1/config", (context) => {
 app.all("/mcp", async (context) => {
   try {
     const rawAuth = await requireAuthFromHeaders(context.req.raw.headers, ["graph:read"], "mcp", authResolvers, orgStore);
-    const authContext = await applySpaceTargeting(rawAuth, context.req.raw.headers, context.req.query("space"), orgStore);
+    const authContext = await applySpaceTargeting(
+      rawAuth,
+      context.req.raw.headers,
+      context.req.query("space"),
+      orgStore,
+      context.req.query("org"),
+      context.req.query("readScope"),
+    );
 
     // Tasks-extension seam. The io.modelcontextprotocol/tasks methods and
     // task-capable tools/call (export_obsidian) are dispatched HERE, ahead of
@@ -1826,6 +1875,26 @@ app.post("/v1/jobs/run", async (context) => {
   return context.json({ job });
 });
 
+app.post("/v1/jobs/redrive", async (context) => {
+  const auth = await authorizeRequest(context.req.raw.headers, ["graph:admin"]);
+  if (auth instanceof Response) return auth;
+  const rawText = await context.req.text();
+  let rawBody: unknown = {};
+  if (rawText.trim()) {
+    try {
+      rawBody = JSON.parse(rawText);
+    } catch {
+      return context.json({ error: "invalid_input", message: "Request body must be valid JSON." }, 400);
+    }
+  }
+  const input = redriveJobsInputSchema.parse(rawBody);
+  const result = await store.redriveJobs(input, operationContextFromAuth(auth));
+  if (result.redriven > 0) {
+    deps.onJobWorkerWake?.();
+  }
+  return context.json(result);
+});
+
 app.get("/v1/export/obsidian", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, ["graph:export"]);
   if (auth instanceof Response) return auth;
@@ -2496,6 +2565,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
   const graduatedSkillStore: GraduatedSkillStore = sharedPool
     ? new PgGraduatedSkillStore(sharedPool)
     : new InMemoryGraduatedSkillStore();
+  const threadStore: ThreadStore = sharedPool
+    ? new PgThreadStore(sharedPool)
+    : new InMemoryThreadStore();
 
   const policyFile = process.env.TROVE_POLICY_FILE?.trim();
   if (policyFile) {
@@ -2506,6 +2578,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
   }
 
   let mcpHandler: ReturnType<typeof createMcpHandler> | null = null;
+  let wakeJobWorker: (() => void) | null = null;
   const app = createApp({
     store,
     driver,
@@ -2524,6 +2597,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
     policyStore,
     receiptStore,
     graduatedSkillStore,
+    threadStore,
+    onJobWorkerWake: () => wakeJobWorker?.(),
     onMcpHandler: (handler) => {
       mcpHandler = handler;
     },
@@ -2579,6 +2654,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
       return started;
     })()
     : null;
+  wakeJobWorker = worker ? () => worker.wake() : null;
 
   // Daily lifecycle pass (src/lifecycleDaily.ts): contact sync plus quiet,
   // renewal and founding reminders. Only with Loops configured and Postgres.
@@ -2619,6 +2695,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
         await taskStore?.close();
         await billingStore?.close();
         await userStore?.close();
+        await threadStore.close?.();
         await orgStore.close?.();
         if ("close" in store && typeof store.close === "function") await store.close();
         // Spans are batched, so whatever is still buffered dies with the process

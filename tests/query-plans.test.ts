@@ -99,6 +99,8 @@ describe("query plans", { skip: shouldRun ? false : "requires a Postgres DATABAS
         id int primary key, current_revision_id int, deleted_at timestamptz, title text, summary text,
         slug text, type node_type, owner_id uuid, metadata jsonb not null default '{}'::jsonb,
         updated_at timestamptz not null default now(),
+        valid_from timestamptz, valid_until timestamptz, event_time timestamptz,
+        consolidated_at timestamptz, expires_at timestamptz,
         access_count bigint not null default 0, last_accessed_at timestamptz
       );
       create table source (

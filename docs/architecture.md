@@ -2,18 +2,19 @@
 
 > **Looking to install or use Trove?** This document is the deep technical architecture and internals reference. For hands-on usage and setup, start with the [README](../README.md), [Quickstart](quickstart.md), [Agent Usage](agent-usage.md), [Agent API](agent-api.md), [MCP Guide](mcp.md), [CLI Guide](cli.md), or [Deployment Guide](deployment.md). For contributor workflows, see [Development](development.md).
 
-Trove is an evidence-backed memory substrate where **raw long-form sources**, **addressable text units**, and **semantic graph atoms** live in separate layers inside one canonical PostgreSQL database. Markdown vaults, interactive mind maps, dashboards, and search indexes are projections over that substrate rather than the sync protocol.
+Trove is a bi-temporal, evidence-backed memory substrate where **live session/trace events**, **raw long-form sources**, **addressable text units**, **atomic semantic graph nodes**, and **cross-session reflections** live in separate layers inside one canonical PostgreSQL database. Markdown vaults, interactive mind maps, dashboards, and search indexes are projections over that substrate rather than the sync protocol.
 
 ```mermaid
 flowchart LR
-  Clients["Agents (MCP / HTTP)\nWeb UI · CLI · Obsidian"] --> Service["Trove Service\nHono API + MCP + SSE"]
+  Clients["Agents (MCP / HTTP)\nOTel GenAI · Web UI · CLI"] --> Service["Trove Service\nHono API + MCP + OTLP + SSE"]
   Service --> DB[("PostgreSQL + pgvector\nCanonical Graph & Evidence")]
-  DB --> Layer1["Layer 1: source\n(+ optional R2/S3 blobs)"]
-  DB --> Layer2["Layer 2: text_unit & text_chunk\n(FTS + HNSW embeddings)"]
-  DB --> Layer3["Layer 3: node, node_revision,\nedge, annotation, recall_receipt"]
+  DB --> Layer0["Layer 0: thread_event\n& strategy_watermark"]
+  Layer0 -- "extract_thread" --> Layer1["Layer 1: source (occurred_at)\n(+ optional R2/S3 blobs)"]
+  Layer1 --> Layer2["Layer 2: text_unit & text_chunk\n+ atomic node, node_revision, edge"]
+  Layer2 -- "consolidate_summaries\n(derived_from)" --> Layer3["Layer 3: Cross-Summary\nReflections (Dream v3)"]
   DB -- "pg_notify(trove_job)" --> Worker["Background Job Worker\nSKIP LOCKED · 30s fallback"]
   DB -- "pg_notify(trove_event)" --> Live["Cross-Replica SSE Bus\n100-event ring buffer"]
-  Worker --> Jobs["Embeddings · Reconcile Judge\nHybrid Dream · Lint · Projections"]
+  Worker --> Jobs["Embeddings · Reconcile · Extract\nConsolidate · Dream v3 · Lint"]
   Jobs --> DB
   DB --> Views["Projections\nObsidian Markdown · Canvas Views"]
 ```
@@ -26,7 +27,7 @@ Deep design studies, ADRs, benchmarks, and SQL recipes live alongside this docum
 
 | Document | Focus |
 |---|---|
-| [`representation.md`](representation.md) | Three-layer graph representation, text-unit selectors, annotations, and ontological choices |
+| [`representation.md`](representation.md) | Layered graph representation, text-unit selectors, annotations, and ontological choices |
 | [`storage-decision.md`](storage-decision.md) | Storage & traversal ADR: Postgres + `pgvector` + HNSW as canonical store, S3/R2 blobs, and Kuzu as a future read projection |
 | [`memory-db-design.md`](memory-db-design.md) | Purpose-built memory database design synthesis: bitemporality, token-budget query operator, LLM compaction, and retrieval benchmarks |
 | [`memory-doctor.md`](memory-doctor.md) | Graph linting, background health diagnostics, memory doctor design, and evaluation methodology |
@@ -47,29 +48,52 @@ Embeddings remain an index over knowledge—never the knowledge itself. See [`st
 
 ---
 
-## 1. Three-Layer Data Model & Provenance Graph
+## 1. Multi-Layer Memory Pipeline & Bi-Temporal Data Model
 
-### Core Tables
+### Core Memory Layers
 
-1. **Layer 1 — Immutable Raw Sources (`source`)**
-   - Stores raw documents, notes, transcripts, URLs, episodic segments (`metadata->>'episodeOf'`, `metadata->>'episodeOrdinal'`), and optional multimodal media descriptors (`storage_uri`, `mime_type`, `byte_size`, `metadata.filename`).
+1. **Layer 0 — Append-Only Working-Memory & Trace Buffer (`thread_event`, `strategy_watermark`, migration `051`)**
+   - **`thread_event`** (`src/threadStore.ts`, RLS-enabled): append-only log of live conversation and tool events (`owner_id`, `session_id`, monotonic identity `seq`, `actor_id`, `role` in `user | assistant | system | tool`, `content`, `tool_name`, `occurred_at`, `recorded_at`, `metadata`, `extracted_at`) populated via `POST /v1/threads/:sessionId/events` or `POST /v1/otel/traces`.
+   - Indexed by `thread_event_owner_session_seq_idx (owner_id, session_id, seq)` and partial `thread_event_unextracted_idx (owner_id, session_id, seq) WHERE extracted_at IS NULL`.
+   - **`strategy_watermark`**: composite primary key `(owner_id, strategy_name, session_id)` tracking `last_seq`, `last_digest`, and `last_run_at` so each declarative extraction or consolidation strategy advances independently without reprocessing already-distilled turns.
+2. **Layer 1 — Immutable Raw Sources (`source`)**
+   - Stores raw documents, notes, flushed session transcripts, URLs, episodic segments (`metadata->>'episodeOf'`, `metadata->>'episodeOrdinal'`), and optional multimodal media descriptors (`storage_uri`, `mime_type`, `byte_size`, `metadata.filename`).
+   - Carries **`occurred_at timestamptz`** (indexed by `source_owner_occurred_idx ON source (owner_id, COALESCE(occurred_at, created_at) DESC)`), decoupling when a trace or document actually happened in world time from when it was ingested (`created_at`).
    - Deduplicated per owner by `content_sha256` (unowned legacy rows use the zero-UUID sentinel `00000000-0000-0000-0000-000000000000`).
-2. **Layer 2 — Addressable Citation & Embedding Grain (`text_unit`, `text_chunk`)**
+3. **Layer 2 — Addressable Citation/Embedding Grain & Atomic Graph Nodes (`text_unit`, `text_chunk`, `node`, `node_revision`, `edge`, `annotation`, `graph_view`)**
    - **`text_unit`** is the **citation grain**: addressable sections, lines, paragraphs, quotes, or OCR blocks with `source_id`, `ordinal`, `section_path`, `char_start`, `char_end`, and stored `search_tsv`. Every quote citation, annotation, and served-unit record points to a `text_unit`.
-   - **`text_chunk`** is the **embedding grain**: a contiguous `first_ordinal..last_ordinal` span of text units inside one section, capped by `CHUNK_TARGET_CHARS` (1200 chars) and prefixed with section context (`buildTextChunks` in `src/graphCore.ts`). Chunks are never cited directly—semantic hits on a chunk expand back over `(source_id, ordinal)` to the exact `text_unit` rows they cover. Storing vectors per chunk instead of per line avoids embedding bloat and preserves enough semantic context per vector.
-3. **Layer 3 — Semantic Graph Atoms (`node`, `node_revision`, `edge`, `annotation`, `graph_view`)**
-   - **`node`**: canonical semantic atom (`entity`, `project`, `pattern`, `domain`, `person`, `infrastructure`, `claim`, `decision`, `task`, `question`, `community`, `view`). Carries `slug`, `title`, `summary`, `current_revision_id`, caller-extensible `metadata` (`jsonb`), activation counters (`access_count`, `last_accessed_at`), and closed-loop utility counters (`helped_count`, `misled_count`).
-   - **`node_revision`**: immutable snapshot of `(title, summary, content)` at each revision. Updating a node creates a new revision and removes embeddings for superseded revisions so replaced content cannot resurface in semantic search.
-   - **`edge`**: typed bitemporal relationship carrying world time (`valid_from`, `valid_until`) and system/belief time (`created_at`, `expired_at`). Supersession and contradiction handling invalidate edges (`supersedes` edge or `expired_at`) rather than deleting history; `neighborhood` supports point-in-time traversal via `asOf`.
+   - **`text_chunk`** is the **embedding grain**: a contiguous `first_ordinal..last_ordinal` span of text units inside one section, capped by `CHUNK_TARGET_CHARS` (1200 chars) and prefixed with section context (`buildTextChunks` in `src/graphCore.ts`). Chunks are never cited directly—semantic hits on a chunk expand back over `(source_id, ordinal)` to the exact `text_unit` rows they cover.
+   - **`node`**: canonical semantic atom (`entity`, `project`, `pattern`, `domain`, `person`, `infrastructure`, `claim`, `decision`, `task`, `question`, `community`, `view`). Carries `slug`, `title`, `summary`, `current_revision_id`, caller-extensible `metadata` (`jsonb`), bi-temporal & lifecycle timestamps (**`valid_from`**, **`valid_until`**, **`event_time`**, **`consolidated_at`**, **`expires_at`**), activation counters (`access_count`, `last_accessed_at`), and closed-loop utility counters (`helped_count`, `misled_count`).
+   - **`node_revision`**: immutable snapshot of `(title, summary, content)` plus **`change_reason text`** at each revision. Updating a node creates a new revision and removes embeddings for superseded revisions so replaced content cannot resurface in semantic search.
+   - **`edge`**: typed bitemporal relationship carrying world time (`valid_from`, `valid_until`) and system/belief time (`created_at`, `expired_at`). Supersession and contradiction handling invalidate edges (`supersedes` edge or `expired_at`) rather than deleting history; `neighborhood` supports point-in-time traversal via `asOf` and world-time filtering via `validAt`.
    - **`annotation`**: links a `node` to provenance (`source_id` and/or `text_unit_id`, plus quote/selector metadata).
    - **`graph_view`**: durable saved mind-map projections storing root node/query, included node/edge IDs, layout JSON, and summary.
+4. **Layer 3 — Cross-Summary Reflections (`reflections` / Dream v3)**
+   - Higher-order synthesized patterns (`type: "pattern"`, `metadata.strategyKind = "reflections"`) distilled across multiple episodic summaries by `runCrossSummaryConsolidation` (`src/strategies.ts`).
+   - Connected back to every contributing summary/episode via **`derived_from`** edges and carrying propagated leaf `text_unit`/`source` annotations plus exact aggregated bi-temporal bounds (`validFrom = min`, `validUntil = max`, `eventTime = max`, `consolidatedAt = now`). On recall, transitive `derived_from` hydration walks up to 2 hops to surface leaf citations directly.
+
+### Bi-Temporal Semantics, Non-Revival Fix & Automatic TTL Enforcement
+
+Migration `051_bitemporal_threads_and_strategies.sql` resolves three classic temporality traps in persistent agent memory:
+
+- **Decoupled world time vs. system/maintenance time (`effectiveNodeTime`)**:
+  - `source` separates `occurred_at` from `created_at`; `node` separates `event_time` / `valid_from` / `valid_until` from `updated_at` and `consolidated_at`.
+  - `temporalScope.ts` (`temporalAffinity`), `reconcile.ts` (chronological tie-breaking in the judge prompt), `dream.ts`, and `recall.ts` (`renderRecallAtom`) evaluate `eventTime ?? validFrom ?? updatedAt` on nodes and `occurredAt ?? createdAt` on sources instead of conflating write time with world time.
+- **`change_reason` / `consolidation:%` Non-Revival Fix (`supersededBy()` in `src/pgStore.ts` & `src/store.ts`)**:
+  - Previously, any revision of a superseded target node whose `node_revision.created_at > supersedes_edge.created_at` treated the node as re-asserted ("revived"), causing background maintenance or consolidation edits to silently resurrect stale facts.
+  - `update({ maintenanceOnly: true })` preserves `event_time`/`valid_from`, stamps `consolidated_at`, prefixes `node_revision.change_reason` with `"consolidation:"` (defaulting to `"consolidation:maintenance"`), and skips enqueuing `reconcile_node`.
+  - `supersededBy()` (along with `lint()` and `cleanupCandidates()`) keeps a `supersedes` edge active whenever the target's latest revision matches `COALESCE(tr.change_reason, '') LIKE 'consolidation:%'`. Only a genuine fact revision (`change_reason` not starting with `consolidation:`) can re-assert a superseded node.
+- **Automatic TTL Expiry (`expires_at`)**:
+  - Partial index `node_expires_at_idx ON node (expires_at) WHERE expires_at IS NOT NULL AND deleted_at IS NULL` tracks time-bounded memories (set explicitly on write or derived from a strategy's `ttlDays`).
+  - Both `PgGraphStore` and `InMemoryGraphStore` enforce `expires_at IS NULL OR expires_at > now()` across `search`, `recall`, `grep`, `read`, `neighborhood`, `findSimilarTitles`, `exportGraph`, `graphSkeleton`, `searchGraphStubs`, and `expandGraph` — bypassed only when `includeExpired: true` or an `asOf` snapshot explicitly requests historical inspection.
+  - Dream runs a dedicated TTL tombstoning pass that softly retires nodes with `expiresAt <= now` (`retired[].reason = "expired"`).
 
 ### Receipts, Idempotency, Events & Jobs
 
 - **`recall_receipt` & `recall_outcome`** (`db/migrations/047_recall_receipts_and_outcomes.sql`, `src/receipts.ts`): every recall can persist an immutable receipt (`query`, `as_of`, `scope`, `token_budget`, `atom_ids`, `revision_ids`, `edge_ids`, `scores`, `outcome_status`) enabling 1-click causal replay (`/graph?receipt=<id>`) and Then-vs-Now supersession inspection. Outcome reports (`helped_node_ids`, `misled_node_ids`) are validated against `recall_receipt.atom_ids` (anti-gaming) and update `node.helped_count` / `node.misled_count`, which feed the bounded Laplace utility prior in `recall`.
 - **`write_idempotency`**: keyed by `(owner_id, operation, idempotency_key)` for safe retry deduplication of `remember`, `ingest`, `connect`, and `forget`.
 - **`graph_event`**: append-only audit log of every mutation with actor, interface (`X-Trove-Interface`), and request (`X-Request-Id`) attribution.
-- **`graph_job`**: durable background queue for embeddings, reconciliation, linting, dreaming, and projection refresh.
+- **`graph_job`**: durable background queue for embeddings, reconciliation, thread extraction, cross-summary consolidation, linting, dreaming, and projection refresh.
 
 ### Indexes & Vector Storage Layout
 
@@ -77,6 +101,9 @@ Embeddings remain an index over knowledge—never the knowledge itself. See [`st
   - `source_metadata_gin_idx` (`CREATE INDEX source_metadata_gin_idx ON source USING gin (metadata)` in `db/schema.sql`)
   - `node_metadata_gin_idx` (`CREATE INDEX IF NOT EXISTS node_metadata_gin_idx ON node USING gin (metadata)` in `db/migrations/049_node_metadata_gin.sql`)
   Both accelerate JSONB `@>` containment queries across `search`, `recall`, and `grep`.
+- **Bi-Temporal, Thread & Namespace Indexes (`051`, `052`)**:
+  - `source_owner_occurred_idx`, partial `node_expires_at_idx`, `thread_event_owner_session_seq_idx`, partial `thread_event_unextracted_idx`.
+  - Unique `space_namespace_path_key`, `space_parent_idx`, and `space_namespace_path_prefix_idx (namespace_path text_pattern_ops)` for fast hierarchical subtree queries.
 - **Full-Text & Trigram GIN Indexes**: stored `search_tsv` columns on `node`, `node_revision`, and `text_unit` plus `pg_trgm` indexes on titles, summaries, and contents.
 - **Embeddings & Adaptive Catalog Layout (`embedding`)**:
   - Stores 1536-dimensional vectors for each node's current `node_revision` and for each `text_chunk`, indexed with HNSW (`embedding_hnsw_idx`, `embedding_node_rev_hnsw_idx`).
@@ -186,24 +213,28 @@ Caller-supplied `metadata` filters use PostgreSQL JSONB containment (`@>`) seman
    - Combined with the bounded **Laplace utility prior** derived from `node.helped_count` and `node.misled_count` (`computeLaplaceUtilityPrior` in `src/receipts.ts`).
    - **Weak-match detection**: flags `weakMatch: true` when top direct-hit coverage falls below `WEAK_COVERAGE` (`0.25`), vetoed if a semantic hit lands within `STRONG_SEMANTIC_DISTANCE` (`0.45`).
 2. **Temporal Reweighting (`rescoreForTemporalScope`)**:
-   - Parses relative/absolute temporal expressions out of the query (`src/temporalScope.ts`) and adds `TEMPORAL_SCOPE_WEIGHT * (affinity ?? 0.5)` (`0.25`) based on incident edge `valid_from`/`valid_until` intervals and node `updatedAt`.
-   - **Reweights rather than filters**: because world time lives on edges and natural-language temporal parsing is heuristic, boosting preserves recall safety while surfacing facts from the requested time window.
+   - Parses relative/absolute temporal expressions out of the query (`src/temporalScope.ts`) and adds `TEMPORAL_SCOPE_WEIGHT * (affinity ?? 0.5)` (`0.25`) based on node `eventTime ?? validFrom ?? updatedAt`, node `validFrom`/`validUntil` intervals, and incident edge `valid_from`/`valid_until` intervals.
+   - **Reweights rather than filters**: because natural-language temporal parsing is heuristic, boosting preserves recall safety while surfacing facts from the requested time window.
 3. **Optional LLM Reranking (`src/rerank.ts`)**:
    - Automatically enabled whenever an LLM provider is configured (`TROVE_RECALL_RERANK=0` disables for deterministic ordering).
    - Scores up to `RERANK_MAX_CANDIDATES` (`30`) candidates in **one batched JSON call**, truncating each candidate to `240` summary chars and `400` body chars (`RERANK_CANDIDATE_CHARS`) to bound prompt size, followed by MMR diversity ordering (`mmrOrder`).
    - **Strictly fail-open**: timeouts, malformed JSON, or provider errors return `null` and fall back cleanly to the deterministic ranking.
 
-### Stage E: Wire-Size Token-Budget Packing & Batched Provenance Hydration
+### Stage E: Wire-Size Token-Budget Packing, Transitive `derived_from` Hydration & Working-Memory Tail
 
+- **Transitive `derived_from` Leaf Citation Hydration (`src/recall.ts`)**:
+  - Consolidated reflections and cross-summary patterns link to their contributing summaries/episodes via active `derived_from` edges.
+  - Before packing evidence, `performRecall` walks `derived_from` edges up to **2 hops** (`store.neighborhood({ depth: 2, predicates: ["derived_from"], includeExpired: false })` on up to 10 candidate roots), resolving leaf `text_unit` citations and `sourceId`s onto the reflection atom so higher-order reflections carry grounded `"citation"` provenance and inline `sources` summaries rather than degrading to `AGENT INFERENCE`.
 - **Measured Wire-Size Packing (`src/recall.ts`)**:
-  - Rather than estimating only prose tokens, the packer measures the exact serialized JSON envelope (`jsonChars(build()) + ENVELOPE_SLACK_CHARS`) and enforces `tokenBudget` (`~4 chars/token`) across atoms, rendered markdown context, closed edges (`marginalEdgeChars`), evidence units, citations, and inline `sources` summaries (`sourceCost`).
+  - Rather than estimating only prose tokens, the packer measures the exact serialized JSON envelope (`jsonChars(build()) + ENVELOPE_SLACK_CHARS`) and enforces `tokenBudget` (`~4 chars/token`) across atoms, rendered markdown context, closed edges (`marginalEdgeChars`), evidence units, citations, working-memory `recentEvents`, and inline `sources` summaries (`sourceCost`).
   - **Phase 1 (Atoms)**: packs candidates in rank order via `fitWithin` (iteratively trimming body overflow down to header-only). Enforces an **annotation-first supersession fidelity floor** (`enforceFidelityFloor`, iterated to fixed point over chains `A → B → C`) so a superseded atom never receives higher body fidelity than its in-pack successor.
-  - **Phase 2 (Evidence)**: fetches query-ranked evidence for packed hop-0 nodes in one batch (`<= 5` units/node), then fills remaining room with cited units and leftover search-hit units (re-checking `activeMetadataFilter` and charging marginal `sources` map bytes only the first time a `sourceId` enters the pack).
+  - **Phase 2 (Evidence)**: fetches query-ranked evidence for packed hop-0 nodes (plus transitive `derived_from` leaf units) in one batch (`<= 5` units/node), then fills remaining room with cited units and leftover search-hit units (re-checking `activeMetadataFilter` and charging marginal `sources` map bytes only the first time a `sourceId` enters the pack).
+  - **Phase 2b (Working-Memory Tail)**: when `sessionId` is supplied (via `options.recentEvents` or `options.loadRecentEvents` reading un-extracted `thread_event` rows), events are deduplicated by `id`, packed **newest-first** so the latest conversation turns always win under a tight budget, and emitted in ascending `seq` order under `## Recent Session Events` in `context` and `RecallResult.recentEvents`. In the final wire-size backstop loop, least-relevant evidence drops first, then oldest working-memory events, then lowest-ranked atoms.
   - **Phase 3 (Body Refill)**: distributes leftover room back to truncated atom bodies in rank order.
 - **Single-Query Batched Provenance Hydration (`readSourcesByIds`)**:
   - `store.search`, `performRecall`, and `store.read` collect unique valid UUID `sourceId`s across all returned units/citations and hydrate them via **one** batched SQL query (`PgGraphStore.readSourcesByIds`):
     ```sql
-    SELECT id, kind, title, uri, mime_type, byte_size, storage_uri, metadata
+    SELECT id, kind, title, uri, occurred_at, mime_type, byte_size, storage_uri, metadata
     FROM source
     WHERE id = ANY($1::uuid[]) AND ($2 OR owner_id = ANY($3::uuid[]))
     ```
@@ -211,7 +242,7 @@ Caller-supplied `metadata` filters use PostgreSQL JSONB containment (`@>`) seman
 
 ---
 
-## 3. Write Reconciliation, Hybrid Dreaming & Background Outbox
+## 3. Write Reconciliation, Async Strategies, Dream v3 & Background Outbox
 
 ### Transactional Write Path & Secret Refusal
 
@@ -222,64 +253,97 @@ sequenceDiagram
   participant DB as Postgres
   participant Worker as Job Worker
 
-  Caller->>API: remember(title, summary, content, evidence, links, metadata)
+  Caller->>API: remember(...) or /v1/threads/:sessionId/events or /v1/otel/traces
   API->>API: auth, scope, secret scan (spaces.ts), quote/link resolution
-  API->>DB: BEGIN: node, node_revision, annotations, edges, graph_event, graph_job
+  API->>DB: BEGIN: node/revision/edges/annotations (or thread_event) + graph_event + graph_job
   API->>DB: SELECT pg_notify('trove_job', kind) & pg_notify('trove_event', envelope)
   DB-->>API: COMMIT
-  API-->>Caller: committed revision + evidenceRejected / linkRejected warnings
+  API-->>Caller: committed revision or appended events + queuedJobId
   DB-->>Worker: LISTEN wakeup on trove_job
   Worker->>DB: claim pending graph_job (FOR UPDATE SKIP LOCKED)
-  Worker->>DB: embed chunks/revisions · reconcile_node · dream · lint
+  Worker->>DB: refresh_embeddings · reconcile_node · extract_thread · consolidate_summaries · dream · lint
 ```
 
 - **Pre-write guardrails**: `contextForSpace` (`src/spaces.ts`) runs deterministic pattern detection (`findSecrets`) before any write—refusing private keys, API tokens, JWTs, bearer strings, and password-bearing non-local connection URLs in **both** `mine` and `team` spaces.
 - **Fail-closed citation & link resolution**: `remember` resolves quote citations and raw IDs within the caller's scope before opening the write transaction; unresolvable references are returned as `evidenceRejected` / `linkRejected` warnings rather than leaving half-written nodes.
 - **Atomic commit**: node, revision, annotations, edges, audit event, and deduped maintenance jobs commit in one transaction.
 
+### Async Thread Extraction, Declarative Strategies & `SKILL.md` Prompt Templates (`src/strategies.ts`, `src/skills.ts`)
+
+Out-of-band memory extraction converts Layer 0 `thread_event` streams into Layer 1 immutable transcript sources and Layer 2 atomic bi-temporal memories without blocking agent turns:
+
+- **Declarative Policy Schema (`src/workspacePolicy.ts`)**:
+  - Workspaces configure up to 32 `strategies` in `trove.policy.json` or `PUT /v1/policy` (`DEFAULT_MEMORY_STRATEGIES` provides presets for all 5 kinds: `summary`, `semantic_facts`, `preferences`, `episodes`, and `reflections`).
+  - Each strategy declares `name` (lowercase slug), `kind`, `enabled`, `trigger` (`minEvents` default `4`, `idleSeconds` default `300`, `onSessionEnd` default `true`), optional `promptOverride`, optional `skillPromptRef`, optional `model`, optional `maxTokensPerRun`, optional `ttlDays`, and optional `targetNamespaceTemplate`.
+- **Prompt Resolution & `agentskills.io` `SKILL.md` Security Boundary**:
+  - `resolveStrategyPrompt(strategy)` resolves prompts in strict precedence order: `strategy.promptOverride` → `resolveSkillPromptTemplate(strategy.skillPromptRef)` → `builtInStrategyPrompt(strategy.kind)`.
+  - `src/skills.ts` parses portable `agentskills.io` YAML frontmatter (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`) and strips it to return only the markdown body. **`skillPromptRef` is strictly a static prompt template** fed into a single bounded structured-JSON completion (`STRATEGY_LLM_TIMEOUT_MS = 25s`, `temperature: 0`) — it never executes tools or spawns arbitrary server-side agent loops.
+- **Stage 1 Pipeline (`runThreadExtraction`)**:
+  1. Loads un-extracted `thread_event` rows for `(ownerId, sessionId)` and checks per-strategy triggers against `strategy_watermark(owner_id, strategy_name, session_id)` (or runs immediately when `force: true` on `/v1/threads/:sessionId/flush`).
+  2. Writes an immutable Layer 1 transcript `source` (`kind: "transcript"`, `occurredAt` derived from the event timestamps) split into addressable `text_unit` spans.
+  3. Runs each qualifying extraction strategy (`summary`, `semantic_facts`, `preferences`, `episodes`) via the configured LLM provider (or deterministic offline extraction when no LLM key is set), attaching verbatim `text_unit` citations, exact bi-temporal bounds, optional `expiresAt` from `ttlDays`, and non-destructive `supersedes` links when updating an existing topic.
+  4. Advances `strategy_watermark.last_seq` and stamps `thread_event.extracted_at` once processed.
+
+### OpenTelemetry GenAI `v0.1.0` OTLP/HTTP JSON Span Mapping (`src/otelIngest.ts`)
+
+`POST /v1/otel/traces` accepts standard OTLP/HTTP JSON `ExportTraceServiceRequest` payloads (`resourceSpans[].scopeSpans[].spans[]`, plus legacy `instrumentationLibrarySpans[]` tolerated fail-open) without requiring any custom SDK:
+
+- **Exact Timestamp & Attribute Decoding**: `decodeOtlpAnyValue` / `decodeOtlpAttributes` unpack OTLP `KeyValue[]` (`stringValue`, `intValue`, `doubleValue`, `boolValue`, `arrayValue`, `kvlistValue`) and `unixNanoToIso` converts Unix nanoseconds to UTC ISO-8601 via `BigInt` division to eliminate IEEE-754 precision loss.
+- **Session & Actor Attribution**: resolves `sessionId` from `gen_ai.conversation.id` → `session.id` → `thread.id` → `traceId` (span attributes before resource attributes); resolves `actorId` from `gen_ai.agent.name` → `gen_ai.agent.id` → `service.name`.
+- **Message, Parts & Tool Extraction** (deduplicated per span on `role\0toolName\0content`):
+  1. `gen_ai.input.messages` / `gen_ai.output.messages`: supports string content, content-part arrays, OpenTelemetry GenAI `v0.1.0` `parts[]` (`text`, `tool_call`, `tool_call_response` / `tool_result`), and OpenAI-style `tool_calls[]`.
+  2. `execute_tool` spans: maps `gen_ai.tool.name`, `gen_ai.tool.call.arguments` / `gen_ai.tool.arguments`, and `gen_ai.tool.call.result` / `gen_ai.tool.output` into `role: "tool"` events.
+  3. Span `events[]`: maps `gen_ai.user.message`, `gen_ai.assistant.message`, `gen_ai.tool.message`, `gen_ai.system.message`, `gen_ai.content.prompt`, `gen_ai.content.completion`, and `gen_ai.choice`.
+  4. Legacy fallback: reads `gen_ai.prompt` / `gen_ai.completion` attributes only when no structured messages/events were extracted.
+- **Namespace Routing & Isolation**: reads `trove.space` / `trove.namespace` (or composes `/<tenant>/<product>[/<user>]/` from `trove.tenant`/`tenant.id`, `trove.product`/`product.id`, `trove.user`/`enduser.id`/`user.id`). Batches are sorted chronologically by `occurredAt` and appended to `thread_event`; pinned space keys remain strictly locked to their bound space and can never escape cross-tenant via trace attributes.
+
 ### Write-Time Reconcile Judge (`src/reconcile.ts`)
 
-Every `capture` and content-changing `update` enqueues a deduped `reconcile_node` job (`reconcile:<nodeId>`) to close the loop on supersession and contradiction detection:
+Every `capture` and content-changing `update` (excluding `maintenanceOnly: true` revisions) enqueues a deduped `reconcile_node` job (`reconcile:<nodeId>`) to close the loop on supersession and contradiction detection:
 
 - **Without an LLM provider (or with `TROVE_RECONCILE_JUDGE=0`)**: a conservative heuristic flags near-identical titles as duplicate candidates and never mutates the graph.
 - **With an LLM provider configured**: automatically active and bounded by three cost controls:
   1. **Calibrated Distance Gate (`SKIP_DISTANCE = 0.45`)**: semantic candidates farther than `0.45` cosine distance (calibrated on a labelled corpus via `scripts/calibrateReconcileBands.ts`) are skipped without calling the model (`via: "distance_gate"`).
-  2. **Single Batched Call**: up to `MAX_CANDIDATES = 5` surviving candidates are judged together in **one** JSON call (`0` or `1` LLM calls per write, `30s` timeout), letting the model compare competing versions in context.
+  2. **Single Batched Call**: up to `MAX_CANDIDATES = 5` surviving candidates are judged together in **one** JSON call (`0` or `1` LLM calls per write, `30s` timeout), using `eventTime ?? validFrom ?? updatedAt` as the chronological tie-breaker.
   3. **Per-Owner Hourly Budget**: capped at `DEFAULT_RECONCILE_JUDGE_BUDGET = 100` calls/owner/hour in process (`via: "budget"` on overflow; the job still succeeds without retry storms).
 - **Verdict Thresholds & Actions**:
   - `supersedes` (confidence `>= 0.8`) → writes a non-destructive `supersedes` edge from newer node to older node (deduped by `link()`, idempotent on replay).
   - `contradicts` (`>= 0.7`) and `duplicate` (`>= 0.9`) → recorded as review flags in the job result without destructive auto-invalidation.
 
-### 2-Stage Hybrid Dreaming (`src/dream.ts`, `src/dreamModel.ts`)
+### Dream v3: Hybrid Offline Consolidation, Cross-Summary Reflections & TTL Expiry (`src/dream.ts`, `src/dreamModel.ts`, `src/strategies.ts`)
 
-Dreaming is an opt-in (`TROVE_DREAM=1`) offline consolidation pass per owner (throttled to at most once every 6 hours, supported in both single-tenant and multi-tenant deployments):
+Offline consolidation combines Trove's 2-stage Hybrid Dream pass (`TROVE_DREAM=1`, throttled to at most once every 6 hours) with Stage 2 **Cross-Summary Consolidation** (`consolidate_summaries` / `reflections` strategy):
 
-- **Stage 1 — Zero-LLM Sieve (always runs at \$0)**:
-  1. Resolves supersessions overturned by later revisions (edge writes only).
-  2. Verifies up to `DREAM_DEFAULT_BUDGET = 200` notes against newer source spans, surfacing numeric changes and semantic conflict candidates.
+- **Dream Stage 1 — Zero-LLM Sieve (always runs at \$0)**:
+  1. Resolves supersessions overturned by later fact revisions (ignoring `consolidation:%` maintenance revisions; edge writes only).
+  2. Verifies up to `DREAM_DEFAULT_BUDGET = 200` notes against newer source spans (`occurredAt ?? createdAt` vs. `eventTime ?? validFrom ?? updatedAt`), surfacing numeric changes and semantic conflict candidates.
   3. Reports uncited sources.
   4. Discovers orphan-to-hub attachment candidates, off-vocabulary predicate / unmapped kind clusters (`policyProposals`, `>= 3` occurrences), and high-utility procedural pattern clusters (`skillCandidates`).
   5. Rebuilds deterministic entity overview pages for hubs with `3..40` current notes (`DREAM_PAGE_MARKER`).
-  6. Supports opt-in tombstone-only retirement of superseded/unused noise (never hard-deletes).
-- **Stage 2 — Optional Budgeted LLM Consolidation (`createLlmDreamModelFromEnv`)**:
-  - Automatically wired in `PgGraphStore` when `resolveLlmProvider()` finds a configured provider (using `defaultUtilityModel(provider)` and `25s` timeout).
-  - Each `performDream()` run wraps the stateless model via `adaptDreamModel(..., { maxCallsPerRun })` with a fresh per-run call budget (`DREAM_DEFAULT_LLM_BUDGET = 15`, model class default `DREAM_MODEL_DEFAULT_MAX_CALLS = 18`) and fail-open JSON parsing across four structured tasks:
-    1. `classifyConflict`: adjudicates top conflict candidates (`superseded` | `contradiction` | `compatible`) via non-destructive review annotations.
-    2. `synthesizePattern`: distills cross-note operational patterns for dense hubs (`>= 4` current claims).
-    3. `writeEntityNarrative`: generates concise ELI5 entity narrative pages (falling back seamlessly to deterministic `renderEntityPage` when unavailable or budget-exhausted).
-    4. `draftSkill`: compiles top `skillCandidates` into `graduatedSkillStore` as `candidate` drafts awaiting 1-click human approval.
+  6. Supports opt-in tombstone-only retirement of superseded/series/unused noise honoring `policy.retention` defaults (`retireAfterDays`, `retireSupersededAfterDays`, `keepSeries`).
+  7. **Automatic TTL Expiry Tombstoning**: softly tombstones any non-view node whose `expiresAt <= now` (`retired[].reason = "expired"`, never hard-deleting).
+- **Dream Stage 2 — Optional Budgeted LLM Pass (`createLlmDreamModelFromEnv`)**:
+  - Automatically wired in `PgGraphStore` when `resolveLlmProvider()` finds a configured provider (using `defaultUtilityModel(provider)` and `25s` timeout), wrapped via `adaptDreamModel(..., { maxCallsPerRun })` (`DREAM_DEFAULT_LLM_BUDGET = 15`, model class default `18`) across `classifyConflict`, `synthesizePattern`, `writeEntityNarrative`, and `draftSkill`.
+- **Dream v3 — Cross-Summary Consolidation (`runCrossSummaryConsolidation` in `src/strategies.ts`)**:
+  - Clusters episodic summaries and session episodes by topic and synthesizes Layer 3 `reflections` (`type: "pattern"`) via LLM or deterministic offline fallback.
+  - **Exact bi-temporal aggregation**: computes `validFrom = min(child.validFrom)`, `validUntil = max(child.validUntil)`, `eventTime = max(child.eventTime)`, and `consolidatedAt = now()`.
+  - **Lineage & transitive provenance**: links the new reflection to every contributing summary via `derived_from` edges AND propagates leaf `text_unit`/`sourceId` annotations (plus `metadata.derivedFromNodeIds` and `metadata.derivedFromSourceIds`).
+  - **Non-destructive evolution**: when an existing topic reflection evolves with new episodes, captures a **new** reflection node and links `supersedes` to the prior reflection without mutating the old node's `updated_at`.
+  - **Upward namespace rollup**: supports `targetNamespaceTemplate` (e.g. `"/{tenant}/{product}/"` with `{tenant}`/`{org}`, `{product}`/`{app}`, `{user}`, `{parent}`, and positional `{0}`..`{n}` placeholders via `resolveTargetNamespace`) or explicit `sourceOwnerIds` → `targetOwnerId` to roll user-level summaries up into shared product/tenant reflections.
+  - **Watermark deduplication**: tracks the SHA-256 digest of contributing `(nodeId:revisionId)` pairs in `strategy_watermark` under session `"__consolidation__"` so unchanged summary sets are skipped cleanly.
 
-### `LISTEN/NOTIFY` Outbox & `FOR UPDATE SKIP LOCKED` Job Worker
+### `LISTEN/NOTIFY` Outbox, `FOR UPDATE SKIP LOCKED` Job Worker & Dead-Letter Redrive
 
 - **Transactional Outbox (`src/pg/helpers.ts`, `src/pgNotify.ts`)**:
   - `safePgNotify` runs `SELECT pg_notify($1, $2)` inside the committing transaction after validating channel identifiers and enforcing a `< 7 KB` payload cap so notifications can never abort a graph write.
   - **`trove_job` channel**: notified on `graph_job` insert/commit to wake idle workers immediately.
   - **`trove_event` channel**: bridges mutation envelopes across peer replicas into `src/liveEvents.ts` (self-deduped via `LIVE_EVENTS_INSTANCE_ID`, feeding an owner-scoped 100-event ring buffer with SSE `Last-Event-ID` replay).
   - `createPgNotifier` maintains one dedicated `pg.Client` outside the connection pool (because `LISTEN` state is session-scoped), reconnects with exponential backoff (`1s..30s`), re-registers all subscribed channels after reconnect, and degrades to a safe no-op in memory mode.
-- **Job Worker (`src/jobWorker.ts`, `src/jobs.ts`)**:
+- **Job Worker & Priority Scheduling (`src/jobWorker.ts`, `src/jobs.ts`)**:
   - Subscribes to `trove_job` for near-instant wakeups while keeping a `30s` fallback safety poll (`maxJobsPerTick = 20`).
-  - Claims pending jobs with `FOR UPDATE SKIP LOCKED`, guaranteeing multiple API replicas never double-execute the same job.
-  - Deduplicates maintenance queues (`maintenance:<kind>`, `reconcile:<nodeId>`), tracks retry attempts and `dead` transitions, and self-chains follow-up batches for `refresh_embeddings` (embeds up to `256` missing rows per run in provider batches of `128`, chunks up to `50` un-chunked sources, and retires legacy per-line vectors).
+  - Claims pending jobs with `FOR UPDATE SKIP LOCKED` ordered by priority (`JOB_PRIORITY`: `refresh_embeddings: 60` > `reconcile_node: 50` > `extract_thread: 40` > `lint_graph: 30` > `consolidate_summaries: 15` > `recall_self_test: 10` > `dream: 5`), guaranteeing multiple API replicas never double-execute the same job.
+  - Deduplicates queues (`maintenance:<kind>`, `reconcile:<nodeId>`, `extract_thread:<owner>:<sessionId>`, `consolidate_summaries:<owner>`), tracks up to `JOB_MAX_ATTEMPTS = 5` retries across failures and lease reclaims before retiring rows to `status = 'dead'`, and self-chains follow-up batches for `refresh_embeddings`.
+  - **Dead-letter redrive (`POST /v1/jobs/redrive`)**: allows admins to reset scoped `dead` (and optionally `failed`) jobs filtered by `kind`, `jobIds`, and `limit` back to `pending` (`attempts = 0`, `error = NULL`, `run_after = now()`) and immediately wakes the worker via `trove_job`.
   - Can be disabled on web-only instances via `--no-autorun-jobs`; manual draining remains available via `npm run jobs:run`, `POST /v1/jobs/run`, or the `run_job` MCP tool.
 
 ---
@@ -321,30 +385,42 @@ This decouples the compiled Vite bundle (`web/dist`) from deployment secrets so 
 - **`ownerScope(context)`** returns `{ scoped, ownerId, readOwnerIds }`:
   - `scoped: true` for every authenticated credential (a scoped-but-null owner matches nothing, failing closed).
   - **Writes, listings, lint, export, and jobs** scope strictly to `ownerId`.
-  - **Agent read paths** (`search`, `recall`, `read`, `grep`, `neighborhood`, `evidence`, `readSourcesByIds`) scope to `readOwnerIds = [ownerId, ...sharedOwnerIds]`, combining the caller's private space (`mine`) with their active team's shared space (`team`).
+  - **Agent read paths** (`search`, `recall`, `read`, `grep`, `neighborhood`, `evidence`, `readSourcesByIds`) scope to `readOwnerIds = [ownerId, ...sharedOwnerIds]`, combining either a Clerk user's private space (`mine`) with their active team's shared space (`team`), or a hierarchical namespace leaf space with its ordered ancestor chain (`[leafSpaceId, ...ancestorSpaceIds]`) when `readScope === "ancestors"`.
   - `scoped: false` is reachable only by local unauthenticated superuser mode or trusted internal maintenance paths.
-- **Explicit space selection (`contextForSpace`)**: whenever a caller has an active team (`sharedOwnerIds`), writes must explicitly pass `space: "mine"` or `space: "team"` (omitting `space` throws `space_required`). Team writes switch `ownerId` to the shared team space ID.
-- **Row-Level Security (RLS)**: `db/migrations/040_enable_rls.sql` and `047_recall_receipts_and_outcomes.sql` enable Postgres RLS and revoke privileges from `anon`/`authenticated` roles as defense-in-depth on managed Postgres hosts.
+- **Explicit space selection (`contextForSpace`)**: whenever a Clerk caller has an active team (`teamOrgId` + `sharedOwnerIds`), writes must explicitly pass `space: "mine"` or `space: "team"` (omitting `space` throws `space_required`). Team writes switch `ownerId` to the shared team space ID. For hierarchical namespace callers with `readScope === "ancestors"`, writes remain bound exclusively to `ownerId` (the exact leaf space) and never target parent spaces.
+- **Row-Level Security (RLS)**: `db/migrations/040_enable_rls.sql`, `047_recall_receipts_and_outcomes.sql`, and `051_bitemporal_threads_and_strategies.sql` enable Postgres RLS and revoke privileges from `anon`/`authenticated` roles as defense-in-depth on managed Postgres hosts.
 
-### Admin-Managed Orgs, Isolated Graph Spaces & Transactional Purge (`050`, `src/orgStore.ts`, `src/routes/adminOrgs.ts`)
+### Hierarchical Namespaces, Ordered Ancestor Resolution & Transactional Purge (`050`, `052`, `src/orgStore.ts`, `src/routes/adminOrgs.ts`)
 
-Headless multi-org provisioning extends the existing tenancy tables additively so Clerk personal/team workspaces and admin-managed `org → isolated graph` hierarchies coexist cleanly in the same database:
+Headless multi-org provisioning and arbitrary 2–6 level hierarchical namespaces (`/tenant/product/user`) extend the existing tenancy tables additively so Clerk personal/team workspaces, 2-level `<org>/<graph>` spaces, and deep namespace trees coexist in the same database:
 
-- **Additive Migration (`db/migrations/050_admin_orgs_and_graph_spaces.sql`)**: Idempotent and boot-safe (`lock_timeout = '5s'`), creating **zero new tables** (reusing RLS-protected `tenant`, `space`, and `user_api_key`):
-  - `tenant`: adds `slug`, `metadata jsonb`, `status` (`'active' | 'suspended'`, `tenant_status_check`), and partial unique index `tenant_slug_key (slug) WHERE slug IS NOT NULL`.
-  - `space`: dynamically widens the `kind` check via `pg_constraint`/`pg_attribute` to `('private', 'shared', 'graph')`; adds `slug`, `name`, `metadata`, `status` (`space_status_check`), unique partial index `space_tenant_slug_key (tenant_id, slug) WHERE slug IS NOT NULL`, and `space_tenant_kind_idx (tenant_id, kind)`.
-  - `user_api_key`: drops `NOT NULL` on `user_id`, adds `tenant_id` and `space_id` FKs (`ON DELETE CASCADE`), `user_api_key_owner_check (user_id IS NOT NULL OR space_id IS NOT NULL)`, and partial indexes `user_api_key_space_idx` and `user_api_key_tenant_idx`.
-- **`OrgStore` (`PgOrgStore` & `InMemoryOrgStore` in `src/orgStore.ts`)**:
-  - Enforces `SLUG_PATTERN` (`^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$`) and rejects `RESERVED_SLUGS` (`all`, `mine`, `team`, `personal`, `shared`, `default`, `admin`).
-  - Mints show-once `trove_<24b base64url>` space-pinned keys stored as SHA-256 hashes only (`secret = null`, `user_id = null`, `SPACE_KEY_ALLOWED_SCOPES = ["graph:read", "graph:write", "graph:export"]`, default `["graph:read", "graph:write"]`).
-  - Maintains an in-process resolution cache with immediate eviction on key revocation, org/graph status update, or deletion, and maps errors deterministically (`OrgValidationError` → 400, `SpaceSuspendedError` → 403, `OrgNotFoundError` → 404, `OrgConflictError` → 409).
-- **Fail-Closed Runtime Space Targeting (`applySpaceTargeting` in `src/server.ts`)**:
-  - **Pinned keys**: resolve to `{ ownerId: spaceId, sharedOwnerIds: [], tenantId, pinnedSpaceId: spaceId, spaceSlug: "<org>/<graph>", superuser: false }`. If `status !== "active"` or `orgStatus !== "active"`, auth fails with `403 space_suspended`. Any attempt to override the space via `X-Trove-Space` or `/mcp?space=` to a different graph returns `403 space_forbidden`.
-  - **Admin targeting**: `X-Trove-Space` (`<org>/<graph>`, `<graph>` + `X-Trove-Org`, or `<spaceUuid>`) and `/mcp?space=` require admin privileges (`403 space_forbidden` for non-admins), reject combining with `X-Trove-Impersonate` (`400 invalid_header_combination`), fail closed on missing (`404 space_not_found`) or suspended (`403 space_suspended`) spaces, and re-bind `AuthContext` with `ownerId: resolved.spaceId`, `sharedOwnerIds: []`, `superuser: false` so `ownerScope()` strictly isolates every query and write.
+- **Additive Migrations (`050_admin_orgs_and_graph_spaces.sql`, `052_hierarchical_namespaces.sql`)**: Idempotent and boot-safe (`lock_timeout = '5s'`), creating **zero new tables** (reusing RLS-protected `tenant`, `space`, and `user_api_key`):
+  - `tenant`: adds `slug`, `metadata jsonb`, `status` (`'active' | 'suspended'`), partial unique `tenant_slug_key`, and **`namespace_schema jsonb`** (`{ levels: [{ key, regex?, allowedValues? }], autoProvision?, inheritPolicy? }`).
+  - `space`: widens `kind` to `('private', 'shared', 'graph')`; adds `slug`, `name`, `metadata`, `status`, **`parent_space_id uuid REFERENCES space(id) ON DELETE CASCADE`**, and **`namespace_path text`** (backfilled to `'/' || t.slug || '/' || s.slug || '/'` for existing 2-level graphs), indexed by unique `space_namespace_path_key`, `space_parent_idx`, and `space_namespace_path_prefix_idx (namespace_path text_pattern_ops)`.
+  - `user_api_key`: drops `NOT NULL` on `user_id`, adds `tenant_id`, `space_id` (`ON DELETE CASCADE`), `user_api_key_owner_check`, and **`read_ancestors boolean NOT NULL DEFAULT false`** (enabling default read-only ancestor inheritance for namespace-pinned keys).
+- **`OrgStore` & Path Normalization (`PgOrgStore` & `InMemoryOrgStore` in `src/orgStore.ts`)**:
+  - `normalizeNamespacePath` / `splitNamespacePath` enforce `MIN_NAMESPACE_SEGMENTS = 2` through `MAX_NAMESPACE_SEGMENTS = 6`, `SLUG_PATTERN` (`^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$`), rejection of `RESERVED_SLUGS` on the org root, and rejection of path traversal (`..`) or empty segments (`//`).
+  - `validateNamespaceSegments` checks sub-org segments against `tenant.namespace_schema.levels` (`allowedValues` and eagerly compiled `regex`). When `namespaceSchema.autoProvision === true` and the org is active, `resolveGraphRef(..., { autoProvision: true })` validates the path and atomically ensures the leaf and all missing intermediate parent spaces.
+  - Mints show-once `trove_<24b base64url>` space-pinned keys stored as SHA-256 hashes only (`secret = null`, `user_id = null`, `SPACE_KEY_ALLOWED_SCOPES = ["graph:read", "graph:write", "graph:export"]`, optional `readAncestors: boolean`).
+  - Maintains an in-process resolution cache with immediate eviction on key revocation, org/space status update, or deletion, and maps errors deterministically (`OrgValidationError` → `400`, `SpaceSuspendedError` → `403`, `OrgNotFoundError` → `404`, `OrgConflictError` → `409`).
+- **Fail-Closed Runtime Targeting & Ordered `array_position` Ancestor Precedence (`applySpaceTargeting` in `src/auth.ts`, `src/pgStore.ts`)**:
+  - **Pinned keys**: resolve to `{ ownerId: spaceId, sharedOwnerIds: readScope === "ancestors" ? ancestorSpaceIds : [], tenantId, pinnedSpaceId: spaceId, namespacePath, ancestorSpaceIds, readScope, superuser: false }`. Attempting to target a different space returns `403 space_forbidden`; suspended org/space returns `403 space_suspended`.
+  - **Admin targeting**: `X-Trove-Space` (`<org>/<graph>`, `/<org>/<product>/<user>/`, `<relative>` + `X-Trove-Org`, or `<spaceUuid>`), `X-Trove-Read-Scope: exact | ancestors`, and `/mcp?space=<path>&readScope=ancestors` require admin privileges (`403 space_forbidden` for non-admins), reject conflicting header/query `readScope` values (`400 invalid_read_scope`), reject invalid/schema-violating paths (`400 invalid_namespace`), and reject combining with `X-Trove-Impersonate` (`400 invalid_header_combination`).
+  - **Strict leaf-first read precedence (`user > product > tenant`)**: `ancestorSpaceIds` is ordered nearest-parent-first, so `readOwnerIds = [leafSpaceId, ...ancestorSpaceIds]` encodes exact specificity order. In `PgGraphStore.read()` and `nodeIdForSlug()`, slug resolution orders matching rows with:
+    ```sql
+    ORDER BY array_position($3::uuid[], n.owner_id) ASC NULLS LAST
+    LIMIT 1
+    ```
+    guaranteeing deterministic multi-level override resolution across arbitrary 3–6 level hierarchies (mirrored by index order in `InMemoryGraphStore`), while **all writes** remain strictly bound to `ownerId` (the leaf space).
   - **In-memory parity (`src/store.ts`)**: `InMemoryGraphStore` maintains per-owner tracking maps (`nodeOwnerIds`, `edgeOwnerIds`, `annotationOwnerIds`, `viewOwnerIds`, `eventOwnerIds`) and per-owner slug indexes (`slugIndex`, `viewSlugIndex`), stamping demo `seed()` rows with an internal `SEED_OWNER` so scoped spaces start empty and stay completely isolated.
-- **Transactional `purgeSpace(spaceId)` (`PgGraphStore.purgeSpace` in `src/pgStore.ts`, `InMemoryGraphStore.purgeSpace` in `src/store.ts`)**:
-  - Used by both `POST .../wipe` (clears data while preserving the graph and its pinned keys) and `DELETE` on graphs/orgs (clears data, revokes keys via `ON DELETE CASCADE`, and removes the space/tenant).
-  - Flushes buffered read activations first, then inside **one ACID transaction** collects distinct `source.storage_uri` values, breaks circular/self-referencing FKs (`node.current_revision_id`, `graph_view.root_node_id`, `edge.invalidated_by`, `edge.source_id`, `node_revision.source_id`, `text_unit.parent_text_unit_id`), and deletes in strict FK order across `annotation`, `edge`, `reconcile_flag`, `topic_brief_cache`, `graph_view`, `node_revision`, `text_chunk`, `text_unit`, `node`, `source`, `graph_event`, `graph_job`, `embedding` (`tenant_id`), `mcp_task`, `billing_monthly_usage`, `space_policy`, `recall_outcome`, `recall_receipt`, `write_idempotency`, and `graduated_skill` — leaving zero orphaned unscoped `NULL` rows.
+- **Ancestor Policy Inheritance (`resolveEffectiveWorkspacePolicy` in `src/workspacePolicy.ts`, `GET /v1/policy?effective=true`)**:
+  - Walks the namespace chain from root ancestor → leaf (`[tenantSpaceId, productSpaceId, userSpaceId]`) and merges policies deterministically:
+    - `strategies`: child overrides parent by `strategy.name` (unmentioned parent strategies are inherited).
+    - `enforcement`, `kinds`, `predicateAliases`, `retention`: child keys override parent keys.
+    - `predicates`, `anchors`, `rules`: deduplicated union across the chain.
+- **Transactional `purgeSpace(spaceId)` & Subtree Purge (`PgGraphStore.purgeSpace` in `src/pgStore.ts`, `InMemoryGraphStore.purgeSpace` in `src/store.ts`)**:
+  - Used by `POST .../wipe`, `DELETE` on graphs/orgs, and `DELETE /v1/admin/orgs/:org/namespaces?prefix=...` (purging every descendant space in the subtree).
+  - Flushes buffered read activations first, then inside **one ACID transaction** collects distinct `source.storage_uri` values, breaks circular/self-referencing FKs (`node.current_revision_id`, `graph_view.root_node_id`, `edge.invalidated_by`, `edge.source_id`, `node_revision.source_id`, `text_unit.parent_text_unit_id`), and deletes in strict FK order across `annotation`, `edge`, `reconcile_flag`, `topic_brief_cache`, `graph_view`, `node_revision`, `text_chunk`, `text_unit`, `node`, `source`, `thread_event`, `strategy_watermark`, `graph_event`, `graph_job`, `embedding` (`tenant_id`), `mcp_task`, `billing_monthly_usage`, `space_policy`, `recall_outcome`, `recall_receipt`, `write_idempotency`, and `graduated_skill` — leaving zero orphaned unscoped `NULL` rows.
   - Returns `{ storageUris }` so the route handler can perform best-effort R2 blob cleanup after commit.
 
 ### Reserved Node Metadata Keys (`src/graphCore.ts`)
@@ -381,7 +457,7 @@ Trove enforces its environment variable surface in CI via `tests/env-surface.tes
 
 ### Unified LLM Provider Resolution (`src/llmProvider.ts`)
 
-All LLM consumers—graph chat, recall reranking, write reconciliation, vision OCR, and dreaming—share one resolver (`resolveLlmProvider()`):
+All LLM consumers—graph chat, recall reranking, write reconciliation, declarative strategy extraction/consolidation, vision OCR, and dreaming—share one resolver (`resolveLlmProvider()`):
 
 1. **Explicit override**: `TROVE_LLM_PROVIDER` (`baseten` | `openrouter` | `openai`) selects the provider outright; a missing key or unknown value disables LLM calls cleanly.
 2. **Automatic precedence (when `TROVE_LLM_PROVIDER` is unset)**:
@@ -392,7 +468,7 @@ All LLM consumers—graph chat, recall reranking, write reconciliation, vision O
 
 ### Custom OpenAI-Compatible Gateway Utility-Model Fallback
 
-JSON utility calls (reranking, reconcile judge, vision OCR, dreaming) resolve their model via `defaultUtilityModel(provider)`:
+JSON utility calls (reranking, reconcile judge, declarative strategies, vision OCR, dreaming) resolve their model via `defaultUtilityModel(provider)`:
 
 | Resolved Provider | Default Utility Model |
 |---|---|

@@ -631,6 +631,14 @@ export async function remember(
         }
       : undefined;
 
+  const temporalFields = {
+    ...(input.validFrom !== undefined ? { validFrom: input.validFrom } : {}),
+    ...(input.validUntil !== undefined ? { validUntil: input.validUntil } : {}),
+    ...(input.eventTime !== undefined ? { eventTime: input.eventTime } : {}),
+    ...(input.consolidatedAt !== undefined ? { consolidatedAt: input.consolidatedAt } : {}),
+    ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+  };
+
   if (!target) {
     const node = await store.capture({
       title: input.title,
@@ -640,6 +648,7 @@ export async function remember(
       evidence,
       links,
       ...(nodeMetadata !== undefined ? { metadata: nodeMetadata } : {}),
+      ...temporalFields,
     }, context);
     scoreSupport(node);
     await linkAcrossSpaces(node.id);
@@ -678,6 +687,7 @@ export async function remember(
     summary: input.summary,
     ...(input.content !== undefined ? { content: input.content } : {}),
     ...(nodeMetadata !== undefined ? { metadata: nodeMetadata } : {}),
+    ...temporalFields,
     evidence,
     links,
   };
@@ -864,17 +874,34 @@ async function restore(store: GraphStore, ids: string[], context?: GraphOperatio
 
 /** Read anything by id or slug: nodes first, then raw sources. */
 export async function readAny(store: GraphStore, input: ReadAnyInput, context?: GraphOperationContext): Promise<ReadAnyResult | null> {
+  const readOpts = input.includeExpired ? { includeExpired: true } : undefined;
   if (input.slug) {
-    const node = await store.read({ slug: input.slug, ...(input.asOf ? { asOf: input.asOf } : {}) }, context);
+    const node = await store.read(
+      {
+        slug: input.slug,
+        ...(input.asOf ? { asOf: input.asOf } : {}),
+        ...(input.includeExpired !== undefined ? { includeExpired: input.includeExpired } : {}),
+      },
+      context,
+      readOpts,
+    );
     if (node) return { kind: "node", node };
     // A merged-away slug still held by an agent opens the note that absorbed it.
     // ponytail: one hop; follow a chain if survivors start getting merged again.
     const successor = input.asOf ? null : await store.successorOfRetired?.(input.slug, context);
-    const survivor = successor ? await store.read({ nodeId: successor }, context) : null;
+    const survivor = successor ? await store.read({ nodeId: successor }, context, readOpts) : null;
     return survivor ? { kind: "node", node: survivor, redirectedFrom: input.slug } : null;
   }
   if (!input.id) return null;
-  const node = await store.read({ nodeId: input.id, ...(input.asOf ? { asOf: input.asOf } : {}) }, context);
+  const node = await store.read(
+    {
+      nodeId: input.id,
+      ...(input.asOf ? { asOf: input.asOf } : {}),
+      ...(input.includeExpired !== undefined ? { includeExpired: input.includeExpired } : {}),
+    },
+    context,
+    readOpts,
+  );
   if (node) return { kind: "node", node };
   const source = await store.readSource({ sourceId: input.id }, context);
   if (source) return { kind: "source", source };

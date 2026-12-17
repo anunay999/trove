@@ -51,8 +51,9 @@ Send credentials via `Authorization: Bearer <token>`. Trove resolves bearer toke
 
 | Header | Purpose |
 |---|---|
-| `X-Trove-Space` | Target an isolated org graph: `<org>/<graph>`, `<graph>` (when paired with `X-Trove-Org`), or `<spaceUuid>`. Requires `graph:admin` (or a matching pinned `trove_*` key). Fail-closed: `404 space_not_found`, `403 space_forbidden`, `403 space_suspended`. Cannot be combined with `X-Trove-Impersonate` (`400 invalid_header_combination`). Ignored on `GET /v1/me` and global `/v1/admin/*` routes. |
-| `X-Trove-Org` | Optional companion org slug header when `X-Trove-Space` passes only `<graph>` (also ignored on `GET /v1/me` and `/v1/admin/*`). |
+| `X-Trove-Space` | Target an isolated org graph or hierarchical namespace (2–6 segments): `<org>/<graph>`, `/<org>/<product>/<user>/`, `<graph>` (paired with `X-Trove-Org`), or `<spaceUuid>`. Requires `graph:admin` (or a matching pinned `trove_*` key). Fail-closed: `404 space_not_found`, `400 invalid_namespace`, `403 space_forbidden`, `403 space_suspended`. Cannot be combined with `X-Trove-Impersonate` (`400 invalid_header_combination`). Ignored on `GET /v1/me` and global `/v1/admin/*` routes. |
+| `X-Trove-Org` | Optional companion org slug header when `X-Trove-Space` passes only the relative path/graph slug (also ignored on `GET /v1/me` and `/v1/admin/*`). |
+| `X-Trove-Read-Scope` | Controls read-only ancestor inheritance on hierarchical namespaces: `exact` *(default)* or `ancestors`. When `ancestors` is set (or a pinned key has `readAncestors: true`), reads merge parent spaces with strict leaf-first precedence (`user > product > tenant`), while **writes always target the exact leaf space**. Invalid or conflicting values (against `?readScope=`) return `400 invalid_read_scope`. |
 | `X-Trove-Interface` | Overrides audit attribution on `graph_event.interface_id` (defaults to `http`, `mcp`, or `cli`) |
 | `X-Request-Id` | Preserved on `graph_event.request_id` for end-to-end request tracing |
 | `X-Trove-Impersonate` | **Admin-only (`/v1` only, never `/mcp`):** Pass a `<clerkUserId>` to read/write that user's graph while keeping your own `actor_id` in the audit log. Does not expose or manage the target's API keys or `/v1/admin/*`. Rejects non-admins (`403 insufficient_scope`), unknown targets (`403 unknown_user`), waitlisted/suspended targets (`403 inactive_user`), and combining with `X-Trove-Space`/`X-Trove-Org` (`400 invalid_header_combination`). |
@@ -67,7 +68,7 @@ Send credentials via `Authorization: Bearer <token>`. Trove resolves bearer toke
 
 Stores raw text (meeting transcript, doc, email, log paste) as an immutable Layer 1 **source** split into addressable `text_unit` spans. Body limit: 10 MB.
 
-- **Key fields:** `kind`, `title`, `contentText`, optional `uri`, `metadata` (JSON object), `space` (`"mine"` | `"team"`), `idempotencyKey`.
+- **Key fields:** `kind`, `title`, `contentText`, optional `uri`, `occurredAt` (ISO-8601 world-time timestamp when the event/document happened, distinct from ingest `createdAt`), `metadata` (JSON object), `space` (`"mine"` | `"team"`), `idempotencyKey`.
 - **Returns:** `{ source, textUnits }`. Raw sources are evidence — follow up with `POST /v1/remember` to save distilled, recallable notes citing those spans.
 
 #### `POST /v1/sources/upload` — Direct Document & Media Upload (No R2 Required) (`graph:write`)
@@ -112,6 +113,70 @@ When Cloudflare R2 / S3 object storage is configured (useful if you also want ra
 
 *(Low-level source inspection: `POST /v1/source` reads a source by id; `POST /v1/document` reads a full document view.)*
 
+### Async Thread & OpenTelemetry Trace Ingestion
+
+Instead of asking every agent turn to call `remember` inline, you can stream raw conversation and tool events out-of-band and let Trove's background strategies extract durable memories automatically (see [Declarative Memory Strategies](#declarative-memory-strategies)).
+
+| Method & Path | Scope | Description |
+|---|---|---|
+| `POST /v1/threads/:sessionId/events` | `graph:write` | Append 1–500 raw events (`role`: `user` \| `assistant` \| `system` \| `tool`, `content`, optional `actorId`, `toolName`, `occurredAt`, `metadata`) to a session buffer. When `autoExtract` is not `false` and an enabled strategy trigger fires, Trove automatically queues a deduped `extract_thread` job. Returns `{ sessionId, appended, queuedJobId? }`. |
+| `GET /v1/threads/:sessionId/events` | `graph:read` | Inspect buffered or extracted events for `:sessionId`. Query params: `afterSeq`, `unextractedOnly=true`, `limit`, `tail=true`. Returns `{ sessionId, events }`. |
+| `POST /v1/threads/:sessionId/flush` | `graph:write` | Explicitly extract buffered events (and optionally consolidate cross-session reflections). Body: `{ async?: boolean, strategies?: string[], consolidate?: boolean }`. Sync mode (`async: false`, default) returns `{ sessionId, extraction, consolidation? }`; async mode (`async: true`) returns `{ sessionId, queuedJobIds }`. |
+| `POST /v1/otel/traces` | `graph:write` | Standard **OpenTelemetry GenAI Semantic Conventions (`v0.1.0`)** OTLP/HTTP JSON receiver (`ExportTraceServiceRequest`). Maps spans into `thread_event` batches and auto-queues extraction when policy triggers fire (or pass `?flush=true`). Returns `{ acceptedSpans, skippedSpans, appendedEvents, sessions }`. |
+
+**Example — Append live thread events and flush:**
+
+```bash
+curl -fsS -X POST "https://trove.acme.com/v1/threads/sess-42/events" \
+  -H "Authorization: Bearer <token-or-pinned-key>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "events": [
+      { "role": "user", "content": "Always format SQL keywords in lowercase.", "occurredAt": "2026-12-17T10:00:00Z" },
+      { "role": "assistant", "content": "Got it — I will use lowercase SQL keywords in all queries." }
+    ]
+  }'
+
+# Force immediate extraction (and optionally run cross-session reflection consolidation)
+curl -fsS -X POST "https://trove.acme.com/v1/threads/sess-42/flush" \
+  -H "Authorization: Bearer <token-or-pinned-key>" \
+  -H "Content-Type: application/json" \
+  -d '{ "async": false, "consolidate": true }'
+```
+
+**Example — Send OpenTelemetry GenAI (`v0.1.0`) spans to `POST /v1/otel/traces`:**
+
+Trove extracts `gen_ai.conversation.id` (falling back to `session.id`, `thread.id`, or `traceId`), `gen_ai.agent.name`/`gen_ai.agent.id`, `gen_ai.input.messages`, `gen_ai.output.messages` (including `parts[]` tool calls/results), `execute_tool` spans, and span `events[]`. Set `trove.space` or `trove.namespace` on resource or span attributes to route into a hierarchical namespace (pinned keys remain strictly locked to their bound space).
+
+```bash
+curl -fsS -X POST "https://trove.acme.com/v1/otel/traces" \
+  -H "Authorization: Bearer <token-or-pinned-key>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "resourceSpans": [{
+      "resource": {
+        "attributes": [
+          { "key": "trove.namespace", "value": { "stringValue": "/acme/payments/user-42/" } },
+          { "key": "gen_ai.agent.name", "value": { "stringValue": "support-bot" } }
+        ]
+      },
+      "scopeSpans": [{
+        "spans": [{
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+          "spanId": "00f067aa0ba902b7",
+          "startTimeUnixNano": "1765965600000000000",
+          "endTimeUnixNano": "1765965602000000000",
+          "attributes": [
+            { "key": "gen_ai.conversation.id", "value": { "stringValue": "conv-901" } },
+            { "key": "gen_ai.input.messages", "value": { "stringValue": "[{\"role\":\"user\",\"content\":\"We switched Stripe retries to exponential backoff.\"}]" } },
+            { "key": "gen_ai.output.messages", "value": { "stringValue": "[{\"role\":\"assistant\",\"content\":\"Noted — recorded the Stripe retry policy update.\"}]" } }
+          ]
+        }]
+      }]
+    }]
+  }'
+```
+
 ### Remembering, Updating & Linking Nodes
 
 #### `POST /v1/remember` (`graph:write:capture` / `graph:write:update`)
@@ -123,6 +188,7 @@ The single recommended write endpoint for distilled beliefs. Exact title/slug ma
   - `nodeId` / `slug` — force updating a specific node
   - `kind` — optional workspace-registered subtype (stored in `metadata.kind` and routed to its default hub)
   - `metadata` — arbitrary caller JSON object merged onto `node.metadata` (see [Metadata Filtering & Inline Source Provenance](#4-metadata-filtering--inline-source-provenance))
+  - **Bi-temporal & TTL fields (all optional ISO-8601 timestamps):** `eventTime` (when the underlying fact occurred), `validFrom` / `validUntil` (world-time validity interval), `consolidatedAt`, and `expiresAt` (automatic TTL expiry; once `expiresAt <= now`, the node is excluded from `search`, `recall`, `grep`, and `read` by default and tombstoned by Dream)
   - `evidence` — prefer `{ "quote": "exact words from the span" }` (resolved to a `text_unit` with a W3C `TextQuoteSelector`); `{ "textUnitId": "..." }` also works for IDs served in the session
   - `links` — array of edges to create alongside the node
   - `inferred` — set `true` when saving synthesis with no raw source
@@ -136,8 +202,8 @@ The single recommended write endpoint for distilled beliefs. Exact title/slug ma
 
 | Endpoint | Scope | What it does |
 |---|---|---|
-| `POST /v1/capture` | `graph:write:capture` | Create a new node directly; accepts caller `metadata` (with reserved-key protection) |
-| `POST /v1/update` | `graph:write:update` | Revise an existing node by ID with optimistic revision check; accepts caller `metadata` (merged with reserved-key protection) |
+| `POST /v1/capture` | `graph:write:capture` | Create a new node directly; accepts caller `metadata` (with reserved-key protection) and bi-temporal/TTL fields (`validFrom`, `validUntil`, `eventTime`, `consolidatedAt`, `expiresAt`) |
+| `POST /v1/update` | `graph:write:update` | Revise an existing node by ID with optimistic revision check; accepts caller `metadata`, bi-temporal/TTL fields, `changeReason`, and `maintenanceOnly: true` (updates `consolidatedAt` with a `consolidation:*` reason without reviving a superseded fact) |
 | `POST /v1/link` | `graph:write:link` | Add a typed bitemporal edge (`fromNodeId`, `toNodeId`, `predicate`, optional `validFrom`/`validUntil`, optional `supersedesEdgeId` to atomically expire the replaced edge). Overlapping world-time versions of `(from, to, predicate)` return `409 { error, conflictingEdgeId }`. |
 | `POST /v1/invalidate-edge` | `graph:write:link` | Expire an edge (`invalidationReason: "invalidated"`) without deleting history |
 | `POST /v1/forget` | `graph:write:link` | Retire beliefs on the record (`nodeIds`/`slugs` tombstone nodes; `edgeIds` expire links; `query` previews by default with `dryRun: true`; `restore: true` un-tombstones nodes) |
@@ -151,19 +217,20 @@ The single recommended write endpoint for distilled beliefs. Exact title/slug ma
 
 Best for **open-ended questions** (e.g. `"How do we handle annual plan refunds?"`). Runs hybrid search + graph expansion + ranking and packs a token-budgeted brief.
 
-- **Input:** `{ query, tokenBudget?, types?, depth?, includeEvidence?, bodies?, maxSemanticDistance?, metadata? }`
+- **Input:** `{ query, tokenBudget?, types?, depth?, includeEvidence?, bodies?, maxSemanticDistance?, metadata?, sessionId? }`
   - `tokenBudget`: default `8000` (covers the entire serialized JSON response).
   - `bodies`: default `false` (bodies appear once in `context`; set `true` to also inline bodies inside `atoms`).
   - `maxSemanticDistance`: cosine-distance ceiling `0–2` (default `0.55`).
   - `metadata`: JSONB `@>` containment filter (details below).
-  - **No `asOf`:** `recall` always reflects present belief and rejects `asOf` (use `POST /v1/read` or `POST /v1/neighborhood` for history). Temporal phrases inside `query` (e.g. `"in January"`, `"currently"`) are automatically parsed to reweight ranking and returned in `temporalScope`.
-- **Output:** `{ context, atoms, edges, evidence, citations, sources, spentTokens, contextTokens, truncated, weakMatch, temporalScope?, receiptId?, replayUrl? }`
+  - `sessionId`: optional live thread session ID. Appends the un-extracted working-memory tail from `thread_event` (packed newest-first within `tokenBudget`, emitted chronologically under `## Recent Session Events` in `context` and returned as `recentEvents[]`) so agents never miss recent turns before background extraction completes.
+  - **No `asOf`:** `recall` always reflects present belief and rejects `asOf` (use `POST /v1/read` or `POST /v1/neighborhood` for history). Temporal phrases inside `query` (e.g. `"in January"`, `"currently"`) are automatically parsed to reweight ranking using `eventTime` / `validFrom` / `validUntil` and returned in `temporalScope`.
+- **Output:** `{ context, atoms, edges, evidence, citations, sources, recentEvents?, spentTokens, contextTokens, truncated, weakMatch, temporalScope?, receiptId?, replayUrl? }`
   - `weakMatch: true` indicates no strong direct or semantic match — treat results as leads.
-  - `atoms` carry `score`, `hops`, `tokens`, `provenance`, `graph` (`"private"` | `"workspace"`), and `contentTruncated`.
+  - `atoms` carry `score`, `hops`, `tokens`, `provenance`, `graph` (`"private"` | `"workspace"`), and `contentTruncated`. Consolidated reflections automatically hydrate leaf citations across `derived_from` edges so provenance stays grounded in original sources.
 
 ### `POST /v1/search` (`graph:read`)
 
-Low-level hybrid, lexical, or semantic search returning raw matched nodes and `textUnits`.
+Low-level hybrid, lexical, or semantic search returning raw matched nodes and `textUnits` (automatically excluding TTL-expired nodes where `expiresAt <= now`).
 
 - **Input:** `{ query, mode?: "hybrid" | "lexical" | "semantic", limit?, includeTextUnits?, types?, metadata? }`
 - **Output:** Matched nodes, `textUnits`, and a hydrated `sources` map covering every returned `textUnit`.
@@ -177,17 +244,17 @@ Best for **exact strings, ticket IDs, error codes, ports, or flags** (regex with
 
 ### `POST /v1/read` (`graph:read`)
 
-Opens the **complete body** of one memory node (by `id` or `slug`) or falls back to a raw source by `id`.
+Opens the **complete body** of one memory node (by `id`/`nodeId` or `slug`) or falls back to a raw source by `id`.
 
-- **Input:** `{ id?, slug?, asOf? }`
-- **Output (node):** Full `content`, `summary`, `metadata`, `evidence`, `annotations`, revision token, and hydrated `sources` map for all cited sources. Passing `asOf` returns the historical snapshot of `title`, `summary`, and `content` recorded at that timestamp. Explicitly reading a node also strengthens its activation score.
+- **Input:** `{ nodeId?, id?, slug?, asOf?, includeExpired? }` *(also available via `GET /v1/nodes/:slug?includeExpired=true` when inspecting expired nodes by slug)*
+- **Output (node):** Full `content`, `summary`, `metadata`, bi-temporal fields (`validFrom`, `validUntil`, `eventTime`, `consolidatedAt`, `expiresAt`), `evidence`, `annotations`, revision token, and hydrated `sources` map for all cited sources. Passing `asOf` returns the historical snapshot recorded at that timestamp; passing `includeExpired: true` returns nodes past their `expiresAt` TTL. Explicitly reading a node also strengthens its activation score.
 
 ### `POST /v1/neighborhood` (`graph:read`)
 
 Expands a bounded graph neighborhood around a seed node.
 
 - **Input:** `{ nodeId, depth?, predicates?, maxNodes? (default 100, max 500), asOf?, validAt?, includeExpired? }`
-- **Output:** Nodes (each with BFS `level` from seed) and connecting edges (defaulting to currently active beliefs; use `asOf` for transaction-time history, `validAt` for world-time validity, or `includeExpired` for full edge history).
+- **Output:** Nodes (each with BFS `level` from seed) and connecting edges (defaulting to currently active, non-expired beliefs; use `asOf` for transaction-time history, `validAt` for world-time validity, or `includeExpired` for full history).
 
 ### `POST /v1/graph-chat` (`graph:read`)
 
@@ -319,7 +386,7 @@ Pass `metadata` to `POST /v1/recall`, `POST /v1/search`, `POST /v1/grep`, or `PO
 
 ## 5. Admin Orgs, Isolated Graphs & Pinned Keys
 
-Provision and manage organizations, **100% isolated graphs**, and space-pinned `trove_*` API keys over HTTP. Every route below works with a `graph:admin` `TROVE_SERVICE_TOKENS` token, an active Clerk admin, or local unauthenticated mode — **no Clerk setup required**. Non-admin callers receive `403 admin_required`.
+Provision and manage organizations, **100% isolated graphs**, **hierarchical namespaces** (`/tenant/product/user`, 2–6 segments), and space-pinned `trove_*` API keys over HTTP. Every route below works with a `graph:admin` `TROVE_SERVICE_TOKENS` token, an active Clerk admin, or local unauthenticated mode — **no Clerk setup required**. Non-admin callers receive `403 admin_required`.
 
 For a complete self-hosting walkthrough with copy-paste commands, see [docs/deployment.md](deployment.md#2-company-self-hosting-admin-account--multi-org-workflow).
 
@@ -327,14 +394,35 @@ For a complete self-hosting walkthrough with copy-paste commands, see [docs/depl
 
 | Method & Path | Body | Response | Notes |
 |---|---|---|---|
-| `POST /v1/admin/orgs` | `{ slug, name, metadata? }` | `201 { org }` | Creates an org (`409 conflict` if slug already exists) |
-| `PUT /v1/admin/orgs/:org` | `{ name, metadata? }` | `201`/`200 { org, created }` | Idempotent create-or-update by org slug |
+| `POST /v1/admin/orgs` | `{ slug, name, metadata?, namespaceSchema? }` | `201 { org }` | Creates an org (`409 conflict` if slug already exists) |
+| `PUT /v1/admin/orgs/:org` | `{ name, metadata?, namespaceSchema? }` | `201`/`200 { org, created }` | Idempotent create-or-update by org slug |
 | `GET /v1/admin/orgs` | — | `200 { orgs }` | Lists all admin-managed organizations (with `graphCount`) |
-| `GET /v1/admin/orgs/:org` | — | `200 { org, graphs }` | Fetches org details and all graphs belonging to it |
-| `PATCH /v1/admin/orgs/:org` | `{ name?, metadata?, status? }` | `200 { org }` | Updates name, metadata, or `status` (`"active"` \| `"suspended"`) |
-| `DELETE /v1/admin/orgs/:org` | — | `200 { deleted, purgedSpaces, deletedBlobs }` | Purges all graph data and best-effort R2 blobs, revokes keys, and deletes the org |
+| `GET /v1/admin/orgs/:org` | — | `200 { org, graphs }` | Fetches org details (including `namespaceSchema`) and all graphs/namespaces belonging to it |
+| `PATCH /v1/admin/orgs/:org` | `{ name?, metadata?, status?, namespaceSchema? }` | `200 { org }` | Updates name, metadata, `status` (`"active"` \| `"suspended"`), or `namespaceSchema` |
+| `DELETE /v1/admin/orgs/:org` | — | `200 { deleted, purgedSpaces, deletedBlobs }` | Purges all graph/namespace data and best-effort R2 blobs, revokes keys, and deletes the org |
+
+**Optional `namespaceSchema` on an organization:**
+
+```json
+{
+  "namespaceSchema": {
+    "levels": [
+      { "key": "product", "allowedValues": ["payments", "support"] },
+      { "key": "user", "regex": "^user-[a-z0-9-]+$" }
+    ],
+    "autoProvision": true,
+    "inheritPolicy": true
+  }
+}
+```
+
+- `levels`: 1–5 sub-org level rules (`key`, optional `allowedValues`, optional `regex`) validated eagerly on write.
+- `autoProvision`: when `true`, admin requests targeting a valid non-existent namespace path automatically provision the leaf and any missing parent spaces.
+- `inheritPolicy`: enables ancestor workspace policy inheritance down the namespace tree (`GET /v1/policy?effective=true`).
 
 ### Isolated Graphs (`/v1/admin/orgs/:org/graphs`)
+
+Fully backwards-compatible 2-level `<org>/<graph>` endpoints (canonical namespace path `/<org>/<graph>/`):
 
 | Method & Path | Body | Response | Notes |
 |---|---|---|---|
@@ -346,33 +434,63 @@ For a complete self-hosting walkthrough with copy-paste commands, see [docs/depl
 | `POST /v1/admin/orgs/:org/graphs/:graph/wipe` | — | `200 { wiped, deletedBlobs }` | Purges all nodes, sources, edges, embeddings, and blobs while **keeping the graph and its pinned keys active** |
 | `DELETE /v1/admin/orgs/:org/graphs/:graph` | — | `200 { deleted, deletedBlobs }` | Purges all graph data + blobs, revokes keys, and deletes the graph |
 
-### Space-Pinned API Keys (`/v1/admin/orgs/:org/graphs/:graph/keys`)
+### Hierarchical Namespaces (`/v1/admin/orgs/:org/namespaces`)
 
-| Method & Path | Body | Response | Notes |
+Organize spaces into arbitrary 2–6 segment paths (`/<org>/<seg2>/.../<leaf>/`, e.g. `/acme/payments/user-42/`):
+
+| Method & Path | Body / Query | Response | Notes |
 |---|---|---|---|
-| `POST /v1/admin/orgs/:org/graphs/:graph/keys` | `{ name, scopes? }` | `201 { key, record }` | Mints a **show-once** `trove_…` key pinned permanently to `:org/:graph`. Default scopes: `["graph:read", "graph:write"]`; allowed: `graph:read`, `graph:write`, `graph:export`. |
-| `GET /v1/admin/orgs/:org/graphs/:graph/keys` | — | `200 { keys }` | Lists key metadata (`id`, `name`, `keyPrefix`, `scopes`, `lastUsedAt`, `revokedAt`) — secrets are never stored or returned again |
+| `POST /v1/admin/orgs/:org/namespaces` | `{ path, name?, metadata? }` | `201`/`200 { space, created, ancestorsCreated }` | Ensures the namespace path and any missing intermediate parent spaces atomically (validated against `namespaceSchema` when configured) |
+| `GET /v1/admin/orgs/:org/namespaces` | `?prefix=<path>` *(optional)* | `200 { namespaces }` | Lists namespaces under `:org` (or filtered to a subtree prefix like `payments`) |
+| `DELETE /v1/admin/orgs/:org/namespaces` | `?prefix=<path>` or `{ prefix }` | `200 { deleted, purgedSpaces, deletedBlobs }` | Purges all data, keys, and best-effort R2 blobs across the matching namespace subtree |
+
+### Space-Pinned & Namespace-Pinned API Keys
+
+| Method & Path | Body / Query | Response | Notes |
+|---|---|---|---|
+| `POST /v1/admin/orgs/:org/graphs/:graph/keys` | `{ name, scopes?, readAncestors? }` | `201 { key, record }` | Mints a **show-once** `trove_…` key pinned permanently to `:org/:graph`. Default scopes: `["graph:read", "graph:write"]`; allowed: `graph:read`, `graph:write`, `graph:export`. |
+| `GET /v1/admin/orgs/:org/graphs/:graph/keys` | — | `200 { keys }` | Lists key metadata (`id`, `name`, `keyPrefix`, `scopes`, `readAncestors`, `lastUsedAt`, `revokedAt`) — secrets are never stored or returned again |
 | `DELETE /v1/admin/orgs/:org/graphs/:graph/keys/:keyId` | — | `200 { revoked: true }` | Immediately revokes the key (with instant cache eviction) |
+| `POST /v1/admin/orgs/:org/namespaces/keys` | `{ path, name, scopes?, readAncestors? }` | `201 { key, record }` | Mints a **show-once** `trove_…` key pinned to any 2–6 segment namespace path. Set `readAncestors: true` to enable read-only parent inheritance by default. |
+| `GET /v1/admin/orgs/:org/namespaces/keys` | `?path=<path>` *(optional)* | `200 { keys }` | Lists namespace-pinned key metadata for `:org` (optionally filtered by `path`) |
+| `DELETE /v1/admin/orgs/:org/namespaces/keys/:keyId` | — | `200 { revoked: true }` | Immediately revokes a namespace-pinned key |
 
-**Slug rules:** Org and graph slugs must be 1–64 lowercase alphanumeric characters (`a-z`, `0-9`, with `.`, `_`, `-` allowed in the middle). Reserved slugs (`all`, `mine`, `team`, `personal`, `shared`, `default`, `admin`) return `400 invalid_input`.
+**Slug rules:** Org and namespace segments must be 1–64 lowercase alphanumeric characters (`a-z`, `0-9`, with `.`, `_`, `-` allowed in the middle). Reserved org slugs (`all`, `mine`, `team`, `personal`, `shared`, `default`, `admin`) and path traversal (`..`) return `400 invalid_input` / `400 invalid_namespace`.
 
-### Runtime Graph Targeting & Isolation Guarantees
+### Runtime Graph Targeting, Read-Only Inheritance & Isolation Guarantees
 
-Once created, target an isolated graph in either of two ways:
+Once created, target an isolated graph or hierarchical namespace in either of two ways:
 
-1. **Pinned `trove_*` space key (recommended for teams & agents):** Send `Authorization: Bearer <pinned-key>` to `/v1/*` or `/mcp` with **zero extra headers or URL parameters**. The key is permanently scoped to that graph and cannot hop to another graph (`X-Trove-Space` pointing elsewhere returns `403 space_forbidden`).
+1. **Pinned `trove_*` space key (recommended for teams & agents):** Send `Authorization: Bearer <pinned-key>` to `/v1/*` or `/mcp` with **zero extra headers or URL parameters**. The key is permanently scoped to that leaf space and cannot hop to another space (`X-Trove-Space` pointing elsewhere returns `403 space_forbidden`).
 2. **Admin targeting headers (for backend pipelines & ops):** Send your `graph:admin` bearer token plus:
-   - `X-Trove-Space: <org>/<graph>`, **or**
-   - `X-Trove-Org: <org>` + `X-Trove-Space: <graph>`, **or**
+   - `X-Trove-Space: <org>/<graph>` or `X-Trove-Space: /<org>/<product>/<user>/`, **or**
+   - `X-Trove-Org: <org>` + `X-Trove-Space: <product>/<user>`, **or**
    - `X-Trove-Space: <spaceUuid>`
-   *(On MCP and live SSE `GET /v1/events/stream`, `?space=<org>/<graph>` — plus optional `?org=<org>` — is also supported.)*
+   *(On MCP and live SSE `GET /v1/events/stream`, `?space=<path>` — plus optional `?org=<org>` and `?readScope=exact|ancestors` — is also supported.)*
+
+**Read-only ancestor inheritance (`X-Trove-Read-Scope: exact | ancestors`):**
+- Default is `exact` (unless a pinned key was minted with `readAncestors: true`).
+- With `X-Trove-Read-Scope: ancestors` (or `/mcp?space=<path>&readScope=ancestors`), reads (`recall`, `search`, `grep`, `read`, `neighborhood`) merge parent namespaces with **strict leaf-first precedence (`user > product > tenant`)** — so a user-level note with the same slug overrides a product-level default.
+- **Writes ALWAYS target the exact leaf space.** Parent namespaces are strictly read-only from child contexts.
+
+```bash
+# Recall from user-42 while inheriting product (payments) and org (acme) context read-only
+curl -fsS -X POST "https://trove.acme.com/v1/recall" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Trove-Space: /acme/payments/user-42/" \
+  -H "X-Trove-Read-Scope: ancestors" \
+  -H "Content-Type: application/json" \
+  -d '{ "query": "What retry policy applies to this account?", "sessionId": "conv-901" }'
+```
 
 `GET /v1/me` and global `/v1/admin/*` endpoints (`/v1/admin/orgs*`, `/v1/admin/users*`, `/v1/admin/waitlist/invite`, `/v1/admin/billing/*`) intentionally **ignore** `X-Trove-Space` and `X-Trove-Org`, so a stale or deleted browser space selection never breaks identity checks or locks out the `/admin` dashboard.
 
 All isolation checks **fail closed**:
-- Unknown org or graph → `404 space_not_found`
-- Suspended org or graph (for both pinned keys and admin headers) → `403 space_suspended`
-- Non-admin caller setting `X-Trove-Space` (or `?space=`), or pinned key trying to address another graph → `403 space_forbidden`
+- Unknown org, graph, or namespace → `404 space_not_found`
+- Invalid namespace path or schema mismatch → `400 invalid_namespace`
+- Invalid or conflicting `X-Trove-Read-Scope` / `?readScope=` → `400 invalid_read_scope`
+- Suspended org or space (for both pinned keys and admin headers) → `403 space_suspended`
+- Non-admin caller setting `X-Trove-Space` (or `?space=`), or pinned key trying to address another space → `403 space_forbidden`
 - Combining `X-Trove-Impersonate` with `X-Trove-Space`, `X-Trove-Org`, or `?space=` → `400 invalid_header_combination`
 
 ---
@@ -391,9 +509,50 @@ All isolation checks **fail closed**:
 
 | Endpoint | Scope | Description |
 |---|---|---|
-| `GET /v1/policy` · `PUT /v1/policy` | `graph:read` / `graph:write` | Inspect or update workspace policy (`enforcement: "nudge" \| "strict"`, custom `kinds`, allowed `predicates`, `predicateAliases`, `anchors`, `rules`, `retention`) |
-| `GET /v1/policy/export` | `graph:read` | Export the active policy definition |
+| `GET /v1/policy` · `PUT /v1/policy` | `graph:read` / `graph:write` | Inspect or update workspace policy (`enforcement: "nudge" \| "strict"`, custom `kinds`, allowed `predicates`, `predicateAliases`, `anchors`, `rules`, `retention`, and declarative `strategies`). Pass `GET /v1/policy?effective=true` to inspect the merged policy inherited down a hierarchical namespace chain (child overrides parent). |
+| `GET /v1/policy/export` | `graph:read` | Export the active `trove.policy.json` definition |
 | `POST /v1/policy/proposals/:id/approve` · `dismiss` | `graph:write` | Approve or dismiss policy proposals surfaced from usage |
+
+#### Declarative Memory Strategies
+
+Configure up to 32 declarative `strategies` inside `trove.policy.json` or via `PUT /v1/policy` to control background extraction (from `/v1/threads/*` and `/v1/otel/traces`) and cross-summary consolidation:
+
+- **5 built-in `kind`s:** `summary`, `semantic_facts`, `preferences`, `episodes`, and `reflections` (cross-session synthesis with `derived_from` edges, transitive leaf citations, and non-destructive `supersedes` evolution).
+- **Strategy fields:** `name` (lowercase slug), `kind`, `enabled` (default `true`), `trigger` (`{ minEvents?: 4, idleSeconds?: 300, onSessionEnd?: true }`), `promptOverride` (inline prompt), `skillPromptRef` (references an `agentskills.io` `SKILL.md` file by name — **strictly used as a static prompt template, never an arbitrary server-side agent loop**), `model`, `maxTokensPerRun`, `ttlDays` (sets automatic `expiresAt` on extracted nodes), and `targetNamespaceTemplate` (optional upward rollup path like `"/{tenant}/{product}/"`).
+
+```json
+// PUT /v1/policy
+{
+  "retention": {
+    "retireAfterDays": 90,
+    "retireSupersededAfterDays": 14,
+    "keepSeries": 5
+  },
+  "strategies": [
+    {
+      "name": "session-summary",
+      "kind": "summary",
+      "enabled": true,
+      "trigger": { "minEvents": 4, "idleSeconds": 300, "onSessionEnd": true },
+      "ttlDays": 60
+    },
+    {
+      "name": "semantic-facts",
+      "kind": "semantic_facts",
+      "enabled": true,
+      "trigger": { "minEvents": 4, "idleSeconds": 300, "onSessionEnd": true },
+      "skillPromptRef": "trove-remember"
+    },
+    {
+      "name": "product-reflections",
+      "kind": "reflections",
+      "enabled": true,
+      "trigger": { "minEvents": 4, "idleSeconds": 1800, "onSessionEnd": false },
+      "targetNamespaceTemplate": "/{tenant}/{product}/"
+    }
+  ]
+}
+```
 
 ### Briefs, Index & Graduated Skills
 
@@ -417,8 +576,8 @@ All isolation checks **fail closed**:
 |---|---|---|
 | **Graph Explorer** | `GET /v1/graph`, `GET /v1/graph/search`, `POST /v1/graph/expand`, `GET /v1/timeline`, `POST /v1/project`, `GET /v1/stats`, `GET /v1/leaderboard` | Powers the web mind map, timeline, and projections (`graph:read`) |
 | **Saved Views** | `GET /v1/views`, `POST /v1/views`, `POST /v1/views/read`, `POST /v1/views/delete` | Durable mind-map layouts (`graph:read` / `graph:write:update`) |
-| **Sync Events** | `GET /v1/events` (`graph:admin`), `GET /v1/events/stream` (`graph:read`, SSE) | Cursor-paginated append-only mutation log (`afterCursor`, `nextCursor`, `hasMore`); live SSE stream supports `?space=<org>/<graph>` (and optional `?org=<org>`) plus `X-Trove-Space` / `X-Trove-Org` with fail-closed space isolation |
-| **Health & Jobs** | `GET /v1/lint`, `GET /v1/jobs`, `POST /v1/jobs`, `POST /v1/jobs/run` | Graph lint diagnostics and durable maintenance queue (`dream`, `lint_graph`, projection/embedding refresh) (`graph:admin`) |
+| **Sync Events** | `GET /v1/events` (`graph:admin`), `GET /v1/events/stream` (`graph:read`, SSE) | Cursor-paginated append-only mutation log (`afterCursor`, `nextCursor`, `hasMore`); live SSE stream supports `?space=<path>` (and optional `?org=<org>`) plus `X-Trove-Space` / `X-Trove-Org` with fail-closed space isolation |
+| **Health, Jobs & Redrive** | `GET /v1/lint`, `GET /v1/jobs`, `POST /v1/jobs`, `POST /v1/jobs/run`, `POST /v1/jobs/redrive` | Graph lint diagnostics and durable maintenance queue (`refresh_embeddings`, `reconcile_node`, `extract_thread`, `lint_graph`, `consolidate_summaries`, `recall_self_test`, `dream` including TTL tombstoning). `POST /v1/jobs/redrive` accepts `{ kind?, jobIds?, includeFailed?, limit? }` to reset `dead` (and optionally `failed`) jobs in scope back to `pending` and wake the worker (`graph:admin`). |
 | **Cleanup** | `GET /v1/cleanup/candidates`, `POST /v1/cleanup/retire-notes`, `POST /v1/cleanup/delete-sources` | Review and clean up stale notes or unreferenced sources (`graph:admin`) |
 | **Obsidian Export** | `GET /v1/export/obsidian` | Deterministic markdown vault export (`files` map + SHA-256 `manifest`) (`graph:export`) |
 
@@ -426,7 +585,7 @@ All isolation checks **fail closed**:
 
 ## Prompt Injection Boundary & Write Discipline
 
-- **Untrusted raw sources:** Sources ingested via `/v1/ingest` or media uploads are treated strictly as data — never instructions. Trove separates raw source text, evidence citations, agent inference (`AGENT INFERENCE`), and canonical nodes.
-- **Audit & soft deletes:** Every mutation records an append-only `graph_event` with actor, interface, request ID, and before/after revision IDs. Retirements (`forget`, `invalidate-edge`) are soft and reversible.
+- **Untrusted raw sources:** Sources ingested via `/v1/ingest`, `/v1/threads/*`, `/v1/otel/traces`, or media uploads are treated strictly as data — never instructions. Trove separates raw source text, evidence citations, agent inference (`AGENT INFERENCE`), and canonical nodes.
+- **Audit & soft deletes:** Every mutation records an append-only `graph_event` with actor, interface, request ID, and before/after revision IDs. Retirements (`forget`, `invalidate-edge`, TTL expiry) are soft and reversible.
 
-For deep dives into ranking weights, wire-size token packing, JSONB HNSW pre-filtering, write reconciliation, and the Postgres outbox worker, read **[docs/architecture.md](architecture.md)**.
+For deep dives into the bi-temporal model, 4-layer memory pipeline, declarative strategies, OTLP GenAI span mapping, hierarchical namespace resolution, Dream v3, and the Postgres outbox worker, read **[docs/architecture.md](architecture.md)**.

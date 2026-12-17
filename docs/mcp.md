@@ -105,24 +105,25 @@ DATABASE_URL=postgres://trove:trove@localhost:5432/trove npm run mcp
 npm run mcp
 ```
 
-### Targeting an Isolated Org Graph (Multi-Org Self-Hosting)
+### Targeting an Isolated Graph or Hierarchical Namespace
 
-When self-hosting multiple organizations and isolated graphs (see [docs/deployment.md](deployment.md#2-company-self-hosting-admin-account--multi-org-workflow)), you have two ways to connect MCP clients to a specific graph:
+When self-hosting multiple organizations, isolated graphs (`<org>/<graph>`), or deeper **hierarchical namespaces** (`/<org>/<product>/<user>/`, 2–6 segments — see [docs/deployment.md](deployment.md#2-company-self-hosting-admin-account--multi-org-workflow)), you have two ways to connect MCP clients:
 
-1. **Recommended for teams & agents — Pinned `trove_*` Space Key:** Mint a space-pinned key via `POST /v1/admin/orgs/:org/graphs/:graph/keys` and pass it as `Authorization: Bearer <pinned-key>` to `/mcp`. **Zero extra headers or URL parameters required**, and the client is permanently locked to that graph.
-2. **For admin / ops tooling — `?space=` query param or `X-Trove-Space` header:** With a `graph:admin` token, select any graph via `/mcp?space=<org>/<graph>` or header `X-Trove-Space: <org>/<graph>` (or `X-Trove-Org: <org>` + `X-Trove-Space: <graph>`).
+1. **Recommended for teams & agents — Pinned `trove_*` Key:** Mint a space-pinned key via `POST /v1/admin/orgs/:org/graphs/:graph/keys` or `POST /v1/admin/orgs/:org/namespaces/keys` (optionally with `readAncestors: true`) and pass it as `Authorization: Bearer <pinned-key>` to `/mcp`. **Zero extra headers or URL parameters required**, and the client is permanently locked to that leaf space.
+2. **For admin / ops tooling — `?space=` & `?readScope=` query params (or headers):** With a `graph:admin` token, select any 2–6 segment namespace via `/mcp?space=<path>` (or header `X-Trove-Space: <path>`), and optionally add `&readScope=ancestors` (or header `X-Trove-Read-Scope: ancestors`) to inherit parent memories read-only.
 
 ```bash
-# Team agent with a space-pinned key (recommended — cannot access other graphs)
+# Team or per-user agent with a pinned key (recommended — cannot access other spaces)
 claude mcp add trove --transport http https://trove.acme.com/mcp \
   --header "Authorization: Bearer <pinned-trove-key>"
 
-# Ops / admin client targeting a specific graph via query param
-claude mcp add trove-eng --transport http "https://trove.acme.com/mcp?space=acme/eng" \
+# Ops / admin client targeting a hierarchical namespace with read-only ancestor inheritance
+claude mcp add trove-user --transport http \
+  "https://trove.acme.com/mcp?space=acme/payments/user-42&readScope=ancestors" \
   --header "Authorization: Bearer <admin-token>"
 ```
 
-**Cursor (`.cursor/mcp.json`) with a pinned key or admin header:**
+**Cursor (`.cursor/mcp.json`) with a pinned key (or admin headers):**
 
 ```json
 {
@@ -137,7 +138,12 @@ claude mcp add trove-eng --transport http "https://trove.acme.com/mcp?space=acme
 }
 ```
 
-**Fail-closed isolation:** Unknown graphs return `404 space_not_found`, suspended orgs or graphs return `403 space_suspended`, non-admins attempting to set `?space=` or `X-Trove-Space` return `403 space_forbidden`, and pinned keys attempting to target a different graph return `403 space_forbidden`.
+**How `readScope=ancestors` works:**
+- **Reads** (`recall`, `grep`, `read`, `neighborhood`) merge the leaf space with its ancestor chain in strict **leaf-first precedence (`user > product > tenant`)** — so a user-level override wins over a product-level default with the same slug.
+- **Writes** (`remember`, `ingest`, `connect`, `forget`) **always** land in the exact leaf space; agents can never accidentally mutate parent tenant or product knowledge.
+- Default is `exact` (isolated to the single leaf space) unless a pinned key was minted with `readAncestors: true` or the caller passes `readScope=ancestors` / `X-Trove-Read-Scope: ancestors`.
+
+**Fail-closed isolation:** Unknown spaces return `404 space_not_found`, invalid paths or schema violations return `400 invalid_namespace`, invalid or conflicting `readScope` / `X-Trove-Read-Scope` values return `400 invalid_read_scope`, suspended orgs or spaces return `403 space_suspended`, non-admins attempting to set `?space=` or `X-Trove-Space` return `403 space_forbidden`, and pinned keys attempting to target a different space return `403 space_forbidden`.
 
 ---
 
@@ -147,7 +153,7 @@ Trove resolves `Authorization: Bearer <token>` automatically across five credent
 
 | Credential type | Where it comes from | Best for |
 |---|---|---|
-| **Space-pinned API key (`trove_…`)** | `POST /v1/admin/orgs/:org/graphs/:graph/keys` | Self-hosted teams, per-org/per-project agents (works with or without Clerk; locked to one graph) |
+| **Space-pinned API key (`trove_…`)** | `POST /v1/admin/orgs/:org/graphs/:graph/keys` or `/namespaces/keys` | Self-hosted teams, per-product/per-user agents (works with or without Clerk; locked to one space, optional `readAncestors: true`) |
 | **Service token** | `TROVE_SERVICE_TOKENS` env var | Self-hosted Docker, CI, ops agents, headless admin provisioning |
 | **Per-user API key (`trove_…`)** | Dashboard → API Keys (Clerk mode) | Claude Code, Cursor, Codex, personal scripts |
 | **Clerk OAuth token (`oat_…` / JWT)** | OAuth flow ([docs/oauth.md](oauth.md)) | claude.ai & Claude Desktop Connectors |
@@ -172,7 +178,7 @@ TROVE_SERVICE_TOKENS='read-token|reader|graph:read;agent-token|agent|graph:read,
 | `graph:export` | `export_obsidian` |
 | `graph:admin` | Everything, including `/mcp?space=` / `X-Trove-Space` targeting, `events`, `lint`, `jobs`, `enqueue_job`, `run_job` |
 
-Optional headers: `X-Trove-Space` / `X-Trove-Org` select an isolated graph for `graph:admin` tokens (matching `/mcp?space=<org>/<graph>`), while `X-Trove-Interface` and `X-Request-Id` are recorded on `graph_event`. MCP HTTP defaults to `interface_id = "mcp"`; local stdio defaults to `"stdio-mcp"`.
+Optional headers: `X-Trove-Space` / `X-Trove-Org` select an isolated graph or hierarchical namespace for `graph:admin` tokens (matching `/mcp?space=<path>`), `X-Trove-Read-Scope: exact | ancestors` controls read-only ancestor inheritance (matching `?readScope=`), while `X-Trove-Interface` and `X-Request-Id` are recorded on `graph_event`. MCP HTTP defaults to `interface_id = "mcp"`; local stdio defaults to `"stdio-mcp"`.
 
 ---
 
@@ -185,10 +191,10 @@ Tool visibility is automatically tiered by your credential's scopes (**core** fo
 | Tool | What it does | Highlights |
 |---|---|---|
 | `orient` | Fast, zero-LLM workspace primer | Returns top hub slugs, active patterns/rules, common predicates, and starter hints |
-| `recall` | Token-budgeted brief for **open questions** | Default `tokenBudget: 8000`; supports `metadata` JSONB `@>` filter (no neighbor/evidence leakage); returns hydrated `sources` map + inline `[source:…]` titles/URIs + `receiptId`; present belief only (no `asOf`) |
-| `grep` | Fast exact / regex lookup | Prefer over `recall` for ticket IDs, errors, ports, or flags; supports `metadata` filter; returns `uri` + `metadata` on source hits |
-| `read` | Full body of one note or raw source | Lookup by `id` or `slug`; supports `asOf` for node revision history; returns `metadata` + hydrated `sources` map |
-| `remember` | Create or revise a distilled note | Matches exact title/slug; accepts caller `metadata` (merges safely, strips reserved keys `keptPrivateAt`/`sharedFrom`/`sharedAt`), `kind`, `space`, `links`, `evidence` quotes, `inferred`, `idempotencyKey`; returns `similar` |
+| `recall` | Token-budgeted brief for **open questions** | Default `tokenBudget: 8000`; supports `metadata` JSONB `@>` filter (no neighbor/evidence leakage) and optional `sessionId` to append the live un-extracted thread tail (`recentEvents`); hydrates inline `sources` maps + transitive `derived_from` leaf citations on reflections + `receiptId`; present belief only (no `asOf`) |
+| `grep` | Fast exact / regex lookup | Prefer over `recall` for ticket IDs, errors, ports, or flags; supports `metadata` filter; automatically hides TTL-expired notes; returns `uri` + `metadata` on source hits |
+| `read` | Full body of one note or raw source | Lookup by `id` or `slug`; supports `asOf` for node revision history and `includeExpired: true` to inspect TTL-expired notes; returns `metadata` + hydrated `sources` map |
+| `remember` | Create or revise a distilled note | Matches exact title/slug; accepts caller `metadata` (merges safely, strips reserved keys `keptPrivateAt`/`sharedFrom`/`sharedAt`), bi-temporal fields (`validFrom`, `validUntil`, `eventTime`, `expiresAt`), `kind`, `space`, `links`, `evidence` quotes, `inferred`, `idempotencyKey`; returns `similar` |
 | `connect` | Add a typed edge between notes | Supports bitemporal `validFrom`/`validUntil` and `supersedesEdgeId` to replace an old link without deleting history |
 | `forget` | Retire outdated beliefs on the record | `query` previews first (`dryRun: true`); explicit `slugs`/`nodeIds`/`edgeIds` apply immediately; `restore: true` brings nodes back |
 | `report_outcome` | Give feedback on a `recall` receipt | Pass `receiptId` + which atoms helped or misled so future recalls rank better |
@@ -197,12 +203,12 @@ Tool visibility is automatically tiered by your credential's scopes (**core** fo
 
 | Tool | What it does |
 |---|---|
-| `ingest` | Store raw long-form text as addressable `text_unit` spans (then `remember` short facts citing them). Supports `metadata`, `space`, and `idempotencyKey`. *(For binary files — `.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md` — upload via HTTP [`POST /v1/sources/upload`](agent-api.md#post-v1sourcesupload--direct-document--media-upload-no-r2-required-graphwrite); extracted text and `metadata.filename` are immediately searchable from MCP `recall`, `grep`, and `read`.)* |
+| `ingest` | Store raw long-form text as addressable `text_unit` spans (then `remember` short facts citing them). Supports `occurredAt` (world-time timestamp), `metadata`, `space`, and `idempotencyKey`. *(For binary files — `.pdf`, `.docx`, `.pptx`, `.ppt`, `.xlsx`, `.txt`, `.md` — upload via HTTP [`POST /v1/sources/upload`](agent-api.md#post-v1sourcesupload--direct-document--media-upload-no-r2-required-graphwrite); for live conversation/OTel trace streams, use [`POST /v1/threads/:sessionId/events`](agent-api.md#async-thread--opentelemetry-trace-ingestion) or `POST /v1/otel/traces`.)* |
 | `annotate` | Tag a source span (`supports`, `contradicts`, `mentions`, `todo`, `important_quote`) without creating a note. |
 | `neighborhood` | Expand a bounded graph neighborhood (`depth`, `maxNodes`, `asOf`, `validAt`, `includeExpired`). |
 | `project` | Render a node as markdown, a mind map, or an agent context pack. |
 | `shareable` / `share` / `unshare` | List private notes eligible for your team workspace, promote approved notes (or mark `keepPrivate: true`), or move them back. |
-| `configure_policy` | Inspect or update the Living Workspace Policy (`enforcement`, custom `kinds`, `predicates`, `anchors`, `rules`, `retention`) and approve/dismiss proposals. |
+| `configure_policy` | Inspect or update the Living Workspace Policy (`enforcement`, custom `kinds`, `predicates`, `anchors`, `rules`, `retention`, and declarative `strategies` with `skillPromptRef`, `ttlDays`, and `targetNamespaceTemplate`) and approve/dismiss proposals. |
 | `views` / `read_view` / `create_view` / `delete_view` | Manage durable saved mind-map views. |
 
 ### Operator Tools (`graph:admin`)
@@ -211,7 +217,7 @@ Tool visibility is automatically tiered by your credential's scopes (**core** fo
 |---|---|
 | `events` | Cursor-paginated graph mutation feed for interface sync. |
 | `lint` | Detect orphan nodes, missing evidence, duplicate titles, and dangling edges. |
-| `jobs` / `enqueue_job` / `run_job` | Inspect and drive the durable maintenance queue (including `dream` consolidation, `lint_graph`, projection & embedding refresh). |
+| `jobs` / `enqueue_job` / `run_job` | Inspect and drive the durable maintenance queue (`extract_thread`, `consolidate_summaries`, `dream`, `lint_graph`, `reconcile_node`, `refresh_embeddings`). *(To retry dead-lettered jobs, call HTTP `POST /v1/jobs/redrive`.)* |
 | `export_obsidian` | Generate a deterministic Obsidian vault export (`files` map + SHA-256 `manifest`). |
 
 ---
@@ -241,7 +247,7 @@ Tool visibility is automatically tiered by your credential's scopes (**core** fo
 
 ### Built-In MCP Skills Extension
 
-Trove also serves every `skills/<name>/SKILL.md` directly over the MCP Skills extension (`skills/list`, `skills/get`, and `skill://<name>/SKILL.md`), so compatible clients receive Trove's companion skills automatically without running `npx skills add`.
+Trove serves every `skills/<name>/SKILL.md` (following the portable `agentskills.io` frontmatter format) directly over the MCP Skills extension (`skills/list`, `skills/get`, and `skill://<name>/SKILL.md`), so compatible clients receive Trove's companion skills automatically without running `npx skills add`. Declarative memory strategies in `trove.policy.json` can also reference a skill name via `skillPromptRef` strictly as a static prompt template.
 
 ---
 

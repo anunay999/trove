@@ -24,6 +24,7 @@ import type {
   ReadViewInput,
   ReadInput,
   RecallInput,
+  RedriveJobsInput,
   RunJobInput,
   SearchInput,
   ShareableInput,
@@ -113,6 +114,7 @@ import {
   type JobKindResult,
   type JobRequest,
   type JobRunner,
+  type StoreOptions,
 } from "./jobs.js";
 import { LIVE_EVENTS_INSTANCE_ID, liveEventTypeFromAction } from "./liveEvents.js";
 import { PG_CHANNEL_EVENT, PG_CHANNEL_JOB } from "./pgNotify.js";
@@ -370,7 +372,7 @@ export function grepNodeSql(operator: GrepOperator, prefilter: boolean, hasMetad
         with hits as (
           select n.id
           from node n
-          where n.deleted_at is null and (n.title ${operator} $1 or n.summary ${operator} $1)${nodeGuard}
+          where n.deleted_at is null and (n.expires_at is null or n.expires_at > now()) and (n.title ${operator} $1 or n.summary ${operator} $1)${nodeGuard}
           union
           select nr.node_id as id
           from node_revision nr
@@ -380,7 +382,7 @@ export function grepNodeSql(operator: GrepOperator, prefilter: boolean, hasMetad
         from hits
         join node n on n.id = hits.id
         left join node_revision nr on nr.id = n.current_revision_id
-        where n.deleted_at is null and ($3 or n.owner_id = any($4::uuid[]))${metadataGuard}
+        where n.deleted_at is null and (n.expires_at is null or n.expires_at > now()) and ($3 or n.owner_id = any($4::uuid[]))${metadataGuard}
           and (n.title ${operator} $1 or coalesce(n.summary, '') ${operator} $1 or coalesce(nr.content, '') ${operator} $1)
         order by n.updated_at desc
         limit $2`;
@@ -438,6 +440,7 @@ export const lexicalNodeSearchSql = (vectors: SearchVectors, hasMetadataFilter =
          from node n
          cross join q
          where n.deleted_at is null
+           and (n.expires_at is null or n.expires_at > now())
            and (
              ${nodeVector(vectors)} @@ q.query
              or n.slug = lower(replace($1, ' ', '-'))
@@ -452,7 +455,9 @@ export const lexicalNodeSearchSql = (vectors: SearchVectors, hasMetadataFilter =
          where ${revisionVector(vectors)} @@ q.query
             or nr.content ilike $4
        )
-       select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
+       select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id,
+              n.updated_at, n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+              n.access_count, n.last_accessed_at,
               greatest(
                 ts_rank_cd(${nodeVector(vectors)}, q.query),
                 ts_rank_cd(${revisionVector(vectors)}, q.query),
@@ -467,6 +472,7 @@ export const lexicalNodeSearchSql = (vectors: SearchVectors, hasMetadataFilter =
        left join node_revision nr on nr.id = n.current_revision_id
        cross join q
        where n.deleted_at is null
+         and (n.expires_at is null or n.expires_at > now())
          and ($5 or n.owner_id = any($6::uuid[]))
          and ($2::node_type[] is null or n.type = any($2::node_type[]))${metadataGuard}
          and (
@@ -590,7 +596,7 @@ export function semanticNodeSearchSql(
             : `and (${p(4)} or n.owner_id = any(${p(5)}::uuid[]))`,
           ...(hasMetadataFilter
             ? [
-                "and n.deleted_at is null and nr.id = n.current_revision_id",
+                "and n.deleted_at is null and (n.expires_at is null or n.expires_at > now()) and nr.id = n.current_revision_id",
                 `and ${nodeMetadataFilterSql("n", p(10), p(4), p(5))}`,
               ]
             : []),
@@ -611,10 +617,14 @@ export function semanticNodeSearchSql(
   return `with candidates as (${branches}),
             best as (select owner_id, min(distance) as distance from candidates group by owner_id)
        select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id,
-              n.updated_at, n.access_count, n.last_accessed_at, best.distance
+              n.updated_at, n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+              n.access_count, n.last_accessed_at, best.distance
        from best
        join node_revision nr on nr.id = best.owner_id
-       join node n on n.id = nr.node_id and n.deleted_at is null and nr.id = n.current_revision_id
+       join node n on n.id = nr.node_id
+         and n.deleted_at is null
+         and (n.expires_at is null or n.expires_at > now())
+         and nr.id = n.current_revision_id
        where best.distance < ${p(6)}
          and (${p(4)} or n.owner_id = any(${p(5)}::uuid[]))
          and (${p(2)}::node_type[] is null or n.type = any(${p(2)}::node_type[]))
@@ -711,6 +721,11 @@ type PgStoreOptions = {
   embeddings?: EmbeddingProvider | null;
   /** Optional pluggable LLM hook for Hybrid Dream v2; defaults to the environment's. */
   dreamModel?: DreamModel | null;
+  policyStore?: StoreOptions["policyStore"];
+  graduatedSkillStore?: StoreOptions["graduatedSkillStore"];
+  receiptStore?: StoreOptions["receiptStore"];
+  threadStore?: StoreOptions["threadStore"];
+  resolveSpaceByPath?: StoreOptions["resolveSpaceByPath"];
   jobRunner?: JobRunner;
 };
 
@@ -724,6 +739,11 @@ export class PgGraphStore implements GraphStore {
   private reranker: Reranker | null;
   private embeddings: EmbeddingProvider | null;
   private dreamModel: DreamModel | null;
+  private policyStore: StoreOptions["policyStore"];
+  private graduatedSkillStore: StoreOptions["graduatedSkillStore"];
+  private receiptStore: StoreOptions["receiptStore"];
+  private threadStore: StoreOptions["threadStore"];
+  private resolveSpaceByPath: StoreOptions["resolveSpaceByPath"];
   private jobRunner: JobRunner;
   /**
    * Session-served provenance log (backlog #9b). In-process by design — the
@@ -770,12 +790,27 @@ export class PgGraphStore implements GraphStore {
     this.reranker = options.reranker === undefined ? createRecallRerankerFromEnv() : options.reranker;
     this.embeddings = options.embeddings === undefined ? createEmbeddingProviderFromEnv() : options.embeddings;
     this.dreamModel = options.dreamModel === undefined ? createLlmDreamModelFromEnv() : options.dreamModel;
+    this.policyStore = options.policyStore ?? null;
+    this.graduatedSkillStore = options.graduatedSkillStore ?? null;
+    this.receiptStore = options.receiptStore ?? null;
+    this.threadStore = options.threadStore ?? null;
+    this.resolveSpaceByPath = options.resolveSpaceByPath ?? null;
     this.jobRunner = options.jobRunner ?? runJobKind;
     // Idle clients dropped by the pooler (e.g. Supabase) emit 'error'; without
     // a listener that unhandled event kills the whole process.
     this.pool.on("error", (error) => {
       console.error("[pg-pool] idle client error:", error.message);
     });
+  }
+
+  configureJobHost(
+    deps: Pick<StoreOptions, "policyStore" | "graduatedSkillStore" | "receiptStore" | "threadStore" | "resolveSpaceByPath">,
+  ): void {
+    if (deps.policyStore !== undefined) this.policyStore = deps.policyStore;
+    if (deps.graduatedSkillStore !== undefined) this.graduatedSkillStore = deps.graduatedSkillStore;
+    if (deps.receiptStore !== undefined) this.receiptStore = deps.receiptStore;
+    if (deps.threadStore !== undefined) this.threadStore = deps.threadStore;
+    if (deps.resolveSpaceByPath !== undefined) this.resolveSpaceByPath = deps.resolveSpaceByPath;
   }
 
   /** Expose the governed Postgres pool so UserStore / McpTaskStore share one connection budget. */
@@ -871,20 +906,22 @@ export class PgGraphStore implements GraphStore {
       const ownerId = ownerScope(context).ownerId;
       const sourceId = randomUUID();
       const contentSha256 = sha256(input.contentText);
+      const occurredAt = normalizeOptionalTimestamp(input.occurredAt) ?? null;
       const sourceResult = await client.query(
         `insert into source (
            id, kind, uri, title, content_sha256, content_text, metadata, created_by, owner_id,
-           storage_uri, mime_type, byte_size
+           storage_uri, mime_type, byte_size, occurred_at
          )
-         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12)
+         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13::timestamptz)
          on conflict (kind, content_sha256, coalesce(owner_id, '00000000-0000-0000-0000-000000000000'::uuid))
          do update set
            title = excluded.title,
            metadata = excluded.metadata,
            storage_uri = coalesce(excluded.storage_uri, source.storage_uri),
            mime_type = coalesce(excluded.mime_type, source.mime_type),
-           byte_size = coalesce(excluded.byte_size, source.byte_size)
-         returning id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, metadata, created_at`,
+           byte_size = coalesce(excluded.byte_size, source.byte_size),
+           occurred_at = coalesce(excluded.occurred_at, source.occurred_at)
+         returning id, kind, title, uri, content_sha256, occurred_at, storage_uri, mime_type, byte_size, metadata, created_at`,
         [
           sourceId,
           input.kind,
@@ -898,6 +935,7 @@ export class PgGraphStore implements GraphStore {
           input.storageUri ?? null,
           input.mimeType ?? null,
           input.byteSize ?? null,
+          occurredAt,
         ],
       );
       const source = mapSource(sourceResult.rows[0]);
@@ -991,7 +1029,7 @@ export class PgGraphStore implements GraphStore {
   async sources(input: { limit?: number } = {}, context?: GraphOperationContext): Promise<Array<GraphSource & { metadata: Record<string, unknown> }>> {
     const scope = ownerScope(context);
     const result = await this.pool.query(
-      `select id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, metadata, created_at
+      `select id, kind, title, uri, content_sha256, occurred_at, storage_uri, mime_type, byte_size, metadata, created_at
        from source
        where ($2 or owner_id = $3)
        order by created_at desc
@@ -1004,7 +1042,7 @@ export class PgGraphStore implements GraphStore {
   async readSource(input: { sourceId: string }, context?: GraphOperationContext): Promise<(GraphSource & { metadata: Record<string, unknown>; contentText: string }) | null> {
     const scope = ownerScope(context);
     const result = await this.pool.query(
-      `select id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, metadata, content_text, created_at
+      `select id, kind, title, uri, content_sha256, occurred_at, storage_uri, mime_type, byte_size, metadata, content_text, created_at
        from source
        where id = $1 and ($2 or owner_id = any($3::uuid[]))`,
       [input.sourceId, !scope.scoped, scope.readOwnerIds],
@@ -1023,7 +1061,7 @@ export class PgGraphStore implements GraphStore {
     if (uniqueIds.length === 0) return {};
     const scope = ownerScope(context);
     const result = await this.pool.query(
-      `select id, kind, title, uri, mime_type, byte_size, storage_uri, metadata
+      `select id, kind, title, uri, occurred_at, mime_type, byte_size, storage_uri, metadata
        from source
        where id = any($1::uuid[]) and ($2 or owner_id = any($3::uuid[]))`,
       [uniqueIds, !scope.scoped, scope.readOwnerIds],
@@ -1402,8 +1440,13 @@ export class PgGraphStore implements GraphStore {
     };
   }
 
-  async read(input: ReadInput, context?: GraphOperationContext, opts?: { trackAccess?: boolean }): Promise<ReadResult | null> {
+  async read(
+    input: ReadInput,
+    context?: GraphOperationContext,
+    opts?: { trackAccess?: boolean; includeExpired?: boolean },
+  ): Promise<ReadResult | null> {
     const scope = ownerScope(context);
+    const includeExpired = Boolean(input.includeExpired || opts?.includeExpired || input.asOf);
     const predicate = input.nodeId ? "n.id = $1" : "n.slug = $1";
     const revisionJoin = input.asOf
       ? `join lateral (
@@ -1421,14 +1464,18 @@ export class PgGraphStore implements GraphStore {
               n.metadata,
               nr.content, nr.id as current_revision_id,
               case when $4::timestamptz is null then n.updated_at else nr.created_at end as updated_at,
+              n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
               n.access_count, n.last_accessed_at
        from node n
        ${revisionJoin}
-       where n.deleted_at is null and ${predicate} and ($2 or n.owner_id = any($3::uuid[]))
-       -- A slug can name a node in the caller's own space and in a shared one: own wins.
-       order by n.owner_id is not distinct from ($3::uuid[])[1] desc
+       where n.deleted_at is null
+         and ($5::boolean or n.expires_at is null or n.expires_at > now())
+         and ${predicate}
+         and ($2 or n.owner_id = any($3::uuid[]))
+       -- Ordered ancestor precedence (e.g. user > product > tenant): earliest owner in readOwnerIds wins.
+       order by array_position($3::uuid[], n.owner_id) asc nulls last
        limit 1`,
-      [input.nodeId ?? input.slug, !scope.scoped, scope.readOwnerIds, input.asOf ?? null],
+      [input.nodeId ?? input.slug, !scope.scoped, scope.readOwnerIds, input.asOf ?? null, includeExpired],
     );
     if (nodeResult.rowCount === 0) return null;
 
@@ -1683,8 +1730,8 @@ export class PgGraphStore implements GraphStore {
     const scope = ownerScope(context);
     // Only ACTIVE supersedes edges count: an expired/invalidated one is history,
     // not a reason to distrust the atom today. A fact revision of the target
-    // recorded after the edge re-asserts it (supersessionRevivedBy), so such an
-    // edge no longer marks the current belief.
+    // recorded after the edge re-asserts it (supersessionRevivedBy), UNLESS
+    // that revision is a maintenance/consolidation revision (`consolidation:*`).
     const result = await this.pool.query(
       `select e.to_node_id, e.from_node_id, n.title
        from edge e
@@ -1694,7 +1741,11 @@ export class PgGraphStore implements GraphStore {
        where e.predicate = 'supersedes'
          and e.to_node_id = any($1::uuid[])
          and e.deleted_at is null and e.expired_at is null
-         and (tr.created_at is null or tr.created_at <= e.created_at)
+         and (
+           tr.created_at is null
+           or tr.created_at <= e.created_at
+           or coalesce(tr.change_reason, '') like 'consolidation:%'
+         )
          and ($2 or e.owner_id = any($3::uuid[]))`,
       [nodeIds, !scope.scoped, scope.readOwnerIds],
     );
@@ -1712,7 +1763,10 @@ export class PgGraphStore implements GraphStore {
       `with recursive walk as (
          select n.id as node_id, 0 as depth, array[n.id] as path
          from node n
-         where n.id = $1 and n.deleted_at is null and ($6 or n.owner_id = any($7::uuid[]))
+         where n.id = $1
+           and n.deleted_at is null
+           and ($5::boolean or $4::timestamptz is not null or n.expires_at is null or n.expires_at > now())
+           and ($6 or n.owner_id = any($7::uuid[]))
          union all
          select next_node.id as node_id, walk.depth + 1 as depth, walk.path || next_node.id as path
          from walk
@@ -1725,6 +1779,7 @@ export class PgGraphStore implements GraphStore {
               and (e.valid_until is null or e.valid_until > $8::timestamptz)))
          join node next_node
            on next_node.deleted_at is null
+          and ($5::boolean or $4::timestamptz is not null or next_node.expires_at is null or next_node.expires_at > now())
           and ($6 or next_node.owner_id = any($7::uuid[]))
           and next_node.id = case
             when e.from_node_id = walk.node_id then e.to_node_id
@@ -1739,12 +1794,16 @@ export class PgGraphStore implements GraphStore {
                and (e.expired_at is null or e.expired_at > $4::timestamptz)))
            and not next_node.id = any(walk.path)
        )
-       select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
+       select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id,
+              n.updated_at, n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+              n.access_count, n.last_accessed_at,
               min(walk.depth) as level
        from walk
        join node n on n.id = walk.node_id
        left join node_revision nr on nr.id = n.current_revision_id
-       group by n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+       group by n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id,
+                n.updated_at, n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+                n.access_count, n.last_accessed_at
        order by level, n.id
        limit $9`,
       [input.nodeId, input.depth ?? 1, input.predicates ?? null, input.asOf ?? null, input.includeExpired ?? false, !scope.scoped, scope.readOwnerIds, validAt, maxNodes],
@@ -2117,7 +2176,9 @@ export class PgGraphStore implements GraphStore {
       await client.query("set local pg_trgm.similarity_threshold = 0.25");
       // `%` engages node_title_trgm_idx (GIN); `similarity() > 0.25` cannot.
       const result = await client.query(
-        `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at,
+        `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id,
+                n.updated_at, n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+                n.access_count, n.last_accessed_at,
                 greatest(
                   similarity(n.title, $1),
                   case when lower(trim(n.title)) = lower(trim($1)) then 1.0 else 0 end
@@ -2125,6 +2186,7 @@ export class PgGraphStore implements GraphStore {
          from node n
          left join node_revision nr on nr.id = n.current_revision_id
          where n.deleted_at is null
+           and (n.expires_at is null or n.expires_at > now())
            and ($3 or n.owner_id = $4)
            and (n.title % $1 or lower(trim(n.title)) = lower(trim($1)))
          order by score desc, n.updated_at desc
@@ -2174,11 +2236,32 @@ export class PgGraphStore implements GraphStore {
       const slug = await this.uniqueSlug(slugify(input.title), client, scope);
       const content = input.content ?? null;
       const metadata = mergeCallerNodeMetadata(undefined, input.metadata);
+      const validFrom = normalizeOptionalTimestamp(input.validFrom) ?? null;
+      const validUntil = normalizeOptionalTimestamp(input.validUntil) ?? null;
+      const eventTime = normalizeOptionalTimestamp(input.eventTime) ?? null;
+      const consolidatedAt = normalizeOptionalTimestamp(input.consolidatedAt) ?? null;
+      const expiresAt = normalizeOptionalTimestamp(input.expiresAt) ?? null;
 
       await client.query(
-        `insert into node (id, type, slug, title, summary, metadata, owner_id)
-         values ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
-        [id, input.type, slug, input.title, input.summary, JSON.stringify(metadata), ownerId],
+        `insert into node (
+           id, type, slug, title, summary, metadata, owner_id,
+           valid_from, valid_until, event_time, consolidated_at, expires_at
+         )
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::timestamptz, $9::timestamptz, $10::timestamptz, $11::timestamptz, $12::timestamptz)`,
+        [
+          id,
+          input.type,
+          slug,
+          input.title,
+          input.summary,
+          JSON.stringify(metadata),
+          ownerId,
+          validFrom,
+          validUntil,
+          eventTime,
+          consolidatedAt,
+          expiresAt,
+        ],
       );
       await client.query(
         `insert into node_revision (
@@ -2205,7 +2288,7 @@ export class PgGraphStore implements GraphStore {
       await this.enqueueRequests(client, [reconcileRequest(id, ownerScope(context))], context, actorUuid);
       await client.query("commit");
 
-      const node = await this.read({ nodeId: id }, undefined, { trackAccess: false });
+      const node = await this.read({ nodeId: id }, undefined, { trackAccess: false, includeExpired: true });
       if (!node) throw new Error("Captured node could not be read back.");
       return stripReadResult(node);
     } catch (error) {
@@ -2242,7 +2325,9 @@ export class PgGraphStore implements GraphStore {
       const actorUuid = await this.actorUuidForContext(client, context);
       const uScope = ownerScope(context);
       const current = await client.query(
-        `select n.id, n.title, n.summary, n.metadata, n.current_revision_id, nr.content
+        `select n.id, n.title, n.summary, n.metadata, n.current_revision_id,
+                n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+                nr.content
          from node n
          left join node_revision nr on nr.id = n.current_revision_id
          where n.id = $1 and n.deleted_at is null and ($2 or n.owner_id = $3)
@@ -2253,16 +2338,17 @@ export class PgGraphStore implements GraphStore {
         await client.query("rollback");
         return null;
       }
-      const currentRevisionId = String(current.rows[0].current_revision_id);
+      const currentRow = current.rows[0];
+      const currentRevisionId = String(currentRow.current_revision_id);
       if (currentRevisionId !== input.baseRevisionId) {
         await client.query("rollback");
         return { conflict: true, currentRevisionId };
       }
 
-      const currentTitle = String(current.rows[0].title);
-      const currentSummary = current.rows[0].summary == null ? null : String(current.rows[0].summary);
-      const currentContent = current.rows[0].content ?? null;
-      const currentMetadata = asRecord(current.rows[0].metadata);
+      const currentTitle = String(currentRow.title);
+      const currentSummary = currentRow.summary == null ? null : String(currentRow.summary);
+      const currentContent = currentRow.content ?? null;
+      const currentMetadata = asRecord(currentRow.metadata);
       const nextMetadata = input.metadata !== undefined
         ? JSON.stringify(mergeCallerNodeMetadata(currentMetadata, input.metadata))
         : null;
@@ -2273,6 +2359,8 @@ export class PgGraphStore implements GraphStore {
       const summaryChanged = input.summary !== undefined && input.summary !== currentSummary;
       const contentChanged = input.content !== undefined && input.content !== currentContent;
       const factChanged = titleChanged || summaryChanged || contentChanged;
+      const maintenanceOnly = Boolean(input.maintenanceOnly);
+      const changeReason = resolveUpdateChangeReason(input);
       let revisionId = currentRevisionId;
       if (factChanged) {
         const revisionNumberResult = await client.query(
@@ -2282,9 +2370,9 @@ export class PgGraphStore implements GraphStore {
         revisionId = randomUUID();
         await client.query(
           `insert into node_revision (
-             id, node_id, revision_number, title, summary, content, frontmatter, content_sha256, created_by
+             id, node_id, revision_number, title, summary, content, frontmatter, content_sha256, change_reason, created_by
            )
-           values ($1, $2, $3, $4, $5, $6, '{}'::jsonb, $7, $8)`,
+           values ($1, $2, $3, $4, $5, $6, '{}'::jsonb, $7, $8, $9)`,
           [
             revisionId,
             input.nodeId,
@@ -2293,6 +2381,7 @@ export class PgGraphStore implements GraphStore {
             nextSummary,
             nextContent,
             sha256(nextContent ?? ""),
+            changeReason,
             actorUuid,
           ],
         );
@@ -2310,6 +2399,28 @@ export class PgGraphStore implements GraphStore {
           : await this.uniqueSlug(base, client, uScope);
       }
 
+      const existingValidFrom = currentRow.valid_from == null ? null : toIso(currentRow.valid_from);
+      const existingValidUntil = currentRow.valid_until == null ? null : toIso(currentRow.valid_until);
+      const existingEventTime = currentRow.event_time == null ? null : toIso(currentRow.event_time);
+      const existingConsolidatedAt = currentRow.consolidated_at == null ? null : toIso(currentRow.consolidated_at);
+      const existingExpiresAt = currentRow.expires_at == null ? null : toIso(currentRow.expires_at);
+
+      const nextValidFrom = maintenanceOnly
+        ? existingValidFrom
+        : (input.validFrom !== undefined ? (normalizeOptionalTimestamp(input.validFrom) ?? null) : existingValidFrom);
+      const nextValidUntil = input.validUntil !== undefined
+        ? (normalizeOptionalTimestamp(input.validUntil) ?? null)
+        : existingValidUntil;
+      const nextEventTime = maintenanceOnly
+        ? existingEventTime
+        : (input.eventTime !== undefined ? (normalizeOptionalTimestamp(input.eventTime) ?? null) : existingEventTime);
+      const nextConsolidatedAt = maintenanceOnly
+        ? (input.consolidatedAt !== undefined ? (normalizeOptionalTimestamp(input.consolidatedAt) ?? null) : new Date().toISOString())
+        : (input.consolidatedAt !== undefined ? (normalizeOptionalTimestamp(input.consolidatedAt) ?? null) : existingConsolidatedAt);
+      const nextExpiresAt = input.expiresAt !== undefined
+        ? (normalizeOptionalTimestamp(input.expiresAt) ?? null)
+        : existingExpiresAt;
+
       await client.query(
         `update node
          set title = coalesce($1, title),
@@ -2317,9 +2428,26 @@ export class PgGraphStore implements GraphStore {
              slug = coalesce($3, slug),
              current_revision_id = $4,
              metadata = coalesce($6::jsonb, metadata),
+             valid_from = $7::timestamptz,
+             valid_until = $8::timestamptz,
+             event_time = $9::timestamptz,
+             consolidated_at = $10::timestamptz,
+             expires_at = $11::timestamptz,
              updated_at = now()
          where id = $5`,
-        [input.title ?? null, input.summary ?? null, nextSlug, revisionId, input.nodeId, nextMetadata],
+        [
+          input.title ?? null,
+          input.summary ?? null,
+          nextSlug,
+          revisionId,
+          input.nodeId,
+          nextMetadata,
+          nextValidFrom,
+          nextValidUntil,
+          nextEventTime,
+          nextConsolidatedAt,
+          nextExpiresAt,
+        ],
       );
       if (revisionId !== currentRevisionId) {
         // Superseded revisions lose their embeddings so semantic search can
@@ -2344,13 +2472,13 @@ export class PgGraphStore implements GraphStore {
       );
       await this.enqueueRequests(client, maintenanceRequests({ lint: true, embeddings: true }, ownerScope(context)), context, actorUuid);
       // Preserve reconcile cadence: title/summary revisions refresh search,
-      // but only body changes introduce claims for the reconcile judge.
-      if (contentChanged) {
+      // but only non-maintenance body changes introduce claims for the judge.
+      if (contentChanged && !maintenanceOnly) {
         await this.enqueueRequests(client, [reconcileRequest(input.nodeId, ownerScope(context))], context, actorUuid);
       }
       await client.query("commit");
 
-      const updated = await this.read({ nodeId: input.nodeId }, undefined, { trackAccess: false });
+      const updated = await this.read({ nodeId: input.nodeId }, undefined, { trackAccess: false, includeExpired: true });
       return updated ? stripReadResult(updated) : null;
     } catch (error) {
       await client.query("rollback");
@@ -2827,8 +2955,8 @@ export class PgGraphStore implements GraphStore {
         [...p, LINT_FINDING_LIMIT],
       ),
       // revised_after_superseded: an active supersedes edge whose target got a
-      // fact revision afterwards. supersededBy no longer marks the target, so
-      // both notes read as current until someone re-links or retires one.
+      // non-consolidation fact revision afterwards. supersededBy no longer marks
+      // the target, so both notes read as current until someone re-links or retires one.
       this.pool.query(
         `select e.id, f.title as from_title, t.title as to_title
          from edge e
@@ -2836,7 +2964,9 @@ export class PgGraphStore implements GraphStore {
          join node t on t.id = e.to_node_id and t.deleted_at is null
          join node_revision tr on tr.id = t.current_revision_id
          where e.predicate = 'supersedes' and e.deleted_at is null and e.expired_at is null
-           and tr.created_at > e.created_at and ($1 or e.owner_id = $2)
+           and tr.created_at > e.created_at
+           and coalesce(tr.change_reason, '') not like 'consolidation:%'
+           and ($1 or e.owner_id = $2)
          order by tr.created_at desc
          limit ${LINT_FINDING_LIMIT}`,
         p,
@@ -2959,29 +3089,42 @@ export class PgGraphStore implements GraphStore {
 
   async exportGraph(
     context?: GraphOperationContext,
-    options?: { includeContent?: boolean; includeViews?: boolean },
+    options?: { includeContent?: boolean; includeViews?: boolean; includeExpired?: boolean },
   ): Promise<GraphSnapshot> {
     const scope = ownerScope(context);
     const includeContent = options?.includeContent ?? true;
     const includeViews = options?.includeViews ?? true;
-    const p: [boolean, string | null] = [!scope.scoped, scope.ownerId];
+    const includeExpired = options?.includeExpired ?? false;
+    const p: [boolean, string | null, boolean] = [!scope.scoped, scope.ownerId, includeExpired];
     const nodeQuery = includeContent
-      ? `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+      ? `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id,
+                n.updated_at, n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+                n.access_count, n.last_accessed_at
          from node n
          left join node_revision nr on nr.id = n.current_revision_id
-         where n.deleted_at is null and ($1 or n.owner_id = $2)
+         where n.deleted_at is null
+           and ($3::boolean or n.expires_at is null or n.expires_at > now())
+           and ($1 or n.owner_id = $2)
          order by n.slug`
-      : `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, null::text as content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+      : `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, null::text as content, n.current_revision_id,
+                n.updated_at, n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+                n.access_count, n.last_accessed_at
          from node n
-         where n.deleted_at is null and ($1 or n.owner_id = $2)
+         where n.deleted_at is null
+           and ($3::boolean or n.expires_at is null or n.expires_at > now())
+           and ($1 or n.owner_id = $2)
          order by n.slug`;
     const [nodeResult, edgeResult, views] = await Promise.all([
       this.pool.query(nodeQuery, p),
       this.pool.query(
         `select e.id, e.from_node_id, e.to_node_id, e.predicate, e.weight, e.created_at, e.valid_from, e.valid_until, e.expired_at, e.invalidated_by, e.invalidation_reason
          from edge e
-         join node from_node on from_node.id = e.from_node_id and from_node.deleted_at is null
-         join node to_node on to_node.id = e.to_node_id and to_node.deleted_at is null
+         join node from_node on from_node.id = e.from_node_id
+           and from_node.deleted_at is null
+           and ($3::boolean or from_node.expires_at is null or from_node.expires_at > now())
+         join node to_node on to_node.id = e.to_node_id
+           and to_node.deleted_at is null
+           and ($3::boolean or to_node.expires_at is null or to_node.expires_at > now())
          where e.deleted_at is null and e.expired_at is null and ($1 or e.owner_id = $2)
          order by e.predicate, e.id`,
         p,
@@ -3151,6 +3294,7 @@ export class PgGraphStore implements GraphStore {
       `select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at, n.metadata
        from node n
        where n.deleted_at is null
+         and (n.expires_at is null or n.expires_at > now())
          and ($1 or n.owner_id = $2)
          and (
            (cardinality($3::uuid[]) > 0 and n.id = any($3::uuid[]))
@@ -3201,7 +3345,9 @@ export class PgGraphStore implements GraphStore {
          select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at, n.metadata
          from best_nbr b
          join node n on n.id = b.nbr_id
-         where n.deleted_at is null and ($2 or n.owner_id = $3)
+         where n.deleted_at is null
+           and (n.expires_at is null or n.expires_at > now())
+           and ($2 or n.owner_id = $3)
          order by b.best_weight desc, n.access_count desc, n.updated_at desc, n.id asc
          limit $5`,
         [frontier, !scope.scoped, scope.ownerId, [...selectedIds], remaining],
@@ -3238,13 +3384,15 @@ export class PgGraphStore implements GraphStore {
         `with live_nodes as (
            select n.id, n.type, n.updated_at, n.access_count, n.last_accessed_at
            from node n
-           where n.deleted_at is null and ($1 or n.owner_id = $2)
+           where n.deleted_at is null
+             and (n.expires_at is null or n.expires_at > now())
+             and ($1 or n.owner_id = $2)
          ),
          active_edges as (
            select e.id, e.from_node_id, e.to_node_id
            from edge e
-           join node fn on fn.id = e.from_node_id and fn.deleted_at is null
-           join node tn on tn.id = e.to_node_id and tn.deleted_at is null
+           join live_nodes fn on fn.id = e.from_node_id
+           join live_nodes tn on tn.id = e.to_node_id
            where e.deleted_at is null and e.expired_at is null and ($1 or e.owner_id = $2)
          ),
          deg as (
@@ -3338,7 +3486,9 @@ export class PgGraphStore implements GraphStore {
         `with live_nodes as (
            select n.id, n.type, n.slug, n.title, n.updated_at, n.access_count, n.last_accessed_at, n.metadata
            from node n
-           where n.deleted_at is null and ($1 or n.owner_id = $2)
+           where n.deleted_at is null
+             and (n.expires_at is null or n.expires_at > now())
+             and ($1 or n.owner_id = $2)
          ),
          active_edges as (
            select e.from_node_id, e.to_node_id, e.weight
@@ -3551,6 +3701,7 @@ export class PgGraphStore implements GraphStore {
               end as match_rank
        from node n
        where n.deleted_at is null
+         and (n.expires_at is null or n.expires_at > now())
          and ($1 or n.owner_id = $2)
          and (n.title ilike $5 escape '\\' or n.slug ilike $5 escape '\\')
        order by match_rank asc, n.access_count desc, n.updated_at desc, n.id asc
@@ -3784,6 +3935,94 @@ export class PgGraphStore implements GraphStore {
     return finished;
   }
 
+  async redriveJobs(
+    input: RedriveJobsInput = {},
+    context?: GraphOperationContext,
+  ): Promise<{ redriven: number; jobs: GraphJob[] }> {
+    const scope = ownerScope(context);
+    const includeFailed = input?.includeFailed ?? false;
+    const limit = Math.max(1, Math.min(500, Math.trunc(input?.limit ?? 50)));
+    const statuses = includeFailed ? ["dead", "failed"] : ["dead"];
+    const kind = input?.kind ?? null;
+    const jobIds = input?.jobIds && input.jobIds.length > 0
+      ? input.jobIds.filter((id) => UUID_PATTERN.test(id))
+      : null;
+    if (input?.jobIds && input.jobIds.length > 0 && (!jobIds || jobIds.length === 0)) {
+      return { redriven: 0, jobs: [] };
+    }
+
+    return withTransaction(this.pool, async (client) => {
+      const ownerClause = ownerFilter(scope, 5, { alias: "j" });
+      // Lock matching dead/failed candidates (skipping any whose (kind, dedupe_key)
+      // already has an open pending/running row), then deduplicate (kind, dedupe_key)
+      // among the locked candidates so graph_job_open_dedupe_idx is never violated.
+      const scanLimit = Math.min(2000, limit * 4);
+      const candidates = await client.query(
+        `select j.id, j.kind, j.dedupe_key
+         from graph_job j
+         where j.status = any($1::text[])
+           and ($2::text is null or j.kind = $2)
+           and ($3::uuid[] is null or j.id = any($3::uuid[]))
+           and ${ownerClause.sql}
+           and (
+             j.dedupe_key is null
+             or not exists (
+               select 1
+               from graph_job o
+               where o.kind = j.kind
+                 and o.dedupe_key = j.dedupe_key
+                 and o.status in ('pending', 'running')
+             )
+           )
+         order by j.created_at desc, j.id desc
+         limit $4
+         for update of j skip locked`,
+        [statuses, kind, jobIds, scanLimit, ...ownerClause.params],
+      );
+
+      const seenDedupeKeys = new Set<string>();
+      const selectedIds: string[] = [];
+      for (const row of candidates.rows) {
+        if (selectedIds.length >= limit) break;
+        const rowKind = String(row.kind);
+        const dedupeKey = row.dedupe_key == null ? null : String(row.dedupe_key);
+        if (dedupeKey !== null) {
+          const composite = `${rowKind}\0${dedupeKey}`;
+          if (seenDedupeKeys.has(composite)) continue;
+          seenDedupeKeys.add(composite);
+        }
+        selectedIds.push(String(row.id));
+      }
+
+      if (selectedIds.length === 0) {
+        return { redriven: 0, jobs: [] };
+      }
+
+      const updated = await client.query(
+        `update graph_job
+         set status = 'pending',
+             attempts = 0,
+             error = null,
+             claimed_by = null,
+             started_at = null,
+             finished_at = null,
+             updated_at = now()
+         where id = any($1::uuid[])
+         returning ${JOB_COLUMNS}`,
+        [selectedIds],
+      );
+
+      const jobs = updated.rows.map(mapJob);
+      const notifiedKinds = new Set<string>();
+      for (const job of jobs) {
+        if (notifiedKinds.has(job.kind)) continue;
+        notifiedKinds.add(job.kind);
+        await safePgNotify(client, PG_CHANNEL_JOB, job.kind);
+      }
+      return { redriven: jobs.length, jobs };
+    });
+  }
+
   private startLeaseHeartbeat(jobId: string, claimant: string): { stop(): void } {
     let inFlight = false;
     let stopped = false;
@@ -3921,7 +4160,11 @@ export class PgGraphStore implements GraphStore {
          left join node_revision tr on tr.id = t.current_revision_id
          where e.predicate = 'supersedes'
            and e.deleted_at is null and e.expired_at is null
-           and (tr.created_at is null or tr.created_at <= e.created_at)
+           and (
+             tr.created_at is null
+             or tr.created_at <= e.created_at
+             or coalesce(tr.change_reason, '') like 'consolidation:%'
+           )
            and ($1 or e.owner_id = $2)
          order by t.id, e.created_at desc
          limit ${CLEANUP_MAX_NOTES}`,
@@ -4273,6 +4516,8 @@ export class PgGraphStore implements GraphStore {
       await client.query("delete from recall_receipt where owner_id = $1::text", [spaceId]);
       await client.query("delete from write_idempotency where owner_id = $1::text", [spaceId]);
       await client.query("delete from graduated_skill where owner_id = $1::text", [spaceId]);
+      await client.query("delete from thread_event where owner_id = $1::uuid", [spaceId]);
+      await client.query("delete from strategy_watermark where owner_id = $1::text", [spaceId]);
 
       await client.query("commit");
       return { storageUris };
@@ -4635,6 +4880,11 @@ export class PgGraphStore implements GraphStore {
       ...(this.reconcileJudgeBudget !== undefined ? { reconcileJudgeBudget: this.reconcileJudgeBudget } : {}),
       ...(this.embeddingJobLimit !== undefined ? { embeddingJobLimit: this.embeddingJobLimit } : {}),
       dreamModel: this.dreamModel,
+      ...(this.policyStore !== undefined ? { policyStore: this.policyStore } : {}),
+      ...(this.graduatedSkillStore !== undefined ? { graduatedSkillStore: this.graduatedSkillStore } : {}),
+      ...(this.receiptStore !== undefined ? { receiptStore: this.receiptStore } : {}),
+      ...(this.threadStore !== undefined ? { threadStore: this.threadStore } : {}),
+      ...(this.resolveSpaceByPath !== undefined ? { resolveSpaceByPath: this.resolveSpaceByPath } : {}),
       prune: async () => ({ jobs: await this.pruneTerminalJobs(), events: await this.pruneEvents() }),
       refreshEmbeddings: (owner, limit) => this.refreshEmbeddings(owner, limit),
     };
@@ -5631,10 +5881,14 @@ export class PgGraphStore implements GraphStore {
 
   private async snapshotForView(view: GraphView, scope: OwnerScope): Promise<GraphViewSnapshot> {
     const nodeResult = view.includedNodeIds.length === 0 ? { rows: [] } : await this.pool.query(
-      `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id, n.updated_at, n.access_count, n.last_accessed_at
+      `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, nr.content, n.current_revision_id,
+              n.updated_at, n.valid_from, n.valid_until, n.event_time, n.consolidated_at, n.expires_at,
+              n.access_count, n.last_accessed_at
        from node n
        left join node_revision nr on nr.id = n.current_revision_id
-       where n.deleted_at is null and n.id = any($1::uuid[])
+       where n.deleted_at is null
+         and (n.expires_at is null or n.expires_at > now())
+         and n.id = any($1::uuid[])
          and ($2 or n.owner_id = any($3::uuid[]))
        order by array_position($1::uuid[], n.id)`,
       [view.includedNodeIds, !scope.scoped, scope.readOwnerIds],
@@ -5686,7 +5940,14 @@ export class PgGraphStore implements GraphStore {
     if (!slug) return null;
     const queryable = client ?? this.pool;
     const result = await queryable.query(
-      "select id from node where slug = $1 and deleted_at is null and ($2 or owner_id = any($3::uuid[])) order by owner_id is not distinct from ($3::uuid[])[1] desc limit 1",
+      `select id
+       from node
+       where slug = $1
+         and deleted_at is null
+         and (expires_at is null or expires_at > now())
+         and ($2 or owner_id = any($3::uuid[]))
+       order by array_position($3::uuid[], owner_id) asc nulls last
+       limit 1`,
       [slug, !scope.scoped, scope.readOwnerIds],
     );
     return result.rowCount === 0 ? null : String(result.rows[0].id);
@@ -5722,7 +5983,7 @@ export class PgGraphStore implements GraphStore {
     const uniqueIds = [...new Set(ids.filter((id) => UUID_PATTERN.test(id)))];
     if (uniqueIds.length === 0) return new Map();
     const result = await this.pool.query(
-      `select id, kind, title, uri, content_sha256, storage_uri, mime_type, byte_size, metadata, created_at
+      `select id, kind, title, uri, content_sha256, occurred_at, storage_uri, mime_type, byte_size, metadata, created_at
        from source
        where id = any($1::uuid[]) and ($2 or owner_id = any($3::uuid[]))`,
       [uniqueIds, !scope.scoped, scope.readOwnerIds],
@@ -5739,6 +6000,7 @@ function mapSource(row: Record<string, unknown>): GraphSource {
     uri: row.uri === null ? null : String(row.uri),
     contentSha256: String(row.content_sha256),
     createdAt: toIso(row.created_at),
+    ...(row.occurred_at != null ? { occurredAt: toIso(row.occurred_at) } : {}),
     ...(row.storage_uri != null ? { storageUri: String(row.storage_uri) } : {}),
     ...(row.mime_type != null ? { mimeType: String(row.mime_type) } : {}),
     ...(row.byte_size != null ? { byteSize: Number(row.byte_size) } : {}),
@@ -5752,6 +6014,7 @@ function mapSourceSummary(row: Record<string, unknown>): SourceSummary {
     kind: row.kind as SourceSummary["kind"],
     title: String(row.title),
     uri: row.uri === null || row.uri === undefined ? null : String(row.uri),
+    ...(row.occurred_at != null ? { occurredAt: toIso(row.occurred_at) } : {}),
     ...(row.mime_type != null ? { mimeType: String(row.mime_type) } : {}),
     ...(row.byte_size != null ? { byteSize: Number(row.byte_size) } : {}),
     ...(row.storage_uri != null ? { storageUri: String(row.storage_uri) } : {}),
@@ -5765,6 +6028,7 @@ function toSourceSummary(source: GraphSource): SourceSummary {
     kind: source.kind,
     title: source.title,
     uri: source.uri,
+    ...(source.occurredAt !== undefined ? { occurredAt: source.occurredAt } : {}),
     ...(source.mimeType !== undefined ? { mimeType: source.mimeType } : {}),
     ...(source.byteSize !== undefined ? { byteSize: source.byteSize } : {}),
     ...(source.storageUri !== undefined ? { storageUri: source.storageUri } : {}),
@@ -5817,6 +6081,11 @@ function mapNode(row: Record<string, unknown>): GraphNode {
     content: row.content === null || row.content === undefined ? null : String(row.content),
     revisionId: String(row.current_revision_id),
     updatedAt: toIso(row.updated_at),
+    ...(row.valid_from != null ? { validFrom: toIso(row.valid_from) } : {}),
+    ...(row.valid_until != null ? { validUntil: toIso(row.valid_until) } : {}),
+    ...(row.event_time != null ? { eventTime: toIso(row.event_time) } : {}),
+    ...(row.consolidated_at != null ? { consolidatedAt: toIso(row.consolidated_at) } : {}),
+    ...(row.expires_at != null ? { expiresAt: toIso(row.expires_at) } : {}),
     accessCount: Number(row.access_count ?? 0),
     lastAccessedAt: row.last_accessed_at === null || row.last_accessed_at === undefined
       ? null
@@ -5970,4 +6239,20 @@ function teamSpaces(context: GraphOperationContext | undefined): { mine: string;
     throw new TeamSpaceError("no_team", "Sharing needs an active team. Switch to a team in the dashboard first.");
   }
   return { mine, team };
+}
+
+function normalizeOptionalTimestamp(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : value;
+}
+
+function resolveUpdateChangeReason(input: UpdateInput): string | null {
+  const raw = input.changeReason?.trim();
+  if (input.maintenanceOnly) {
+    if (!raw) return "consolidation:maintenance";
+    return raw.startsWith("consolidation:") ? raw : `consolidation:${raw}`;
+  }
+  return raw || null;
 }

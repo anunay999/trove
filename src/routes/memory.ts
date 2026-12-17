@@ -12,14 +12,17 @@ import {
   rememberInputSchema,
   searchInputSchema,
 } from "../contracts.js";
-import { EdgeValidityConflictError, type GraphStore } from "../graphCore.js";
+import { EdgeValidityConflictError, type GraphStore, type RecallCallOptions } from "../graphCore.js";
 import { publishLiveEvent } from "../liveEvents.js";
+import type { ThreadStore } from "../threadStore.js";
 import type { TroveService } from "../troveService.js";
 
 export type MemoryRouteDeps = {
   store: GraphStore;
   /** Optional hook-bearing service facade (policy, idempotency, receipts). */
   service?: TroveService;
+  /** Optional thread store supplying live working-memory events for recall(sessionId). */
+  threadStore?: ThreadStore | null;
   authorizeRequest: (headers: Headers, scopes: TroveScope[]) => Promise<AuthContext | Response>;
   assertRoomToWrite: (
     auth: AuthContext | undefined,
@@ -45,6 +48,12 @@ export async function parseJsonOrThrow<T extends z.ZodType>(
   return schema.parse(json);
 }
 
+function isTruthyQuery(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === "true" || normalized === "1";
+}
+
 // A write that would give one link two versions at the same world-time
 // instant, or end a version before it began, is the caller's conflict (409),
 // not a server failure. The body names the edge that owns the interval.
@@ -63,7 +72,7 @@ async function withEdgeValidityConflict<T>(
 }
 
 export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
-  const { store, service, authorizeRequest, assertRoomToWrite, assertRoomToRecall, onForgetTombstoned } = deps;
+  const { store, service, threadStore, authorizeRequest, assertRoomToWrite, assertRoomToRecall, onForgetTombstoned } = deps;
   const router = new Hono();
 
   router.post("/v1/search", async (context) => {
@@ -77,7 +86,31 @@ export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
     const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
     if (auth instanceof Response) return auth;
     const input = await parseJsonOrThrow(context.req.json(), readInputSchema);
-    const node = await store.read(input, operationContextFromAuth(auth));
+    const node = await store.read(
+      input,
+      operationContextFromAuth(auth),
+      input.includeExpired ? { includeExpired: true } : undefined,
+    );
+    if (!node) return context.json({ error: "Node not found" }, 404);
+    return context.json({ node });
+  });
+
+  router.get("/v1/nodes/:slug", async (context) => {
+    const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
+    if (auth instanceof Response) return auth;
+    const slug = context.req.param("slug");
+    const asOf = context.req.query("asOf")?.trim() || undefined;
+    const includeExpired = isTruthyQuery(context.req.query("includeExpired"));
+    const input = readInputSchema.parse({
+      slug,
+      ...(asOf ? { asOf } : {}),
+      ...(includeExpired ? { includeExpired: true } : {}),
+    });
+    const node = await store.read(
+      input,
+      operationContextFromAuth(auth),
+      includeExpired ? { includeExpired: true } : undefined,
+    );
     if (!node) return context.json({ error: "Node not found" }, 404);
     return context.json({ node });
   });
@@ -95,10 +128,22 @@ export function createMemoryRouter(deps: MemoryRouteDeps): Hono {
     const input = await parseJsonOrThrow(context.req.json(), recallInputSchema);
     await assertRoomToRecall(auth);
     const op = operationContextFromAuth(auth);
+    const recallOptions: RecallCallOptions | undefined =
+      input.sessionId && threadStore
+        ? {
+            sessionId: input.sessionId,
+            loadRecentEvents: (sid) =>
+              threadStore.listEvents(op.ownerId ?? null, sid, {
+                unextractedOnly: true,
+                limit: 20,
+                tail: true,
+              }),
+          }
+        : undefined;
     if (service) {
-      return context.json(await service.recall(input, op));
+      return context.json(await service.recall(input, op, recallOptions));
     }
-    const result = await store.recall(input, op);
+    const result = await store.recall(input, op, recallOptions);
     publishLiveEvent(liveOwnerForOperation(op), {
       type: "recall",
       actorId: auth.actorId,

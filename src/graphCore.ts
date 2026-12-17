@@ -25,6 +25,7 @@ import type {
   ReadInput,
   ReadViewInput,
   RecallInput,
+  RedriveJobsInput,
   RunJobInput,
   SearchInput,
   ShareableInput,
@@ -32,13 +33,36 @@ import type {
   TextUnit,
   UpdateInput,
 } from "./contracts.js";
+import type { StoreOptions } from "./jobs.js";
 import type { TemporalScope } from "./temporalScope.js";
 import type { LeaderboardEntry, LeaderboardOptions } from "./leaderboard.js";
+import type {
+  PendingThreadSession,
+  StrategyWatermark,
+  ThreadEventInput,
+  ThreadEventRecord,
+  ThreadEventRole,
+  ThreadStore,
+} from "./threadStore.js";
 import { classifyNodeVitality, type VitalityState } from "./vitality.js";
 
-export type { LeaderboardEntry, LeaderboardOptions };
+export type {
+  LeaderboardEntry,
+  LeaderboardOptions,
+  PendingThreadSession,
+  StrategyWatermark,
+  ThreadEventInput,
+  ThreadEventRecord,
+  ThreadEventRole,
+  ThreadStore,
+};
 
 export type MaybePromise<T> = T | Promise<T>;
+
+/** Effective world/event time for a node, falling back to recorded updatedAt. */
+export function effectiveNodeTime(node: Pick<GraphNode, "eventTime" | "validFrom" | "updatedAt">): string {
+  return node.eventTime ?? node.validFrom ?? node.updatedAt;
+}
 
 /**
  * Thrown by both store drivers when an annotation references a source, text
@@ -198,8 +222,14 @@ export type GraphOperationContext = {
   requestId?: string;
   /** space.id this operation reads/writes as. Absent → see-all (superuser). */
   ownerId?: string | undefined;
-  /** Shared spaces (workspaces) this caller may also read. Never written to through this context. */
+  /** Shared spaces (workspaces) or ancestor namespaces this caller may also read. Never written to through this context. */
   sharedOwnerIds?: string[] | undefined;
+  /** Normalized hierarchical namespace path (e.g. "/acme/payments/user-42/") when targeting a namespace space. */
+  namespacePath?: string | undefined;
+  /** Isolated graph or leaf namespace slug when targeting a named space. */
+  spaceSlug?: string | undefined;
+  /** Clerk team organization ID when acting within a Clerk team workspace. */
+  teamOrgId?: string | undefined;
   /** Bypass owner scoping entirely (auth-disabled local/CI, maintenance jobs). */
   superuser?: boolean | undefined;
 };
@@ -502,6 +532,8 @@ export type RecallResult = {
   replayUrl?: string;
   /** Inline source/file provenance summaries keyed by sourceId. */
   sources?: Record<string, SourceSummary>;
+  /** Optional working-memory tail of recent thread events when sessionId / recentEvents are provided. */
+  recentEvents?: ThreadEventRecord[];
 };
 
 /**
@@ -537,6 +569,9 @@ export type RecallCallOptions = {
   loadUtilityCounts?: (
     nodeIds: string[],
   ) => MaybePromise<Map<string, { helped: number; misled: number }> | null | undefined>;
+  sessionId?: string;
+  recentEvents?: ThreadEventRecord[];
+  loadRecentEvents?: (sessionId: string) => MaybePromise<ThreadEventRecord[] | null | undefined>;
 };
 
 export type ProjectResult =
@@ -625,7 +660,7 @@ export type GraphStore = {
    * activation (accessCount/lastAccessedAt); pass `{ trackAccess: false }` for
    * internal reads (dedupe, recall packing) that must not perturb activation.
    */
-  read(input: ReadInput, context?: GraphOperationContext, opts?: { trackAccess?: boolean }): MaybePromise<ReadResult | null>;
+  read(input: ReadInput, context?: GraphOperationContext, opts?: { trackAccess?: boolean; includeExpired?: boolean }): MaybePromise<ReadResult | null>;
   neighborhood(input: NeighborhoodInput, context?: GraphOperationContext): MaybePromise<NeighborhoodResult>;
   /**
    * Soft-delete nodes (set deleted_at), expire their incident edges, prune
@@ -738,13 +773,19 @@ export type GraphStore = {
   readView(input: ReadViewInput, context?: GraphOperationContext): MaybePromise<GraphViewSnapshot | null>;
   deleteView(input: DeleteViewInput, context?: GraphOperationContext): MaybePromise<{ deleted: boolean; view: GraphView | null }>;
   exportMarkdown(context?: GraphOperationContext): MaybePromise<Record<string, string>>;
-  exportGraph(context?: GraphOperationContext, options?: { includeContent?: boolean; includeViews?: boolean }): MaybePromise<GraphSnapshot>;
+  exportGraph(context?: GraphOperationContext, options?: { includeContent?: boolean; includeViews?: boolean; includeExpired?: boolean }): MaybePromise<GraphSnapshot>;
   graphSkeleton(context?: GraphOperationContext, options?: GraphSkeletonOptions): MaybePromise<GraphSkeletonResult>;
   searchGraphStubs(context?: GraphOperationContext, options?: SearchGraphStubsOptions): MaybePromise<GraphSkeletonNode[]>;
   expandGraph(context?: GraphOperationContext, options?: ExpandGraphOptions): MaybePromise<ExpandGraphResult>;
   enqueueJob(input: EnqueueJobInput, context?: GraphOperationContext): MaybePromise<GraphJob>;
   jobs(input?: ListJobsInput, context?: GraphOperationContext): MaybePromise<GraphJob[]>;
   runJob(input?: RunJobInput, context?: GraphOperationContext): MaybePromise<GraphJob | null>;
+  /** Reset dead (and optionally failed) jobs back to pending while preserving open dedupe invariants. */
+  redriveJobs(input?: RedriveJobsInput, context?: GraphOperationContext): MaybePromise<{ redriven: number; jobs: GraphJob[] }>;
+  /** Attach or update auxiliary stores (policy, skills, receipts, threads, namespace resolver) wired into JobHost. */
+  configureJobHost?(
+    deps: Pick<StoreOptions, "policyStore" | "graduatedSkillStore" | "receiptStore" | "threadStore" | "resolveSpaceByPath">,
+  ): void;
   /** Safe personal-space cleanup discovery: superseded, duplicate, unused notes and largest sources. */
   cleanupCandidates(context?: GraphOperationContext): MaybePromise<CleanupCandidatesResult>;
   /** Hard-delete imported sources (and their chunks, units, and annotations) in the caller's personal space. */

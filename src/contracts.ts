@@ -50,6 +50,7 @@ export const graphSourceSchema = z.object({
   uri: z.string().nullable(),
   contentSha256: z.string().min(1),
   createdAt: z.string(),
+  occurredAt: z.string().nullable().optional(),
   storageUri: z.string().nullable().optional(),
   mimeType: z.string().nullable().optional(),
   byteSize: z.number().int().min(0).nullable().optional(),
@@ -61,6 +62,7 @@ export const graphSourceSummarySchema = z.object({
   kind: sourceKindSchema,
   title: z.string().min(1),
   uri: z.string().nullable(),
+  occurredAt: z.string().nullable().optional(),
   mimeType: z.string().nullable().optional(),
   byteSize: z.number().int().min(0).nullable().optional(),
   storageUri: z.string().nullable().optional(),
@@ -87,6 +89,11 @@ export const graphNodeSchema = z.object({
   content: z.string().nullable(),
   revisionId: z.string().uuid(),
   updatedAt: z.string(),
+  validFrom: z.string().nullable().optional(),
+  validUntil: z.string().nullable().optional(),
+  eventTime: z.string().nullable().optional(),
+  consolidatedAt: z.string().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
   accessCount: z.number().int().min(0),
   lastAccessedAt: z.string().nullable(),
   metadata: z.record(z.string(), z.unknown()).optional(),
@@ -142,6 +149,7 @@ export const readInputSchema = z.object({
   nodeId: z.string().uuid().optional(),
   slug: z.string().min(1).optional(),
   asOf: z.iso.datetime().optional(),
+  includeExpired: z.boolean().optional(),
 }).refine((value) => value.nodeId || value.slug, {
   message: "Provide nodeId or slug.",
 });
@@ -220,6 +228,9 @@ export const recallInputSchema = z.object({
   bodies: z.boolean().default(false)
     .describe("Also put each atom's packed body in atoms[].node and each evidence span's text in evidence[]. Default false: bodies are in context only, and the whole response fits tokenBudget either way."),
   metadata: metadataFilterSchema.optional(),
+  sessionId: z.string().min(1).optional().describe(
+    "Optional live thread session ID to include recent working-memory events alongside recalled graph atoms.",
+  ),
 });
 
 export const graphChatHistoryMessageSchema = z.object({
@@ -261,6 +272,7 @@ export const ingestInputSchema = z.object({
   contentText: z.string().min(1),
   metadata: z.record(z.string(), z.unknown()).default({}),
   space: writeSpaceSchema.optional(),
+  occurredAt: z.string().nullable().optional(),
   storageUri: z.string().min(1).optional(),
   mimeType: z.string().min(1).optional(),
   byteSize: z.number().int().min(0).optional(),
@@ -307,6 +319,11 @@ export const captureInputSchema = z.object({
   evidence: z.array(evidenceRefSchema).default([]),
   links: z.array(captureLinkSchema).default([]),
   metadata: z.record(z.string(), z.unknown()).optional(),
+  validFrom: z.string().nullable().optional(),
+  validUntil: z.string().nullable().optional(),
+  eventTime: z.string().nullable().optional(),
+  consolidatedAt: z.string().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
 });
 
 export const rememberInputSchema = z.object({
@@ -329,6 +346,11 @@ export const rememberInputSchema = z.object({
     "Optional domain subtype registered in workspace policy (persisted in node metadata.kind).",
   ),
   metadata: z.record(z.string(), z.unknown()).optional(),
+  validFrom: z.string().nullable().optional(),
+  validUntil: z.string().nullable().optional(),
+  eventTime: z.string().nullable().optional(),
+  consolidatedAt: z.string().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional().describe(
     "Optional caller-supplied idempotency key so retries replay the original write result safely.",
   ),
@@ -372,6 +394,7 @@ export const readAnyInputSchema = z.object({
   id: z.string().uuid().optional(),
   slug: z.string().min(1).optional(),
   asOf: z.iso.datetime().optional(),
+  includeExpired: z.boolean().optional(),
 }).refine((value) => value.id || value.slug, {
   message: "Provide id or slug.",
 });
@@ -397,6 +420,13 @@ export const updateInputSchema = z.object({
   content: z.string().min(1).optional(),
   slug: z.string().min(1).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+  validFrom: z.string().nullable().optional(),
+  validUntil: z.string().nullable().optional(),
+  eventTime: z.string().nullable().optional(),
+  consolidatedAt: z.string().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
+  changeReason: z.string().min(1).max(200).optional(),
+  maintenanceOnly: z.boolean().optional(),
   // Evidence and links attach inside the same transaction as the revision,
   // exactly as capture does, so a revise-with-citations lands whole or not
   // at all. A missing link target is skipped (capture parity); an evidence ref
@@ -466,7 +496,25 @@ export const graphJobKindSchema = z.enum([
   "reconcile_node",
   "recall_self_test",
   "dream",
+  "extract_thread",
+  "consolidate_summaries",
 ]);
+
+export const threadEventRoleSchema = z.enum(["user", "assistant", "system", "tool"]);
+
+export const threadEventInputSchema = z.object({
+  actorId: z.string().min(1).nullable().optional(),
+  role: threadEventRoleSchema,
+  content: z.string().min(1),
+  toolName: z.string().min(1).nullable().optional(),
+  occurredAt: z.string().nullable().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const appendThreadEventsInputSchema = z.object({
+  sessionId: z.string().trim().min(1).max(256),
+  events: z.array(threadEventInputSchema).min(1).max(500),
+});
 
 export const graphJobStatusSchema = z.enum([
   "pending",
@@ -493,6 +541,13 @@ export const listJobsInputSchema = z.object({
 export const runJobInputSchema = z.object({
   jobId: z.string().uuid().optional(),
 }).default({});
+
+export const redriveJobsInputSchema = z.object({
+  kind: graphJobKindSchema.optional(),
+  jobIds: z.array(z.string().uuid()).optional(),
+  includeFailed: z.boolean().default(false),
+  limit: z.number().int().min(1).max(500).default(50),
+}).default({ includeFailed: false, limit: 50 });
 
 export const eventFeedInputSchema = z.object({
   afterCursor: z.string().min(1).optional(),
@@ -535,6 +590,7 @@ export type GraphJobStatus = z.infer<typeof graphJobStatusSchema>;
 export type EnqueueJobInput = z.infer<typeof enqueueJobInputSchema>;
 export type ListJobsInput = z.infer<typeof listJobsInputSchema>;
 export type RunJobInput = z.infer<typeof runJobInputSchema>;
+export type RedriveJobsInput = z.input<typeof redriveJobsInputSchema>;
 export type EventFeedInput = z.infer<typeof eventFeedInputSchema>;
 export type GrepInput = z.input<typeof grepInputSchema>;
 export type QuoteEvidenceRef = z.input<typeof quoteEvidenceRefSchema>;

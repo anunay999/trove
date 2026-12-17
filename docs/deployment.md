@@ -176,6 +176,40 @@ Trove extracts structured page, slide, or sheet Markdown text automatically, rec
 
 *(If an ops agent needs MCP access across graphs using the master admin token, connect to `"$TROVE_URL/mcp?space=acme/eng"` or send `X-Trove-Space: acme/eng` — see [docs/mcp.md](mcp.md).)*
 
+### Optional: Hierarchical Namespaces (`/tenant/product/user`) & OTel Trace Ingestion
+
+For multi-product or per-user agent fleets, you can nest spaces 2–6 segments deep (e.g. `/acme/payments/user-42/`) instead of flat `<org>/<graph>` pairs. Configure an optional `namespaceSchema` on the org to validate segment names, enable auto-provisioning on first write, and inherit workspace policies down the tree:
+
+```bash
+# 1. Configure schema validation, auto-provisioning, and policy inheritance on an org
+curl -fsS -X PATCH "$TROVE_URL/v1/admin/orgs/acme" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "namespaceSchema": {
+      "levels": [
+        { "key": "product", "allowedValues": ["payments", "support"] },
+        { "key": "user", "regex": "^user-[a-z0-9-]+$" }
+      ],
+      "autoProvision": true,
+      "inheritPolicy": true
+    }
+  }'
+
+# 2. Ensure a leaf namespace and mint a pinned key with read-only ancestor inheritance
+curl -fsS -X POST "$TROVE_URL/v1/admin/orgs/acme/namespaces" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"path":"payments/user-42","name":"User 42 (Payments)"}'
+
+curl -fsS -X POST "$TROVE_URL/v1/admin/orgs/acme/namespaces/keys" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"path":"payments/user-42","name":"user-42-agent","readAncestors":true}'
+```
+
+With `readAncestors: true` (or `X-Trove-Read-Scope: ancestors` / `/mcp?space=acme/payments/user-42&readScope=ancestors`), reads merge `user-42 > payments > acme` with strict leaf-first precedence while writes always stay scoped to `user-42`. To stream agent conversations out-of-band, point any OpenTelemetry GenAI (`v0.1.0`) OTLP/HTTP JSON exporter at `POST $TROVE_URL/v1/otel/traces` or append turns via `POST $TROVE_URL/v1/threads/:sessionId/events` — see [docs/agent-api.md](agent-api.md).
+
 ### Step 4 — Optional: Add Clerk Later for Individual User Accounts & OAuth
 
 The built-in Web UI already works in Mode B with your admin token or pinned `trove_*` keys. Whenever you also want individual Clerk user accounts, personal (`mine`) vs. shared (`team`) workspaces, or claude.ai OAuth connectors, add Clerk as runtime env vars on the same deployment — **zero Docker image rebuild, zero data migration**:
@@ -194,7 +228,7 @@ Restart the container:
 
 ## 3. Environment Variables Reference
 
-[`.env.example`](../.env.example) is the complete list of environment variables Trove reads (enforced by `tests/env-surface.test.ts`). Operational constants like timeouts, intervals, and calibrated thresholds live beside the code they govern rather than as env vars.
+[`.env.example`](../.env.example) is the complete list of environment variables Trove reads (enforced by `tests/env-surface.test.ts`). Operational constants like timeouts, intervals, and calibrated thresholds live beside the code they govern rather than as env vars. **No extra environment variables are required** for async thread extraction, OTLP GenAI trace ingestion, hierarchical namespaces, declarative workspace strategies, or Dream v3 cross-summary consolidation — they reuse the existing LLM configuration below (or run with deterministic \$0 fallbacks when no LLM key is set).
 
 ### Required to Boot & Auth
 
@@ -216,7 +250,7 @@ Keyword search, regex `grep`, metadata filtering, document text extraction, and 
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OPENAI_API_KEY` | unset | All-in-one key: enables 1536-dim embeddings, Graph Chat, recall reranking, and write reconciliation. |
+| `OPENAI_API_KEY` | unset | All-in-one key: enables 1536-dim embeddings, Graph Chat, recall reranking, write reconciliation, and LLM-powered thread extraction / consolidation. |
 | `OPENAI_BASE_URL` | OpenAI default | Custom OpenAI-compatible gateway URL (Ollama, vLLM, DeepSeek, etc.). |
 | `TROVE_CHAT_MODEL` | provider default | Chat / utility model name (used on custom gateways and Graph Chat). |
 | `OPENROUTER_API_KEY` | unset | OpenRouter API key for LLM calls. |
@@ -227,7 +261,7 @@ Keyword search, regex `grep`, metadata filtering, document text extraction, and 
 | `TROVE_EMBEDDING_PROVIDER` | auto when key set | `openai` or `none` (use `none` to disable embeddings even when `OPENAI_API_KEY` is set). |
 | `TROVE_RECALL_RERANK` | on when LLM key set | Set to `0` (`false`/`off`) to disable read-time LLM reranking. |
 | `TROVE_RECONCILE_JUDGE` | on when LLM key set | Set to `0` (`false`/`off`) to disable write-time LLM supersession checks. |
-| `TROVE_DREAM` | off | Set to `1` to enable background graph consolidation (runs at most every 6 hours). |
+| `TROVE_DREAM` | off | Set to `1` to enable background Dream consolidation (runs at most every 6 hours, including TTL expiry tombstoning and cross-session synthesis). |
 
 ### Optional — Hosted SaaS Integrations (Leave Unset for Self-Hosting)
 
@@ -369,7 +403,7 @@ TROVE_SERVICE_TOKEN=<your-admin-token> TROVE_MCP_URL=http://localhost:8787/mcp n
 
 ### Background Worker
 
-The API server runs an inline background worker by default (embedding new writes, linting, write-time reconciliation, and optional `TROVE_DREAM=1` consolidation).
+The API server runs an inline background worker by default — handling embeddings (`refresh_embeddings`), write-time reconciliation (`reconcile_node`), async thread extraction (`extract_thread`), graph linting (`lint_graph`), cross-summary reflections (`consolidate_summaries`), and optional `TROVE_DREAM=1` consolidation (including automatic TTL expiry tombstoning).
 
 - To run workers separately (cron or dedicated container), start the API with `--no-autorun-jobs` and execute:
   ```bash
@@ -377,7 +411,14 @@ The API server runs an inline background worker by default (embedding new writes
   # Or pass a custom batch limit in dev:
   DATABASE_URL=... npm run jobs:run -- 25
   ```
-- Inspect or enqueue jobs via `GET /v1/jobs`, `POST /v1/jobs`, or `POST /v1/jobs/run` (admin scope).
+- Inspect, enqueue, or trigger jobs via `GET /v1/jobs`, `POST /v1/jobs`, or `POST /v1/jobs/run` (`graph:admin`).
+- **Redriving dead-letter jobs:** Jobs that exhaust all 5 retry attempts transition to `status: "dead"` so a broken upstream LLM or transient outage never blocks the queue. Once the upstream issue is resolved, replay dead-lettered jobs cleanly via `POST /v1/jobs/redrive`:
+  ```bash
+  curl -fsS -X POST "$TROVE_URL/v1/jobs/redrive" \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{ "kind": "extract_thread", "includeFailed": false, "limit": 50 }'
+  ```
 
 ### Backups & Production Checklist
 
