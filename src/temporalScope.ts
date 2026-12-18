@@ -361,30 +361,48 @@ export function parseTemporalScope(query: string, options: { now?: Date } = {}):
 export type TemporalFact = {
   /** Recorded time: when Trove last wrote this fact. NOT when the fact was true. */
   updatedAt: string;
+  /** Optional world-time event timestamp on the node itself. */
+  eventTime?: string | null;
+  /** Optional world-time validity start on the node itself. */
+  validFrom?: string | null;
+  /** Optional world-time validity end on the node itself. */
+  validUntil?: string | null;
   /** World-time validity of the edges recall can see touching this fact. */
   edges: ReadonlyArray<{ validFrom: string | null; validUntil: string | null }>;
 };
 
 export function temporalAffinity(scope: TemporalScope, fact: TemporalFact, now: Date): number | null {
-  const updatedMs = Date.parse(fact.updatedAt);
+  const effectiveIso = fact.eventTime ?? fact.validFrom ?? fact.updatedAt;
+  const effectiveMs = Date.parse(effectiveIso);
   const nowMs = now.getTime();
 
   if (scope.kind === "recency") {
-    // A relationship the graph says stopped being true is the one thing that
-    // definitively is not "current".
+    // A fact or relationship the graph says stopped being true is definitively
+    // not "current".
+    if (fact.validUntil) {
+      const nodeEnd = Date.parse(fact.validUntil);
+      if (Number.isFinite(nodeEnd) && nodeEnd <= nowMs) return 0;
+    }
     const live = fact.edges.filter((edge) => {
       const end = edge.validUntil ? Date.parse(edge.validUntil) : Number.POSITIVE_INFINITY;
       return !Number.isFinite(end) || end > nowMs;
     });
     if (fact.edges.length > 0 && live.length === 0) return 0;
-    if (!Number.isFinite(updatedMs)) return null;
-    return Math.exp(-Math.max(0, nowMs - updatedMs) / RECENCY_DECAY_MS);
+    if (!Number.isFinite(effectiveMs)) return null;
+    return Math.exp(-Math.max(0, nowMs - effectiveMs) / RECENCY_DECAY_MS);
   }
 
   const from = scope.from ? Date.parse(scope.from) : Number.NEGATIVE_INFINITY;
   const until = scope.until ? Date.parse(scope.until) : Number.POSITIVE_INFINITY;
 
   let world: number | null = null;
+  if (fact.validFrom) {
+    const start = Date.parse(fact.validFrom);
+    if (Number.isFinite(start)) {
+      const end = fact.validUntil ? Date.parse(fact.validUntil) : Number.POSITIVE_INFINITY;
+      world = start < until && end > from ? 1 : 0;
+    }
+  }
   for (const edge of fact.edges) {
     if (!edge.validFrom) continue;
     const start = Date.parse(edge.validFrom);
@@ -393,7 +411,7 @@ export function temporalAffinity(scope: TemporalScope, fact: TemporalFact, now: 
     world = Math.max(world ?? 0, start < until && end > from ? 1 : 0);
   }
 
-  const recorded = Number.isFinite(updatedMs) && updatedMs >= from && updatedMs < until ? 1 : null;
+  const recorded = Number.isFinite(effectiveMs) && effectiveMs >= from && effectiveMs < until ? 1 : null;
   if (world === null) return recorded;
   return Math.max(world, recorded ?? 0);
 }

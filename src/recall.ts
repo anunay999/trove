@@ -18,6 +18,7 @@ import {
   type RecallTrace,
   type RecallTraceEvent,
   type SourceSummary,
+  type ThreadEventRecord,
 } from "./graphCore.js";
 import { computeLaplaceUtilityPrior, type UtilityCounts } from "./receipts.js";
 import { contentTerms, normalizeMatchToken, tokenizeForMatch } from "./queryNormalize.js";
@@ -88,6 +89,9 @@ function rescoreForTemporalScope<T extends { node: GraphNode; score: number }>(
     .map((candidate) => {
       const affinity = temporalAffinity(scope, {
         updatedAt: candidate.node.updatedAt,
+        eventTime: candidate.node.eventTime ?? null,
+        validFrom: candidate.node.validFrom ?? null,
+        validUntil: candidate.node.validUntil ?? null,
         edges: incident.get(candidate.node.id) ?? [],
       }, now);
       return { ...candidate, score: candidate.score + TEMPORAL_SCOPE_WEIGHT * (affinity ?? TEMPORAL_NEUTRAL_AFFINITY) };
@@ -240,11 +244,14 @@ function renderRecallAtom(
   const supersedeMark = options.supersededByTitle ? ` — SUPERSEDED by ${options.supersededByTitle}` : "";
   const inferenceMark = options.agentInference ? " — AGENT INFERENCE" : "";
   const spaceMark = options.space ? ` — ${options.space.toUpperCase()}` : "";
+  const factTime = node.eventTime ?? node.validFrom ?? node.updatedAt;
+  const dateLabel = node.eventTime || node.validFrom
+    ? `dated ${factTime.slice(0, 10)}`
+    : `updated ${factTime.slice(0, 10)}`;
   const headerLines = [
-    // The updated date anchors each atom in time: temporal questions ("what did
-    // I buy 10 days ago?") are unanswerable from a dateless pack (bench finding —
-    // the compare run's atoms carried no dates and temporal-reasoning scored 0%).
-    `## ${node.title} [${node.type}/${origin}] (${node.slug}) — updated ${node.updatedAt.slice(0, 10)}${spaceMark}${supersedeMark}${inferenceMark}`,
+    // Anchor each atom in time using world/event time when recorded (falling
+    // back to updatedAt so consolidation revisions never overwrite fact dates).
+    `## ${node.title} [${node.type}/${origin}] (${node.slug}) — ${dateLabel}${spaceMark}${supersedeMark}${inferenceMark}`,
     node.summary ?? "",
   ].filter(Boolean);
   const header = headerLines.join("\n") + "\n";
@@ -293,6 +300,13 @@ function renderRecallEvidence(unit: TextUnit, maxChars = 1200, source?: SourceSu
   return `> ${text} [source:${unit.sourceId}]\n`;
 }
 
+function renderRecentEvent(event: ThreadEventRecord, maxChars = 500): string {
+  const roleLabel = event.toolName ? `${event.role}(${event.toolName})` : event.role;
+  const compact = event.content.replace(/\s+/g, " ").trim();
+  const body = compact.length > maxChars ? `${compact.slice(0, maxChars)}…` : compact;
+  return `- [${event.occurredAt.slice(0, 19)}] ${roleLabel}: ${body}\n`;
+}
+
 function resolveMetadataFilter(
   inputMetadata: Record<string, unknown> | undefined,
   optionMetadata: Record<string, unknown> | undefined,
@@ -315,6 +329,11 @@ export type RecallOptions = {
   loadUtilityCounts?: (
     nodeIds: string[],
   ) => Promise<RecallUtilityCounts | null | undefined> | RecallUtilityCounts | null | undefined;
+  sessionId?: string;
+  recentEvents?: ThreadEventRecord[];
+  loadRecentEvents?: (
+    sessionId: string,
+  ) => Promise<ThreadEventRecord[] | null | undefined> | ThreadEventRecord[] | null | undefined;
 };
 
 export type RecallResult = GraphCoreRecallResult & {
@@ -699,7 +718,17 @@ async function performRecallInner(
   const partChars = (block: string): number => jsonChars(`\n${block}`) - 2;
   const leanNode = (node: GraphNode, body: string): RecallNode => input.bodies
     ? { ...node, content: body }
-    : { id: node.id, type: node.type, slug: node.slug, title: node.title, revisionId: node.revisionId, updatedAt: node.updatedAt };
+    : {
+        id: node.id,
+        type: node.type,
+        slug: node.slug,
+        title: node.title,
+        revisionId: node.revisionId,
+        updatedAt: node.updatedAt,
+        ...(node.eventTime != null ? { eventTime: node.eventTime } : {}),
+        ...(node.validFrom != null ? { validFrom: node.validFrom } : {}),
+        ...(node.validUntil != null ? { validUntil: node.validUntil } : {}),
+      };
   const leanUnit = (unit: TextUnit): RecallEvidence => input.bodies
     ? unit
     : { id: unit.id, sourceId: unit.sourceId, ordinal: unit.ordinal, sectionPath: unit.sectionPath };
@@ -718,9 +747,10 @@ async function performRecallInner(
 
   // A node a newer fact supersedes is marked in its header, so the reader
   // prefers the successor instead of weighing two co-equal "truths".
-  // Run all four independent post-rank metadata lookups in parallel.
+  // Run all independent post-rank metadata lookups in parallel.
   const orderedIds = ordered.map((candidate) => candidate.node.id);
-  const [superseded, teamIds, evidenceByNode, evidenceNodeIds] = await Promise.all([
+  const effectiveSessionId = input.sessionId ?? options.sessionId;
+  const [superseded, teamIds, evidenceByNode, evidenceNodeIds, loadedRecentEvents] = await Promise.all([
     store.supersededBy(orderedIds, context),
     context?.sharedOwnerIds?.length && store.teamNoteIds
       ? store.teamNoteIds(orderedIds, context)
@@ -731,7 +761,120 @@ async function performRecallInner(
     orderedIds.length > 0
       ? store.evidenceNodeIds(orderedIds, context)
       : Promise.resolve(new Set<string>()),
+    options.recentEvents !== undefined
+      ? Promise.resolve(options.recentEvents)
+      : effectiveSessionId && options.loadRecentEvents
+        ? Promise.resolve(options.loadRecentEvents(effectiveSessionId))
+        : Promise.resolve(null),
   ]);
+
+  // Transitive `derived_from` leaf source hydration: consolidated reflections
+  // and cross-summary patterns link to their contributing summaries/episodes
+  // via `derived_from`. Follow up to 2 hops so multi-hop provenance hydrates
+  // leaf text_unit citations and sources instead of degrading to AGENT INFERENCE.
+  if (input.includeEvidence && orderedIds.length > 0) {
+    const derivedAdj = new Map<string, Set<string>>();
+    const addDerivedEdge = (fromId: string, toId: string): void => {
+      if (fromId === toId) return;
+      let targets = derivedAdj.get(fromId);
+      if (!targets) {
+        targets = new Set<string>();
+        derivedAdj.set(fromId, targets);
+      }
+      targets.add(toId);
+    };
+    for (const edge of edgePool.values()) {
+      if (edge.predicate === "derived_from" && edge.expiredAt === null) {
+        addDerivedEdge(edge.fromNodeId, edge.toNodeId);
+      }
+    }
+    const probeIds = orderedIds
+      .filter((id) => !evidenceNodeIds.has(id) || derivedAdj.has(id))
+      .slice(0, 10);
+    if (probeIds.length > 0) {
+      const derivedWalks = await Promise.all(
+        probeIds.map((nodeId) =>
+          store.neighborhood({
+            nodeId,
+            depth: 2,
+            predicates: ["derived_from"],
+            includeExpired: false,
+          }, context),
+        ),
+      );
+      for (const walk of derivedWalks) {
+        for (const edge of walk.edges) {
+          if (edge.predicate === "derived_from" && edge.expiredAt === null) {
+            addDerivedEdge(edge.fromNodeId, edge.toNodeId);
+          }
+        }
+      }
+    }
+
+    const derivedTargetsByRoot = new Map<string, string[]>();
+    const allDerivedLeafIds = new Set<string>();
+    for (const rootId of orderedIds) {
+      const hop1 = derivedAdj.get(rootId);
+      if (!hop1 || hop1.size === 0) continue;
+      const visited = new Set<string>([rootId]);
+      const targets: string[] = [];
+      let frontier = [...hop1];
+      for (let hop = 0; hop < 2 && frontier.length > 0; hop += 1) {
+        const next: string[] = [];
+        for (const targetId of frontier) {
+          if (visited.has(targetId)) continue;
+          visited.add(targetId);
+          targets.push(targetId);
+          allDerivedLeafIds.add(targetId);
+          const deeper = derivedAdj.get(targetId);
+          if (deeper) {
+            for (const d of deeper) {
+              if (!visited.has(d)) next.push(d);
+            }
+          }
+        }
+        frontier = next;
+      }
+      if (targets.length > 0) derivedTargetsByRoot.set(rootId, targets);
+    }
+
+    if (allDerivedLeafIds.size > 0) {
+      const missingLeafIds = [...allDerivedLeafIds].filter((id) => !evidenceByNode.has(id));
+      const [leafEvidenceMap, leafEvidenceIds] = missingLeafIds.length > 0
+        ? await Promise.all([
+            store.getEvidenceForNodes(missingLeafIds, context, { query: input.query, perNodeLimit: 3 }),
+            store.evidenceNodeIds(missingLeafIds, context),
+          ])
+        : [new Map<string, TextUnit[]>(), new Set<string>()];
+
+      for (const [rootId, targets] of derivedTargetsByRoot) {
+        const existingUnits = evidenceByNode.get(rootId) ?? [];
+        const seenUnitIds = new Set(existingUnits.map((unit) => unit.id));
+        const mergedUnits = [...existingUnits];
+        let hasLeafCitation = evidenceNodeIds.has(rootId);
+
+        for (const targetId of targets) {
+          if (evidenceNodeIds.has(targetId) || leafEvidenceIds.has(targetId)) {
+            hasLeafCitation = true;
+          }
+          const units = evidenceByNode.get(targetId) ?? leafEvidenceMap.get(targetId) ?? [];
+          for (const unit of units) {
+            if (seenUnitIds.has(unit.id)) continue;
+            seenUnitIds.add(unit.id);
+            mergedUnits.push(unit);
+            hasLeafCitation = true;
+          }
+        }
+        if (mergedUnits.length > existingUnits.length) {
+          evidenceByNode.set(rootId, mergedUnits);
+        }
+        if (hasLeafCitation) {
+          evidenceNodeIds.add(rootId);
+        }
+      }
+    }
+  }
+
   if (input.includeEvidence) {
     const missingSourceIds = new Set<string>();
     for (const units of evidenceByNode.values()) {
@@ -767,10 +910,13 @@ async function performRecallInner(
     options: RenderOptions;
   };
   type PackedEvidence = { block: string; unit: TextUnit; citation: RecallCitation; cost: number };
+  type PackedRecentEvent = { line: string; event: ThreadEventRecord };
+  const RECENT_EVENTS_HEADER = "## Recent Session Events\n";
   const packed: Packed[] = [];
   const packedById = new Map<string, Packed>();
   const packedEvidence: PackedEvidence[] = [];
   const packedEvidenceIds = new Set<string>();
+  const packedRecentEvents: PackedRecentEvent[] = [];
   const citationKeys = new Set<string>();
   const citationKey = (citation: RecallCitation): string => `${citation.nodeId}:${citation.sourceId}:${citation.textUnitId}`;
 
@@ -779,7 +925,15 @@ async function performRecallInner(
   const rankOf = new Map(scored.map((candidate, index) => [candidate.node.id, index]));
   const build = (): RecallResult => {
     packed.sort((left, right) => (rankOf.get(left.candidate.node.id) ?? 0) - (rankOf.get(right.candidate.node.id) ?? 0));
-    const context = [header, ...packed.map((entry) => entry.rendered.block), ...packedEvidence.map((entry) => entry.block)]
+    const recentBlock = packedRecentEvents.length > 0
+      ? [`${RECENT_EVENTS_HEADER}${packedRecentEvents.map((entry) => entry.line).join("")}`]
+      : [];
+    const context = [
+      header,
+      ...packed.map((entry) => entry.rendered.block),
+      ...packedEvidence.map((entry) => entry.block),
+      ...recentBlock,
+    ]
       .join("\n").trimEnd();
     const seen = new Set<string>();
     const citations = packedEvidence
@@ -812,6 +966,7 @@ async function performRecallInner(
       truncated,
       weakMatch,
       ...temporalField,
+      ...(packedRecentEvents.length > 0 ? { recentEvents: packedRecentEvents.map((entry) => entry.event) } : {}),
     };
   };
 
@@ -1003,6 +1158,34 @@ async function performRecallInner(
     }
   }
 
+  // Phase 2b: working-memory tail from live thread events (when provided via
+  // options.recentEvents or options.loadRecentEvents for sessionId). Pack from
+  // newest backwards so the latest turns always win under a tight budget, then
+  // emit them in chronological (seq ascending) order.
+  if (loadedRecentEvents && loadedRecentEvents.length > 0) {
+    const deduped = new Map<string, ThreadEventRecord>();
+    for (const event of loadedRecentEvents) {
+      deduped.set(event.id, event);
+    }
+    const chronological = [...deduped.values()].sort((left, right) => left.seq - right.seq);
+    const headerOverhead = partChars(RECENT_EVENTS_HEADER) + `,"recentEvents":[]`.length;
+    const selectedNewestFirst: PackedRecentEvent[] = [];
+    for (let i = chronological.length - 1; i >= 0; i -= 1) {
+      const event = chronological[i]!;
+      const line = renderRecentEvent(event);
+      const lineChars = jsonChars(line) - 2;
+      const itemCost = lineChars + jsonChars(event) + 1 + (selectedNewestFirst.length === 0 ? headerOverhead : 0);
+      if (itemCost > roomChars()) {
+        truncated = true;
+        break;
+      }
+      wireChars += itemCost;
+      selectedNewestFirst.push({ line, event });
+    }
+    selectedNewestFirst.reverse();
+    packedRecentEvents.push(...selectedNewestFirst);
+  }
+
   // Phase 3: leftover budget goes back to cut bodies, in rank order. The
   // per-note caps above exist so one page cannot starve the rest of the pack;
   // once everything has had its seat they have done their job, and a pack that
@@ -1022,13 +1205,15 @@ async function performRecallInner(
 
   // Backstop: measure what will actually be sent. The accounting above is
   // exact up to counter digits, so this should never fire; if it does, the
-  // least relevant evidence goes first, then the lowest-ranked atom — never
-  // the first one.
+  // least relevant evidence goes first, then oldest working-memory events,
+  // then the lowest-ranked atom — never the first one.
   let result = build();
   while (jsonChars({ ...result, spentTokens: input.tokenBudget }) > budgetChars) {
     truncated = true;
     if (packedEvidence.length > 0) {
       packedEvidence.pop();
+    } else if (packedRecentEvents.length > 0) {
+      packedRecentEvents.shift();
     } else if (packed.length > 1) {
       const dropped = packed.pop();
       if (dropped) packedById.delete(dropped.candidate.node.id);

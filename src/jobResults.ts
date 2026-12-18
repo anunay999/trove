@@ -28,6 +28,8 @@ import type {
 } from "./graphCore.js";
 import type { ReconcileResult } from "./reconcile.js";
 import type { DreamResult } from "./dream.js";
+import type { ExtractThreadJobResult } from "./jobs.js";
+import type { CrossSummaryConsolidationResult } from "./strategies.js";
 
 export type LintGraphJobResult = {
   /** Owner the lint ran over; null is the whole graph (operator-triggered). */
@@ -46,6 +48,8 @@ export type GraphJobResultMap = {
   reconcile_node: ReconcileResult;
   recall_self_test: RecallSelfTestResult;
   dream: DreamResult;
+  extract_thread: ExtractThreadJobResult;
+  consolidate_summaries: CrossSummaryConsolidationResult;
 };
 
 /** What the graph could not find in its own words; see src/recallSelfTest.ts. */

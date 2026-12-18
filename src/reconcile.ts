@@ -277,6 +277,7 @@ function nodeText(node: GraphNode): string {
 }
 
 function judgePrompt(newNode: GraphNode, candidates: GraphNode[]): string {
+  const chronology = (node: GraphNode): string => node.eventTime ?? node.validFrom ?? node.updatedAt;
   return [
     "You reconcile memory atoms in a personal knowledge graph. Given a NEW atom and several EXISTING atoms, classify EACH relationship.",
     "",
@@ -292,9 +293,9 @@ function judgePrompt(newNode: GraphNode, candidates: GraphNode[]): string {
     "",
     'Reply with JSON only: {"verdicts":[{"index":1,"title":"<the Title line of that EXISTING atom, verbatim>","verdict":"...","confidence":0..1,"reason":"..."}, ...]} — one entry per EXISTING atom, 1-based, and copy that atom\'s Title line exactly so each entry is grounded in the candidate it describes. Use "supersedes" only when the SAME attribute of the SAME subject changed; prefer "related" when unsure.',
     "",
-    `NEW (${newNode.updatedAt}):\n${nodeText(newNode)}`,
+    `NEW (${chronology(newNode)}):\n${nodeText(newNode)}`,
     "",
-    ...candidates.map((candidate, i) => `EXISTING [${i + 1}] (${candidate.updatedAt}):\n${nodeText(candidate)}`),
+    ...candidates.map((candidate, i) => `EXISTING [${i + 1}] (${chronology(candidate)}):\n${nodeText(candidate)}`),
   ].join("\n");
 }
 

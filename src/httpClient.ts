@@ -1,10 +1,11 @@
-import type { AuthIdentity, TroveScope } from "./auth.js";
+import type { AuthIdentity, TroveReadScope, TroveScope } from "./auth.js";
 import type {
   CaptureInput,
   CreateViewInput,
   DeleteViewInput,
   EnqueueJobInput,
   EventFeedInput,
+  GraphJobKind,
   GraphView,
   ListJobsInput,
   ListViewsInput,
@@ -18,6 +19,7 @@ import type {
   CreateGraphInput,
   CreateOrgInput,
   CreateSpaceKeyInput,
+  EnsureNamespacePathResult,
   GraphSpaceRecord,
   OrgRecord,
   SpaceKeyRecord,
@@ -26,6 +28,9 @@ import type {
   UpsertGraphInput,
   UpsertOrgInput,
 } from "./orgStore.js";
+import type { OtlpExportTraceServiceRequest } from "./otelIngest.js";
+import type { CrossSummaryConsolidationResult, ThreadExtractionResult } from "./strategies.js";
+import type { ThreadEventInput, ThreadEventRecord } from "./threadStore.js";
 
 export type TroveHttpClientOptions = {
   baseUrl: string;
@@ -33,6 +38,55 @@ export type TroveHttpClientOptions = {
   interfaceId?: string;
   space?: string;
   org?: string;
+  readScope?: TroveReadScope;
+};
+
+export type RedriveJobsRequest = {
+  kind?: GraphJobKind;
+  jobIds?: string[];
+  includeFailed?: boolean;
+  limit?: number;
+};
+
+export type RedriveJobsResponse = {
+  redriven: number;
+  jobs: GraphJob[];
+};
+
+export type AppendThreadEventsResult = {
+  sessionId: string;
+  appended: ThreadEventRecord[];
+  latestSeq: number;
+  queuedJobId?: string;
+};
+
+export type FlushThreadInput = {
+  async?: boolean;
+  strategies?: string[];
+  consolidate?: boolean;
+  sessionEnded?: boolean;
+  force?: boolean;
+};
+
+export type FlushThreadResult =
+  | { sessionId: string; queuedJobIds: string[] }
+  | {
+      sessionId: string;
+      extraction: ThreadExtractionResult;
+      consolidation?: CrossSummaryConsolidationResult;
+    };
+
+export type OtlpIngestResult = {
+  acceptedSpans: number;
+  skippedSpans: number;
+  appendedEvents: number;
+  sessions: Array<{
+    sessionId: string;
+    spaceId: string | null;
+    appended: number;
+    queuedJobId?: string;
+    extraction?: ThreadExtractionResult;
+  }>;
 };
 
 export type MeResponse = {
@@ -81,6 +135,7 @@ export class TroveHttpClient {
   private readonly interfaceId: string;
   private readonly space: string | undefined;
   private readonly org: string | undefined;
+  private readonly readScope: TroveReadScope | undefined;
 
   constructor(options: TroveHttpClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -88,6 +143,7 @@ export class TroveHttpClient {
     this.interfaceId = options.interfaceId ?? "cli";
     this.space = options.space?.trim() || undefined;
     this.org = options.org?.trim() || undefined;
+    this.readScope = options.readScope;
   }
 
   ready(): Promise<{ ok: boolean; service: string; store: string }> {
@@ -153,6 +209,52 @@ export class TroveHttpClient {
 
   runJob(input: RunJobInput = {}): Promise<{ job: GraphJob | null; message?: string }> {
     return this.request("POST", "/v1/jobs/run", input);
+  }
+
+  redriveJobs(input: RedriveJobsRequest = {}): Promise<RedriveJobsResponse> {
+    return this.request("POST", "/v1/jobs/redrive", input);
+  }
+
+  // ---- Threads & OpenTelemetry GenAI traces ---------------------------------
+
+  appendThreadEvents(
+    sessionId: string,
+    events: ThreadEventInput[],
+    options: { autoExtract?: boolean } = {},
+  ): Promise<AppendThreadEventsResult> {
+    return this.request(
+      "POST",
+      `/v1/threads/${encodeURIComponent(sessionId)}/events`,
+      {
+        events,
+        ...(options.autoExtract !== undefined ? { autoExtract: options.autoExtract } : {}),
+      },
+    );
+  }
+
+  listThreadEvents(
+    sessionId: string,
+    options: { afterSeq?: number; unextractedOnly?: boolean; limit?: number; tail?: boolean } = {},
+  ): Promise<{ sessionId: string; events: ThreadEventRecord[] }> {
+    const params = new URLSearchParams();
+    if (options.afterSeq !== undefined) params.set("afterSeq", String(options.afterSeq));
+    if (options.unextractedOnly) params.set("unextractedOnly", "true");
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.tail) params.set("tail", "true");
+    const suffix = params.size > 0 ? `?${params.toString()}` : "";
+    return this.request("GET", `/v1/threads/${encodeURIComponent(sessionId)}/events${suffix}`);
+  }
+
+  flushThread(sessionId: string, input: FlushThreadInput = {}): Promise<FlushThreadResult> {
+    return this.request("POST", `/v1/threads/${encodeURIComponent(sessionId)}/flush`, input);
+  }
+
+  ingestOtlpTraces(
+    payload: OtlpExportTraceServiceRequest | Record<string, unknown>,
+    options: { flush?: boolean } = {},
+  ): Promise<OtlpIngestResult> {
+    const suffix = options.flush ? "?flush=true" : "";
+    return this.request("POST", `/v1/otel/traces${suffix}`, payload);
   }
 
   memoryIndex(): Promise<{ text: string; nodes: number; edges: number; truncated: boolean }> {
@@ -281,6 +383,74 @@ export class TroveHttpClient {
     );
   }
 
+  // ---- Hierarchical namespaces & namespace-pinned API keys ------------------
+
+  ensureNamespace(
+    org: string,
+    input: { path: string; name?: string; metadata?: Record<string, unknown> },
+  ): Promise<EnsureNamespacePathResult> {
+    return this.request(
+      "POST",
+      `/v1/admin/orgs/${encodeURIComponent(org)}/namespaces`,
+      input,
+      { includeSpace: false },
+    );
+  }
+
+  listNamespaces(org: string, prefix?: string): Promise<{ namespaces: GraphSpaceRecord[] }> {
+    const suffix = prefix ? `?prefix=${encodeURIComponent(prefix)}` : "";
+    return this.request(
+      "GET",
+      `/v1/admin/orgs/${encodeURIComponent(org)}/namespaces${suffix}`,
+      undefined,
+      { includeSpace: false },
+    );
+  }
+
+  deleteNamespaceSubtree(
+    org: string,
+    prefix: string,
+  ): Promise<{ deleted: number; purgedSpaces: string[]; deletedBlobs: number }> {
+    return this.request(
+      "DELETE",
+      `/v1/admin/orgs/${encodeURIComponent(org)}/namespaces?prefix=${encodeURIComponent(prefix)}`,
+      undefined,
+      { includeSpace: false },
+    );
+  }
+
+  createNamespaceKey(
+    org: string,
+    input: CreateSpaceKeyInput & { path: string },
+  ): Promise<{ key: string; record: SpaceKeyRecord }> {
+    return this.request(
+      "POST",
+      `/v1/admin/orgs/${encodeURIComponent(org)}/namespaces/keys`,
+      input,
+      { includeSpace: false },
+    );
+  }
+
+  listNamespaceKeys(org: string, path?: string): Promise<{ keys: SpaceKeyRecord[] }> {
+    const suffix = path ? `?path=${encodeURIComponent(path)}` : "";
+    return this.request(
+      "GET",
+      `/v1/admin/orgs/${encodeURIComponent(org)}/namespaces/keys${suffix}`,
+      undefined,
+      { includeSpace: false },
+    );
+  }
+
+  revokeNamespaceKey(org: string, keyId: string, path?: string): Promise<{ revoked: boolean }> {
+    const suffix = path ? `?path=${encodeURIComponent(path)}` : "";
+    return this.request(
+      "DELETE",
+      `/v1/admin/orgs/${encodeURIComponent(org)}/namespaces/keys/${encodeURIComponent(keyId)}${suffix}`,
+      undefined,
+      { includeSpace: false },
+    );
+  }
+
   // ---- Direct multipart upload ----------------------------------------------
 
   async uploadFile(input: UploadFileInput): Promise<UploadFileResult> {
@@ -331,6 +501,7 @@ export class TroveHttpClient {
       "x-trove-interface": this.interfaceId,
       ...(includeSpace && this.space ? { "x-trove-space": this.space } : {}),
       ...(includeSpace && this.org ? { "x-trove-org": this.org } : {}),
+      ...(includeSpace && this.readScope ? { "x-trove-read-scope": this.readScope } : {}),
     };
     const init: RequestInit = {
       method,

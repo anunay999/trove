@@ -1,8 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { optedIn } from "./flags.js";
-import type { OrgStore } from "./orgStore.js";
+import { OrgValidationError, SpaceSuspendedError, type OrgStore } from "./orgStore.js";
 
 export type AuthMode = "disabled" | "token" | "clerk";
+export type TroveReadScope = "exact" | "ancestors";
 
 export type TroveScope =
   | "graph:admin"
@@ -31,7 +32,7 @@ export type AuthContext = {
   identity?: AuthIdentity;
   /** space.id this credential writes to: the caller's private space in their active tenant. */
   ownerId?: string | undefined;
-  /** Shared spaces of the active tenant, read but never written through this context. */
+  /** Shared spaces of the active tenant (or ancestor namespaces when readScope="ancestors"), read but never written through this context. */
   sharedOwnerIds?: string[] | undefined;
   /** The active tenant; unset for service tokens, local dev and impersonation. */
   tenantId?: string | undefined;
@@ -43,8 +44,16 @@ export type AuthContext = {
   pinnedOrgSlug?: string | undefined;
   /** Graph slug when authenticated via a space-pinned API key. */
   pinnedGraphSlug?: string | undefined;
-  /** Resolved `<org>/<graph>` slug for space-pinned or header-targeted requests. */
+  /** True when a space-pinned API key defaults to reading ancestor namespaces. */
+  pinnedReadAncestors?: boolean | undefined;
+  /** Resolved `<org>/<graph>` (or `<org>/<seg1>/<seg2>...`) slug for space-pinned or header-targeted requests. */
   spaceSlug?: string | undefined;
+  /** Canonical hierarchical namespace path (e.g. `"/acme/payments/user-42/"`) when targeting a graph namespace. */
+  namespacePath?: string | undefined;
+  /** Ordered ancestor space IDs (nearest parent -> root) available for read inheritance. */
+  ancestorSpaceIds?: string[] | undefined;
+  /** Active read scope for hierarchical namespaces (`"exact"` default vs `"ancestors"`). */
+  readScope?: TroveReadScope | undefined;
   /** Auth disabled (local/CI): bypass owner scoping, see the whole graph. */
   superuser?: boolean | undefined;
   /** Admin "view as": the account being impersonated. `identity` stays the real admin. */
@@ -53,10 +62,12 @@ export type AuthContext = {
 
 /** Header an admin sends to read/write another member's graph: a Clerk user id. */
 export const IMPERSONATE_HEADER = "x-trove-impersonate";
-/** Header targeting an isolated org graph (`<org>/<graph>`, `<graph>` with X-Trove-Org, or space UUID). */
+/** Header targeting an isolated org graph (`<org>/<graph>`, `/<org>/<seg1>/<seg2>/`, `<graph>` with X-Trove-Org, or space UUID). */
 export const SPACE_HEADER = "x-trove-space";
 /** Optional companion header naming the org slug when X-Trove-Space carries only the graph slug. */
 export const ORG_HEADER = "x-trove-org";
+/** Optional header selecting hierarchical read inheritance (`"exact"` default vs `"ancestors"`). */
+export const READ_SCOPE_HEADER = "x-trove-read-scope";
 
 /**
  * Pluggable async credential resolvers. `resolveApiKey` handles DB-backed
@@ -89,6 +100,8 @@ export class AuthError extends Error {
       | "space_forbidden"
       | "space_not_found"
       | "invalid_header_combination"
+      | "invalid_namespace"
+      | "invalid_read_scope"
       | "admin_required",
     message: string,
   ) {
@@ -174,6 +187,7 @@ async function resolvePinnedSpaceKeyContext(
       `Graph space "${pinned.orgSlug}/${pinned.graphSlug}" or its organization is suspended.`,
     );
   }
+  const defaultReadScope: TroveReadScope = pinned.readAncestors ? "ancestors" : "exact";
   return {
     actorId: `space-key:${pinned.keyId}`,
     scopes: [...pinned.scopes],
@@ -181,12 +195,16 @@ async function resolvePinnedSpaceKeyContext(
     interfaceId,
     requestId,
     ownerId: pinned.spaceId,
-    sharedOwnerIds: [],
+    sharedOwnerIds: defaultReadScope === "ancestors" ? [...pinned.ancestorSpaceIds] : [],
     tenantId: pinned.tenantId,
     pinnedSpaceId: pinned.spaceId,
     pinnedOrgSlug: pinned.orgSlug,
     pinnedGraphSlug: pinned.graphSlug,
+    pinnedReadAncestors: pinned.readAncestors,
     spaceSlug: `${pinned.orgSlug}/${pinned.graphSlug}`,
+    namespacePath: pinned.namespacePath,
+    ancestorSpaceIds: [...pinned.ancestorSpaceIds],
+    readScope: defaultReadScope,
     superuser: false,
   };
 }
@@ -334,28 +352,67 @@ export function requireAdminCaller(context: AuthContext): Response | null {
   );
 }
 
+function parseReadScope(raw: string | undefined): TroveReadScope | undefined {
+  if (raw === undefined) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === "exact" || normalized === "ancestors") return normalized;
+  throw new AuthError(
+    400,
+    "invalid_read_scope",
+    `Invalid read scope "${raw}". Expected "exact" or "ancestors".`,
+  );
+}
+
 /**
- * Fail-closed graph space targeting via `X-Trove-Space`, `X-Trove-Org`, or
- * `/mcp?space=`. Refuses combinations with `X-Trove-Impersonate`, enforces
- * pinned-key immutability, checks org/graph active status, and strips
- * `superuser` so every store call is strictly scoped to the targeted space.
+ * Fail-closed graph space targeting via `X-Trove-Space`, `X-Trove-Org`,
+ * `X-Trove-Read-Scope`, or `/mcp?space=&org=&readScope=`. Supports 2-level
+ * `<org>/<graph>` and multi-level hierarchical namespaces (`/org/product/user/`),
+ * org-validated auto-provisioning for admins when enabled on `namespaceSchema`,
+ * and ordered ancestor read-chains (`readScope="ancestors"`). Refuses
+ * combinations with `X-Trove-Impersonate`, enforces pinned-key immutability,
+ * checks org/graph/ancestor active status, and strips `superuser` so every
+ * store call is strictly scoped to the targeted space.
  */
 export async function applySpaceTargeting(
   context: AuthContext,
   headers: Headers,
   querySpace: string | undefined,
   orgStore: OrgStore | null | undefined,
+  queryOrg?: string | undefined,
+  queryReadScope?: string | undefined,
 ): Promise<AuthContext> {
   const impersonate = headers.get(IMPERSONATE_HEADER)?.trim() || undefined;
   const headerSpace = headers.get(SPACE_HEADER)?.trim() || undefined;
   const headerOrg = headers.get(ORG_HEADER)?.trim() || undefined;
   const qSpace = querySpace?.trim() || undefined;
+  const qOrg = queryOrg?.trim() || undefined;
+  const headerReadScope = parseReadScope(headers.get(READ_SCOPE_HEADER) ?? undefined);
+  const qReadScope = parseReadScope(queryReadScope);
 
-  if (impersonate && (headerSpace || headerOrg || qSpace)) {
+  if (headerOrg && qOrg && headerOrg !== qOrg) {
     throw new AuthError(
       400,
       "invalid_header_combination",
-      "X-Trove-Impersonate cannot be combined with X-Trove-Space, X-Trove-Org, or ?space=.",
+      "Conflicting X-Trove-Org header and org query parameter.",
+    );
+  }
+  const effectiveOrg = headerOrg ?? qOrg;
+
+  if (headerReadScope && qReadScope && headerReadScope !== qReadScope) {
+    throw new AuthError(
+      400,
+      "invalid_header_combination",
+      "Conflicting X-Trove-Read-Scope header and readScope query parameter.",
+    );
+  }
+  const requestedReadScope = headerReadScope ?? qReadScope;
+
+  if (impersonate && (headerSpace || effectiveOrg || qSpace || requestedReadScope)) {
+    throw new AuthError(
+      400,
+      "invalid_header_combination",
+      "X-Trove-Impersonate cannot be combined with X-Trove-Space, X-Trove-Org, X-Trove-Read-Scope, or ?space=.",
     );
   }
 
@@ -368,7 +425,7 @@ export async function applySpaceTargeting(
   }
 
   const spaceRef = headerSpace ?? qSpace;
-  if (headerOrg && !spaceRef) {
+  if (effectiveOrg && !spaceRef) {
     throw new AuthError(
       400,
       "invalid_header_combination",
@@ -376,15 +433,32 @@ export async function applySpaceTargeting(
     );
   }
 
-  if (!spaceRef) return context;
+  if (!spaceRef) {
+    if (context.pinnedSpaceId && requestedReadScope !== undefined) {
+      if (requestedReadScope === "ancestors" && !context.pinnedReadAncestors) {
+        throw new AuthError(
+          403,
+          "space_forbidden",
+          "This API key is not permitted to read ancestor namespaces.",
+        );
+      }
+      const ancestorSpaceIds = [...(context.ancestorSpaceIds ?? [])];
+      return {
+        ...context,
+        sharedOwnerIds: requestedReadScope === "ancestors" ? ancestorSpaceIds : [],
+        readScope: requestedReadScope,
+      };
+    }
+    return context;
+  }
 
-  const displayRef = headerOrg && !spaceRef.includes("/") ? `${headerOrg}/${spaceRef}` : spaceRef;
+  const displayRef = effectiveOrg && !spaceRef.includes("/") ? `${effectiveOrg}/${spaceRef}` : spaceRef;
 
   if (context.pinnedSpaceId) {
     if (!orgStore) {
       throw new AuthError(404, "space_not_found", `Graph space "${displayRef}" not found.`);
     }
-    const resolved = await orgStore.resolveGraphRef(spaceRef, headerOrg);
+    const resolved = await orgStore.resolveGraphRef(spaceRef, effectiveOrg);
     if (!resolved) {
       throw new AuthError(404, "space_not_found", `Graph space "${displayRef}" not found.`);
     }
@@ -402,7 +476,22 @@ export async function applySpaceTargeting(
         "This API key is pinned to a different graph space and cannot target another space.",
       );
     }
-    return context;
+    if (requestedReadScope === "ancestors" && !context.pinnedReadAncestors) {
+      throw new AuthError(
+        403,
+        "space_forbidden",
+        "This API key is not permitted to read ancestor namespaces.",
+      );
+    }
+    const effectiveReadScope: TroveReadScope =
+      requestedReadScope ?? context.readScope ?? (context.pinnedReadAncestors ? "ancestors" : "exact");
+    return {
+      ...context,
+      sharedOwnerIds: effectiveReadScope === "ancestors" ? [...resolved.ancestorSpaceIds] : [],
+      namespacePath: resolved.namespacePath,
+      ancestorSpaceIds: [...resolved.ancestorSpaceIds],
+      readScope: effectiveReadScope,
+    };
   }
 
   if (!isAdminCaller(context)) {
@@ -417,7 +506,19 @@ export async function applySpaceTargeting(
     throw new AuthError(404, "space_not_found", `Graph space "${displayRef}" not found.`);
   }
 
-  const resolved = await orgStore.resolveGraphRef(spaceRef, headerOrg);
+  let resolved;
+  try {
+    resolved = await orgStore.resolveGraphRef(spaceRef, effectiveOrg, { autoProvision: true });
+  } catch (error) {
+    if (error instanceof OrgValidationError) {
+      throw new AuthError(400, "invalid_namespace", error.message);
+    }
+    if (error instanceof SpaceSuspendedError) {
+      throw new AuthError(403, "space_suspended", error.message);
+    }
+    throw error;
+  }
+
   if (!resolved) {
     throw new AuthError(404, "space_not_found", `Graph space "${displayRef}" not found.`);
   }
@@ -429,13 +530,17 @@ export async function applySpaceTargeting(
     );
   }
 
+  const effectiveReadScope: TroveReadScope = requestedReadScope ?? "exact";
   return {
     ...context,
     ownerId: resolved.spaceId,
-    sharedOwnerIds: [],
+    sharedOwnerIds: effectiveReadScope === "ancestors" ? [...resolved.ancestorSpaceIds] : [],
     tenantId: resolved.tenantId,
     teamOrgId: undefined,
     spaceSlug: `${resolved.orgSlug}/${resolved.graphSlug}`,
+    namespacePath: resolved.namespacePath,
+    ancestorSpaceIds: [...resolved.ancestorSpaceIds],
+    readScope: effectiveReadScope,
     superuser: false,
   };
 }
@@ -478,7 +583,19 @@ export async function applyImpersonation(
   }
 
   // ponytail: view-as shows the target's personal space only; their team spaces would need their active tenant.
-  return { ...context, impersonating: impersonated, ownerId: impersonated.userId, sharedOwnerIds: undefined, tenantId: undefined, teamOrgId: undefined, superuser: false };
+  return {
+    ...context,
+    impersonating: impersonated,
+    ownerId: impersonated.userId,
+    sharedOwnerIds: undefined,
+    tenantId: undefined,
+    teamOrgId: undefined,
+    spaceSlug: undefined,
+    namespacePath: undefined,
+    ancestorSpaceIds: undefined,
+    readScope: undefined,
+    superuser: false,
+  };
 }
 
 /**
@@ -502,6 +619,9 @@ export function operationContextFromAuth(context: AuthContext) {
     ownerId: context.ownerId,
     sharedOwnerIds: context.sharedOwnerIds,
     superuser: context.superuser,
+    ...(context.namespacePath ? { namespacePath: context.namespacePath } : {}),
+    ...(context.spaceSlug ? { spaceSlug: context.spaceSlug } : {}),
+    ...(context.teamOrgId ? { teamOrgId: context.teamOrgId } : {}),
   };
 }
 

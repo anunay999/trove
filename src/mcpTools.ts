@@ -25,7 +25,8 @@ import {
 } from "./contracts.js";
 import { assertScopes, operationContextFromAuth, type AuthContext, type TroveScope } from "./auth.js";
 import { connect, exportGraphSpaces, forget, ingest, lintSpaces, readAny, remember } from "./agentOps.js";
-import { isTextUnit, ownerScope, type GraphOperationContext, type GraphStore, type SourceSummary } from "./graphCore.js";
+import { isTextUnit, ownerScope, type GraphOperationContext, type GraphStore, type RecallCallOptions, type SourceSummary } from "./graphCore.js";
+import type { ThreadStore } from "./threadStore.js";
 import { blobConfigFromEnv, parseStorageUri, presignGetUrl } from "./blobStore.js";
 import { scopeEnqueueInput } from "./jobs.js";
 import { buildMemoryIndex } from "./memoryIndex.js";
@@ -109,6 +110,8 @@ export type TroveMcpServerOptions = {
   receiptStore?: RecallReceiptStore | null;
   /** Optional Graduated Skill store (active skills surface dynamically in MCP skills/list). */
   graduatedSkillStore?: GraduatedSkillStore | null;
+  /** Optional append-only ThreadStore for recall working-memory recentEvents. */
+  threadStore?: ThreadStore | null;
   /** Optional pre-composed TroveService sharing hooks with HTTP routes. */
   service?: TroveService | null;
 };
@@ -235,6 +238,7 @@ export function createTroveMcpServer(
   const policyStore = options.policyStore ?? null;
   const receiptStore = options.receiptStore ?? null;
   const graduatedSkillStore = options.graduatedSkillStore ?? null;
+  const threadStore = options.threadStore ?? null;
   const service: TroveService | null =
     options.service !== undefined
       ? options.service
@@ -368,9 +372,21 @@ export function createTroveMcpServer(
     },
     async (input) => withScopes(authContext, ["graph:read"], async () => {
       await options.beforeRecall?.();
+      const recallOptions: RecallCallOptions | undefined =
+        input.sessionId && threadStore
+          ? {
+              sessionId: input.sessionId,
+              loadRecentEvents: (sid) =>
+                threadStore.listEvents(operationContext?.ownerId ?? null, sid, {
+                  unextractedOnly: true,
+                  limit: 20,
+                  tail: true,
+                }),
+            }
+          : undefined;
       const result = service
-        ? await service.recall(input, operationContext)
-        : await store.recall(input, operationContext);
+        ? await service.recall(input, operationContext, recallOptions)
+        : await store.recall(input, operationContext, recallOptions);
       if (!service) {
         publishLiveEvent(liveOwnerFor(), {
           type: "recall",

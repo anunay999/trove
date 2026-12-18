@@ -9,6 +9,7 @@ import {
   type GraduatedSkillStatus,
   type GraduatedSkillStore,
 } from "./graduatedSkills.js";
+import type { WorkspaceRetentionPolicy } from "./workspacePolicy.js";
 import { CANONICAL_PREDICATE_SET } from "./writeGuardrails.js";
 
 /**
@@ -190,6 +191,8 @@ export type DreamOptions = {
   retireSupersededAfterDays?: number | null;
   /** Keep this many newest notes of a dated series ("Night sweep 2026-11-20"); tombstone older ones. Null/absent = keep all. */
   keepSeries?: number | null;
+  /** Optional workspace retention policy defaults (honored when explicit retire/keepSeries fields are omitted). */
+  policyRetention?: WorkspaceRetentionPolicy | null;
   now?: Date;
   /** Optional Stage 2 LLM model (`HybridDreamModel` or `JobHost.dreamModel`). Omitted/null = $0 Stage 1 only. */
   dreamModel?: HybridDreamModel | DreamModel | null;
@@ -214,7 +217,7 @@ export type DreamResult = {
   newerSourceConflicts: Array<{ nodeId: string; slug: string; title: string; textUnitId: string; sourceId: string; excerpt: string }>;
   uncitedSources: { count: number; sample: Array<{ sourceId: string; title: string; createdAt: string }> };
   pages: { written: string[]; unchanged: number };
-  retired: Array<{ nodeId: string; slug: string; title: string; reason?: "superseded" | "series" | "unused" }>;
+  retired: Array<{ nodeId: string; slug: string; title: string; reason?: "superseded" | "series" | "unused" | "expired" }>;
   // Stage 1 zero-LLM candidate discovery
   semanticConflictCandidates: SemanticConflictCandidate[];
   orphanCandidates: OrphanAttachmentCandidate[];
@@ -226,6 +229,20 @@ export type DreamResult = {
   synthesizedPatterns: SynthesizedPatternRecord[];
   graduatedSkillDrafts: GraduatedSkillDraftSummary[];
 };
+
+function nodeEffectiveTime(node: GraphNode): string {
+  return node.eventTime ?? node.validFrom ?? node.updatedAt;
+}
+
+function sourceEffectiveTime(source: { createdAt: string; occurredAt?: string | null | undefined }): string {
+  return source.occurredAt ?? source.createdAt;
+}
+
+function isNodeExpired(node: GraphNode, nowMs: number): boolean {
+  if (!node.expiresAt) return false;
+  const parsed = Date.parse(node.expiresAt);
+  return Number.isFinite(parsed) && parsed <= nowMs;
+}
 
 export function isDreamPage(node: Pick<GraphNode, "type" | "content">): boolean {
   return node.type === "community" && (node.content ?? "").startsWith(DREAM_PAGE_MARKER);
@@ -509,8 +526,12 @@ export async function performDream(
     interfaceId: "dream",
   };
   const now = input.now ?? new Date();
-  const snapshot = await store.exportGraph(context);
-  const nodes = snapshot.nodes.filter((node) => node.type !== "view");
+  const nowMs = now.getTime();
+  const snapshot = await store.exportGraph(context, { includeExpired: true });
+  const allNonViewNodes = snapshot.nodes.filter((node) => node.type !== "view");
+  const expiredNodes = allNonViewNodes.filter((node) => isNodeExpired(node, nowMs));
+  const expiredNodeIds = new Set(expiredNodes.map((node) => node.id));
+  const nodes = allNonViewNodes.filter((node) => !expiredNodeIds.has(node.id));
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const activeEdges = snapshot.edges.filter((edge) => edge.expiredAt === null && byId.has(edge.fromNodeId) && byId.has(edge.toNodeId));
 
@@ -590,10 +611,12 @@ export async function performDream(
 
   // 2. Verify against newer sources: deterministic numeric conflicts (existing
   // report) PLUS hybrid/lexical semantic conflict candidates (catching
-  // non-numeric policy/config changes too).
+  // non-numeric policy/config changes too). Compare world/event timestamps
+  // (`source.occurredAt ?? source.createdAt` vs `node.eventTime ?? node.validFrom ?? node.updatedAt`)
+  // so backfilling older traces never flags newer facts as conflicted.
   const evidence = await store.getEvidenceForNodes(nodes.map((node) => node.id), context);
   const sources = await store.sources({ limit: 5000 }, context);
-  const sourceCreated = new Map(sources.map((source) => [source.id, source.createdAt]));
+  const sourceTime = new Map(sources.map((source) => [source.id, sourceEffectiveTime(source)]));
   const budget = Math.max(0, Math.trunc(input.budget ?? DREAM_DEFAULT_BUDGET));
   const toCheck = [...facts]
     .sort((left, right) => right.accessCount - left.accessCount || right.updatedAt.localeCompare(left.updatedAt))
@@ -609,12 +632,13 @@ export async function performDream(
     }
     const cited = new Set((evidence.get(node.id) ?? []).map((unit) => unit.id));
     const found = await store.search({ query: node.title, mode: "hybrid", includeTextUnits: true, limit: 8 }, context);
+    const nodeTimeMs = Date.parse(nodeEffectiveTime(node));
     let recordedNumeric = false;
     let recordedSemantic = false;
     for (const unit of found.textUnits) {
       if (cited.has(unit.id)) continue;
-      const created = sourceCreated.get(unit.sourceId);
-      if (!created || Date.parse(created) <= Date.parse(node.updatedAt)) continue;
+      const effectiveSourceTime = sourceTime.get(unit.sourceId);
+      if (!effectiveSourceTime || Date.parse(effectiveSourceTime) <= nodeTimeMs) continue;
       const excerpt = unit.text.replace(/\s+/g, " ").trim().slice(0, 240);
       const conflictKey = `${node.id}:${unit.id}`;
 
@@ -778,7 +802,10 @@ export async function performDream(
             summary: draft.summary,
             content: draft.content,
             inferred: true,
-            links: [{ toSlug: hub.slug, predicate: "part_of" }],
+            links: [
+              { toSlug: hub.slug, predicate: "part_of" },
+              ...claims.map((note) => ({ toSlug: note.slug, predicate: "derived_from" })),
+            ],
           },
           context,
         );
@@ -820,6 +847,7 @@ export async function performDream(
               title: note.title,
               summary: note.summary ?? "",
               updatedAt: note.updatedAt,
+              eventTime: nodeEffectiveTime(note),
             })),
           });
           if (narrative && narrative.trim().length > 0) {
@@ -906,21 +934,35 @@ export async function performDream(
     }
   }
 
+  // Resolve effective retention rules: explicit caller options override `policyRetention`.
+  const effectiveRetireSupersededDays =
+    input.retireSupersededAfterDays !== undefined
+      ? input.retireSupersededAfterDays
+      : (input.policyRetention?.retireSupersededAfterDays ?? null);
+  const effectiveKeepSeries =
+    input.keepSeries !== undefined
+      ? input.keepSeries
+      : (input.policyRetention?.keepSeries ?? null);
+  const effectiveRetireAfterDays =
+    input.retireAfterDays !== undefined
+      ? input.retireAfterDays
+      : (input.policyRetention?.retireAfterDays ?? null);
+
   // 5. Retire what something newer replaced. A shared space waits for its
   // admin: these run only where one person owns every note.
-  const replacing = (input.retireSupersededAfterDays ?? 0) > 0 || (input.keepSeries ?? 0) > 0;
+  const replacing = (effectiveRetireSupersededDays ?? 0) > 0 || (effectiveKeepSeries ?? 0) > 0;
   if (replacing && (!ownerId || (await store.spaceKind?.(ownerId)) !== "shared")) {
     const doomed = new Map<string, "superseded" | "series">();
-    const supersededDays = input.retireSupersededAfterDays ?? 0;
+    const supersededDays = effectiveRetireSupersededDays ?? 0;
     if (supersededDays > 0) {
-      const cutoff = now.getTime() - supersededDays * 86_400_000;
+      const cutoff = nowMs - supersededDays * 86_400_000;
       for (const edge of activeEdges) {
         if (edge.predicate === "supersedes" && superseded.has(edge.toNodeId) && Date.parse(edge.recordedAt) < cutoff) {
           doomed.set(edge.toNodeId, "superseded");
         }
       }
     }
-    const keep = input.keepSeries ?? 0;
+    const keep = effectiveKeepSeries ?? 0;
     if (keep > 0) {
       const series = new Map<string, GraphNode[]>();
       for (const node of nodes) {
@@ -944,11 +986,10 @@ export async function performDream(
     }
   }
 
-  // 6. Retire noise, only when asked: never read, never linked, never cited,
-  // and old. Tombstoned, so history and asOf reads keep it.
-  const retireDays = input.retireAfterDays;
-  if (retireDays !== null && retireDays !== undefined && retireDays > 0) {
-    const cutoff = now.getTime() - retireDays * 86_400_000;
+  // 6. Retire noise, only when asked (or configured via policy.retention):
+  // never read, never linked, never cited, and old. Tombstoned, so history and asOf reads keep it.
+  if (effectiveRetireAfterDays !== null && effectiveRetireAfterDays !== undefined && effectiveRetireAfterDays > 0) {
+    const cutoff = nowMs - effectiveRetireAfterDays * 86_400_000;
     const linked = new Set<string>();
     for (const edge of activeEdges) {
       linked.add(edge.fromNodeId);
@@ -965,6 +1006,20 @@ export async function performDream(
     if (noise.length > 0) {
       await store.tombstoneNodes(noise.map((node) => node.id), context);
       result.retired.push(...noise.map((node) => ({ nodeId: node.id, slug: node.slug, title: node.title, reason: "unused" as const })));
+    }
+  }
+
+  // 7. TTL expiry tombstoning pass: tombstone nodes whose `expiresAt <= now`
+  // (soft-delete only; history and historical `asOf` reads remain intact).
+  if (expiredNodes.length > 0) {
+    const batch = expiredNodes.slice(0, REPORT_LIMIT);
+    const expiredById = new Map(batch.map((node) => [node.id, node]));
+    const done = new Set((await store.tombstoneNodes(batch.map((node) => node.id), context)).tombstoned);
+    for (const id of done) {
+      const node = expiredById.get(id);
+      if (node) {
+        result.retired.push({ nodeId: id, slug: node.slug, title: node.title, reason: "expired" });
+      }
     }
   }
 

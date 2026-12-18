@@ -50,6 +50,88 @@ export const workspaceRetentionPolicySchema = z.object({
 
 export type WorkspaceRetentionPolicy = z.infer<typeof workspaceRetentionPolicySchema>;
 
+export const memoryStrategyKindSchema = z.enum([
+  "summary",
+  "semantic_facts",
+  "preferences",
+  "episodes",
+  "reflections",
+]);
+export type MemoryStrategyKind = z.infer<typeof memoryStrategyKindSchema>;
+
+const DEFAULT_STRATEGY_TRIGGER = {
+  minEvents: 4,
+  idleSeconds: 300,
+  onSessionEnd: true,
+} as const;
+
+export const memoryStrategyTriggerSchema = z.object({
+  minEvents: z.number().int().min(1).max(10_000).default(DEFAULT_STRATEGY_TRIGGER.minEvents),
+  idleSeconds: z.number().int().min(0).max(2_592_000).default(DEFAULT_STRATEGY_TRIGGER.idleSeconds),
+  onSessionEnd: z.boolean().default(DEFAULT_STRATEGY_TRIGGER.onSessionEnd),
+});
+export type MemoryStrategyTrigger = z.output<typeof memoryStrategyTriggerSchema>;
+export type MemoryStrategyTriggerInput = z.input<typeof memoryStrategyTriggerSchema>;
+
+export const memoryStrategyConfigSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, "Strategy name must be a lowercase slug (1-64 chars: a-z, 0-9, -, _)."),
+  kind: memoryStrategyKindSchema,
+  enabled: z.boolean().default(true),
+  trigger: memoryStrategyTriggerSchema.default(DEFAULT_STRATEGY_TRIGGER),
+  targetNamespaceTemplate: z.string().trim().min(1).max(256).optional(),
+  promptOverride: z.string().trim().min(1).max(8000).optional(),
+  skillPromptRef: z.string().trim().min(1).max(128).optional(),
+  model: z.string().trim().min(1).max(128).optional(),
+  ttlDays: z.number().positive().max(3650).optional(),
+  maxTokensPerRun: z.number().int().positive().max(1_000_000).optional(),
+});
+export type MemoryStrategyConfig = z.output<typeof memoryStrategyConfigSchema>;
+export type MemoryStrategyConfigInput = z.input<typeof memoryStrategyConfigSchema>;
+
+/** Preset declarative strategies for workspaces opting into async memory extraction & consolidation. */
+export const DEFAULT_MEMORY_STRATEGIES: readonly MemoryStrategyConfig[] = [
+  {
+    name: "session-summary",
+    kind: "summary",
+    enabled: true,
+    trigger: { minEvents: 4, idleSeconds: 300, onSessionEnd: true },
+    maxTokensPerRun: 2048,
+  },
+  {
+    name: "semantic-facts",
+    kind: "semantic_facts",
+    enabled: true,
+    trigger: { minEvents: 4, idleSeconds: 300, onSessionEnd: true },
+    maxTokensPerRun: 2048,
+  },
+  {
+    name: "user-preferences",
+    kind: "preferences",
+    enabled: true,
+    trigger: { minEvents: 4, idleSeconds: 300, onSessionEnd: true },
+    maxTokensPerRun: 1024,
+  },
+  {
+    name: "episodes",
+    kind: "episodes",
+    enabled: true,
+    trigger: { minEvents: 6, idleSeconds: 600, onSessionEnd: true },
+    maxTokensPerRun: 2048,
+  },
+  {
+    name: "cross-session-reflections",
+    kind: "reflections",
+    enabled: true,
+    trigger: { minEvents: 4, idleSeconds: 1800, onSessionEnd: false },
+    maxTokensPerRun: 4096,
+  },
+];
+
 export const workspacePolicySchema = z.object({
   enforcement: policyEnforcementSchema.optional(),
   kinds: z.record(z.string().trim().min(1).max(64), workspaceKindSpecSchema).optional(),
@@ -58,9 +140,10 @@ export const workspacePolicySchema = z.object({
   anchors: z.array(z.string().trim().min(1).max(128)).max(50).optional(),
   rules: z.array(z.string().trim().min(1).max(240)).max(50).optional(),
   retention: workspaceRetentionPolicySchema.optional(),
+  strategies: z.array(memoryStrategyConfigSchema).max(32).optional(),
 });
 
-export type WorkspacePolicy = z.infer<typeof workspacePolicySchema>;
+export type WorkspacePolicy = z.input<typeof workspacePolicySchema>;
 
 export const policyProposalKindSchema = z.enum([
   "add_predicate",
@@ -110,6 +193,8 @@ export type ResolvedWorkspacePolicy = {
     retireSupersededAfterDays: number | null;
     keepSeries: number | null;
   };
+  /** Declarative async memory extraction & consolidation strategies (empty unless configured). */
+  strategies: MemoryStrategyConfig[];
   hasCustomizations: boolean;
 };
 
@@ -219,9 +304,25 @@ function parseStoredProposals(raw: unknown): PolicyProposal[] {
   return out;
 }
 
+function mergeStrategiesByName(
+  base: readonly MemoryStrategyConfig[] | undefined,
+  patch: readonly MemoryStrategyConfig[] | undefined,
+): MemoryStrategyConfig[] | undefined {
+  if (!base && !patch) return undefined;
+  const byName = new Map<string, MemoryStrategyConfig>();
+  for (const item of base ?? []) {
+    byName.set(item.name, structuredClone(item));
+  }
+  for (const item of patch ?? []) {
+    byName.set(item.name, structuredClone(item));
+  }
+  return [...byName.values()];
+}
+
 /**
- * Pure policy merger: layers `patch` over `base`, uniting arrays (deduplicated)
- * and merging maps (`kinds`, `predicateAliases`, `retention`).
+ * Pure policy merger: layers `patch` over `base`, uniting arrays (deduplicated),
+ * merging maps (`kinds`, `predicateAliases`, `retention`), and overriding
+ * declarative `strategies` by `name`.
  */
 export function mergeWorkspacePolicies(base: WorkspacePolicy, patch: WorkspacePolicy): WorkspacePolicy {
   const validBase = workspacePolicySchema.parse(base ?? {});
@@ -259,6 +360,8 @@ export function mergeWorkspacePolicies(base: WorkspacePolicy, patch: WorkspacePo
       ? { ...validBase.retention, ...validPatch.retention }
       : undefined;
 
+  const strategies = mergeStrategiesByName(validBase.strategies, validPatch.strategies);
+
   return workspacePolicySchema.parse({
     ...(enforcement !== undefined ? { enforcement } : {}),
     ...(kinds && Object.keys(kinds).length > 0 ? { kinds } : {}),
@@ -267,7 +370,39 @@ export function mergeWorkspacePolicies(base: WorkspacePolicy, patch: WorkspacePo
     ...(anchors && anchors.length > 0 ? { anchors } : {}),
     ...(rules && rules.length > 0 ? { rules } : {}),
     ...(retention && Object.keys(retention).length > 0 ? { retention } : {}),
+    ...(strategies && strategies.length > 0 ? { strategies } : {}),
   });
+}
+
+/**
+ * Load and merge effective workspace policies along a hierarchical `ownerChain`
+ * ordered from root ancestor to leaf (e.g. `[tenantSpaceId, productSpaceId, userSpaceId]`).
+ *
+ * Child policies override parent policies:
+ * - `strategies`: child overrides parent by `strategy.name` (other parent strategies are inherited).
+ * - `kinds`, `predicateAliases`, `retention`: child keys override parent keys.
+ * - `predicates`, `anchors`, `rules`: deduplicated union across the chain.
+ */
+export async function resolveEffectiveWorkspacePolicy(
+  policyStore: WorkspacePolicyStore,
+  ownerChain: string[],
+): Promise<WorkspacePolicy> {
+  const normalizedChain: string[] = [];
+  const seen = new Set<string>();
+  for (const rawOwnerId of ownerChain) {
+    const key = normalizePolicyOwnerId(rawOwnerId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalizedChain.push(key);
+  }
+  if (normalizedChain.length === 0) return {};
+
+  let effective: WorkspacePolicy = {};
+  for (const ownerId of normalizedChain) {
+    const layer = await policyStore.getPolicy(ownerId);
+    effective = mergeWorkspacePolicies(effective, layer);
+  }
+  return effective;
 }
 
 /**
@@ -320,6 +455,15 @@ export function resolveWorkspacePolicy(policy?: WorkspacePolicy | null): Resolve
     keepSeries: parsed.retention?.keepSeries ?? null,
   };
 
+  const strategies: MemoryStrategyConfig[] = [];
+  if (parsed.strategies && parsed.strategies.length > 0) {
+    const byName = new Map<string, MemoryStrategyConfig>();
+    for (const strategy of parsed.strategies) {
+      byName.set(strategy.name, structuredClone(strategy));
+    }
+    strategies.push(...byName.values());
+  }
+
   const hasCustomizations =
     enforcement === "strict" ||
     Object.keys(kinds).length > 0 ||
@@ -329,7 +473,8 @@ export function resolveWorkspacePolicy(policy?: WorkspacePolicy | null): Resolve
     rules.length > 0 ||
     retention.retireAfterDays !== null ||
     retention.retireSupersededAfterDays !== null ||
-    retention.keepSeries !== null;
+    retention.keepSeries !== null ||
+    strategies.length > 0;
 
   return {
     enforcement,
@@ -342,6 +487,7 @@ export function resolveWorkspacePolicy(policy?: WorkspacePolicy | null): Resolve
     anchorSet,
     rules,
     retention,
+    strategies,
     hasCustomizations,
   };
 }

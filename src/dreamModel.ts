@@ -32,7 +32,7 @@ export type SynthesizedPatternDraft = {
 
 export type WriteEntityNarrativeInput = {
   hubTitle: string;
-  notes: Array<{ title: string; summary: string; updatedAt: string }>;
+  notes: Array<{ title: string; summary: string; updatedAt: string; eventTime?: string }>;
 };
 
 export type DraftSkillInput = {
@@ -215,7 +215,7 @@ function buildSynthesizePatternPrompt(input: SynthesizePatternInput): { system: 
 function buildEntityNarrativePrompt(input: WriteEntityNarrativeInput): { system: string; prompt: string } {
   const lines = input.notes
     .slice(0, 20)
-    .map((note) => `- [${note.updatedAt.slice(0, 10)}] ${note.title}: ${note.summary}`);
+    .map((note) => `- [${(note.eventTime ?? note.updatedAt).slice(0, 10)}] ${note.title}: ${note.summary}`);
   return {
     system:
       "You write crisp, plain-English ELI5 entity overview pages strictly grounded in the provided notes. Never invent facts. Return strict JSON only.",

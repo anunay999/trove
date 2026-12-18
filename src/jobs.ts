@@ -1,13 +1,28 @@
 import type { EnqueueJobInput, GraphJobKind } from "./contracts.js";
-import { dreamOptionsFromPayload, performDream } from "./dream.js";
+import { dreamOptionsFromPayload, performDream, type DreamOptions, type DreamPolicyProposal } from "./dream.js";
 import { optedIn } from "./flags.js";
+import type { GraduatedSkillStore } from "./graduatedSkills.js";
 import type { EmbeddingCounts, GraphJob, GraphStore, OwnerScope, RefreshEmbeddingsResult } from "./graphCore.js";
-import { jobResultAs, type GraphJobResult, type GraphJobResultMap } from "./jobResults.js";
+import { jobResultAs, type GraphJobResultMap } from "./jobResults.js";
+import type { RecallReceiptStore } from "./receipts.js";
 import { runRecallSelfTest } from "./recallSelfTest.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 import { performReconcileNode, type ReconcileJudge } from "./reconcile.js";
 import type { Reranker } from "./rerank.js";
+import {
+  runCrossSummaryConsolidation,
+  runThreadExtraction,
+  type CrossSummaryConsolidationResult,
+  type SpaceByPathResolver,
+  type ThreadExtractionResult,
+} from "./strategies.js";
+import type { ThreadStore } from "./threadStore.js";
 import { observe, withTraceAttributes } from "./tracing.js";
+import {
+  resolveWorkspacePolicy,
+  type PolicyProposalInput,
+  type WorkspacePolicyStore,
+} from "./workspacePolicy.js";
 
 /**
  * Attempts a job gets across all causes -- failures and lease reclaims alike.
@@ -57,18 +72,23 @@ export function selfTestMinIntervalSeconds(): number {
 /** Seconds between scheduled dreams for one owner. */
 export const DREAM_MIN_INTERVAL_SECONDS = 6 * 3600;
 
+type BuiltinJobKind = GraphJobKind | "extract_thread" | "consolidate_summaries";
+
 /**
  * Claim order: higher runs first. Reconciliation and embeddings feed the next
- * recall, lint feeds a report, and the self-test and dreaming are background
+ * recall, thread extraction distills recent conversations, lint feeds a report,
+ * and cross-summary consolidation, self-test, and dreaming are background
  * passes nothing waits on, so they go last.
  */
 export const JOB_PRIORITY = {
   refresh_embeddings: 60,
   reconcile_node: 50,
+  extract_thread: 40,
   lint_graph: 30,
+  consolidate_summaries: 15,
   recall_self_test: 10,
   dream: 5,
-} as const satisfies Record<GraphJobKind, number>;
+} as const satisfies Record<BuiltinJobKind, number>;
 
 /** One job a mutation wants queued: what to insert, and when to skip it. */
 export type JobRequest = EnqueueJobInput & {
@@ -155,6 +175,61 @@ export function reconcileRequest(nodeId: string, scope: OwnerScope): JobRequest 
   };
 }
 
+/** Async thread extraction job for one session (or all pending sessions for an owner). */
+export function extractThreadRequest(
+  sessionId: string | null,
+  scope: OwnerScope,
+  options?: { sessionEnded?: boolean; force?: boolean; namespacePath?: string; ownerChain?: string[] },
+): JobRequest {
+  const owner = scope.scoped ? scope.ownerId : null;
+  return {
+    kind: "extract_thread",
+    payload: {
+      reason: "thread_append",
+      ...(owner ? { ownerId: owner } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(options?.sessionEnded ? { sessionEnded: true } : {}),
+      ...(options?.force ? { force: true } : {}),
+      ...(options?.namespacePath ? { namespacePath: options.namespacePath } : {}),
+      ...(options?.ownerChain ? { ownerChain: options.ownerChain } : {}),
+    },
+    priority: JOB_PRIORITY.extract_thread,
+    dedupeKey: sessionId
+      ? `extract_thread:${owner ?? "__default__"}:${sessionId}`
+      : `extract_thread:${owner ?? "__default__"}`,
+    throttleSeconds: 0,
+  };
+}
+
+/** Async cross-summary consolidation job (Stage 2 / Dream v3 reflections). */
+export function consolidateSummariesRequest(
+  scope: OwnerScope,
+  options?: {
+    sourceOwnerIds?: string[];
+    targetOwnerId?: string;
+    namespacePath?: string;
+    ownerChain?: string[];
+    force?: boolean;
+  },
+): JobRequest {
+  const owner = scope.scoped ? scope.ownerId : null;
+  return {
+    kind: "consolidate_summaries",
+    payload: {
+      reason: "consolidation",
+      ...(owner ? { ownerId: owner } : {}),
+      ...(options?.sourceOwnerIds ? { sourceOwnerIds: options.sourceOwnerIds } : {}),
+      ...(options?.targetOwnerId ? { targetOwnerId: options.targetOwnerId } : {}),
+      ...(options?.namespacePath ? { namespacePath: options.namespacePath } : {}),
+      ...(options?.ownerChain ? { ownerChain: options.ownerChain } : {}),
+      ...(options?.force ? { force: true } : {}),
+    },
+    priority: JOB_PRIORITY.consolidate_summaries,
+    dedupeKey: `consolidate_summaries:${options?.targetOwnerId ?? owner ?? "__default__"}`,
+    throttleSeconds: 0,
+  };
+}
+
 /**
  * Rows a finished embedding refresh left behind. A refresh embeds one bounded
  * batch; when it reports more missing than it embedded, the drain is not done.
@@ -201,7 +276,7 @@ export type DreamModel = {
   }): Promise<string>;
 };
 
-/** What a driver lends the job runners: its store, its judge, optional dream model, and the two data operations only it can do. */
+/** What a driver lends the job runners: its store, its judge, optional dream/policy/receipt/skill/thread stores, and the two data operations only it can do. */
 export type JobHost = {
   store: GraphStore;
   reconcileJudge: ReconcileJudge | null;
@@ -209,8 +284,18 @@ export type JobHost = {
   reconcileJudgeBudget?: number;
   /** Optional default batch size for embedding refresh jobs (default 256). */
   embeddingJobLimit?: number;
-  /** Optional pluggable LLM hook for Hybrid Dream v2 passes. */
+  /** Optional pluggable LLM hook for Hybrid Dream v2/v3 passes. */
   dreamModel?: DreamModel | null;
+  /** Optional workspace policy store wired into Dream v3 and strategy jobs. */
+  policyStore?: WorkspacePolicyStore | null;
+  /** Optional graduated skill store wired into Dream v3 Stage 2 skill drafting. */
+  graduatedSkillStore?: GraduatedSkillStore | null;
+  /** Optional recall receipt store supplying per-node helped counts to Dream v3. */
+  receiptStore?: RecallReceiptStore | null;
+  /** Optional append-only thread store for `extract_thread` and `consolidate_summaries` jobs. */
+  threadStore?: ThreadStore | null;
+  /** Optional hierarchical namespace resolver for upward rollup `targetNamespaceTemplate`. */
+  resolveSpaceByPath?: SpaceByPathResolver | null;
   prune(): Promise<{ jobs: number; events: number }>;
   refreshEmbeddings(owner: string | null, limit: number): Promise<RefreshEmbeddingsResult>;
 };
@@ -221,8 +306,32 @@ export const EMBEDDING_JOB_DEFAULT_LIMIT = 256;
 const positiveNumber = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 
+const stringArray = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  return items.length > 0 ? items : undefined;
+};
+
+export type ExtractThreadJobResult =
+  | {
+      status: "extracted";
+      ownerId: string | null;
+      sessionsProcessed: number;
+      results: ThreadExtractionResult[];
+    }
+  | {
+      status: "skipped_no_thread_store";
+      ownerId: string | null;
+      sessionsProcessed: 0;
+      results: [];
+    };
+
 /** Result returned by any built-in or custom registered job kind runner. */
-export type JobKindResult = GraphJobResult | Record<string, unknown>;
+export type JobKindResult =
+  | GraphJobResultMap[keyof GraphJobResultMap]
+  | ExtractThreadJobResult
+  | CrossSummaryConsolidationResult
+  | Record<string, unknown>;
 
 /** Runner signature for a single registered job kind. */
 export type JobKindRunner<R extends JobKindResult = JobKindResult> = (
@@ -231,7 +340,41 @@ export type JobKindRunner<R extends JobKindResult = JobKindResult> = (
   payload: Record<string, unknown>,
 ) => Promise<R>;
 
-const BUILTIN_RUNNERS: { [K in GraphJobKind]: (host: JobHost, owner: string | null, payload: Record<string, unknown>) => Promise<GraphJobResultMap[K]> } = {
+function dreamProposalsToPolicyInputs(proposals: readonly DreamPolicyProposal[]): PolicyProposalInput[] {
+  const inputs: PolicyProposalInput[] = [];
+  for (const proposal of proposals) {
+    if (proposal.kind === "predicate") {
+      inputs.push({
+        id: `dream-predicate-${proposal.value}`,
+        kind: "add_predicate",
+        title: `Add predicate "${proposal.value}"`.slice(0, 200),
+        reason: proposal.rationale.slice(0, 400),
+        patch: { predicates: [proposal.value] },
+        evidenceCount: proposal.count,
+      });
+    } else if (proposal.kind === "node_kind") {
+      inputs.push({
+        id: `dream-kind-${proposal.value}`,
+        kind: "register_kind",
+        title: `Register kind "${proposal.value}"`.slice(0, 200),
+        reason: proposal.rationale.slice(0, 400),
+        patch: { kinds: { [proposal.value]: { baseType: "claim" } } },
+        evidenceCount: proposal.count,
+      });
+    }
+  }
+  return inputs;
+}
+
+type BuiltinJobResult<K extends BuiltinJobKind> = K extends keyof GraphJobResultMap
+  ? GraphJobResultMap[K]
+  : K extends "extract_thread"
+    ? ExtractThreadJobResult
+    : K extends "consolidate_summaries"
+      ? CrossSummaryConsolidationResult
+      : JobKindResult;
+
+const BUILTIN_RUNNERS: { [K in BuiltinJobKind]: (host: JobHost, owner: string | null, payload: Record<string, unknown>) => Promise<BuiltinJobResult<K>> } = {
   async lint_graph(host, owner) {
     const report = await host.store.lint(owner ? { ownerId: owner } : undefined);
     const pruned = await host.prune();
@@ -256,10 +399,153 @@ const BUILTIN_RUNNERS: { [K in GraphJobKind]: (host: JobHost, owner: string | nu
     return runRecallSelfTest(host.store, sampleSize === undefined ? {} : { sampleSize }, owner ? { ownerId: owner } : undefined);
   },
   async dream(host, owner, payload) {
-    return performDream(host.store, {
-      ...dreamOptionsFromPayload(payload),
-      ownerId: owner,
+    const payloadOpts = dreamOptionsFromPayload(payload);
+    const isScheduled = payload.reason === "graph_mutation";
+
+    let resolvedPolicy = null;
+    if (host.policyStore) {
+      try {
+        const rawPolicy = await host.policyStore.getPolicy(owner);
+        resolvedPolicy = resolveWorkspacePolicy(rawPolicy);
+      } catch {
+        // Fail-open if policy store is unavailable.
+      }
+    }
+
+    let helpedCounts: Map<string, number> | undefined;
+    if (host.receiptStore) {
+      try {
+        const snap = await host.store.exportGraph(owner ? { ownerId: owner } : undefined, {
+          includeContent: false,
+          includeViews: false,
+        });
+        const nodeIds = snap.nodes.map((node) => node.id);
+        if (nodeIds.length > 0) {
+          const utilityMap = await host.receiptStore.getUtilityCounts(owner, nodeIds);
+          const counts = new Map<string, number>();
+          for (const [nodeId, utility] of utilityMap.entries()) {
+            if (utility.helped > 0) counts.set(nodeId, utility.helped);
+          }
+          if (counts.size > 0) helpedCounts = counts;
+        }
+      } catch {
+        // Fail-open if receipt store is unavailable.
+      }
+    }
+
+    const retention = resolvedPolicy?.retention;
+    const retireAfterDays = isScheduled
+      ? (retention?.retireAfterDays ?? payloadOpts.retireAfterDays)
+      : (payload.retireAfterDays !== undefined ? payloadOpts.retireAfterDays : (retention?.retireAfterDays ?? null));
+    const retireSupersededAfterDays = isScheduled
+      ? (retention?.retireSupersededAfterDays ?? payloadOpts.retireSupersededAfterDays)
+      : (payload.retireSupersededAfterDays !== undefined ? payloadOpts.retireSupersededAfterDays : (retention?.retireSupersededAfterDays ?? null));
+    const keepSeries = isScheduled
+      ? (retention?.keepSeries ?? payloadOpts.keepSeries)
+      : (payload.keepSeries !== undefined ? payloadOpts.keepSeries : (retention?.keepSeries ?? null));
+
+    const dreamOpts: DreamOptions = {
+      ...payloadOpts,
+      retireAfterDays,
+      retireSupersededAfterDays,
+      keepSeries,
+      ...(retention ? { policyRetention: retention } : {}),
+      ...(resolvedPolicy
+        ? {
+            knownPredicates: resolvedPolicy.predicateSet,
+            knownKinds: Object.keys(resolvedPolicy.kinds),
+          }
+        : {}),
+      ...(host.graduatedSkillStore ? { graduatedSkillStore: host.graduatedSkillStore } : {}),
+      ...(helpedCounts ? { helpedCounts } : {}),
       ...(host.dreamModel ? { dreamModel: host.dreamModel } : {}),
+    };
+
+    const result = await performDream(host.store, {
+      ...dreamOpts,
+      ownerId: owner,
+    });
+
+    if (host.policyStore && result.policyProposals.length > 0) {
+      try {
+        const inputs = dreamProposalsToPolicyInputs(result.policyProposals);
+        if (inputs.length > 0) {
+          await host.policyStore.addProposals(owner, inputs);
+        }
+      } catch {
+        // Fail-open: never fail a completed dream job if proposal persistence fails.
+      }
+    }
+
+    return result;
+  },
+  async extract_thread(host, owner, payload) {
+    if (!host.threadStore) {
+      return {
+        status: "skipped_no_thread_store",
+        ownerId: owner,
+        sessionsProcessed: 0,
+        results: [],
+      };
+    }
+
+    const explicitSession = typeof payload.sessionId === "string" && payload.sessionId.trim()
+      ? payload.sessionId.trim()
+      : null;
+    const limit = positiveNumber(payload.limit) ?? 20;
+    const sessionIds = explicitSession
+      ? [explicitSession]
+      : (await host.threadStore.listPendingSessions(owner, { limit })).map((row) => row.sessionId);
+
+    const sessionEnded = payload.sessionEnded === true;
+    const force = payload.force === true;
+    const namespacePath = typeof payload.namespacePath === "string" ? payload.namespacePath : undefined;
+    const ownerChain = stringArray(payload.ownerChain);
+
+    const results: ThreadExtractionResult[] = [];
+    for (const sessionId of sessionIds) {
+      const extracted = await runThreadExtraction({
+        store: host.store,
+        threadStore: host.threadStore,
+        ownerId: owner,
+        sessionId,
+        ...(host.policyStore ? { policyStore: host.policyStore } : {}),
+        ...(host.resolveSpaceByPath ? { resolveSpaceByPath: host.resolveSpaceByPath } : {}),
+        ...(sessionEnded ? { sessionEnded: true } : {}),
+        ...(force ? { force: true } : {}),
+        ...(namespacePath ? { namespacePath } : {}),
+        ...(ownerChain ? { ownerChain } : {}),
+      });
+      results.push(extracted);
+    }
+
+    return {
+      status: "extracted",
+      ownerId: owner,
+      sessionsProcessed: results.length,
+      results,
+    };
+  },
+  async consolidate_summaries(host, owner, payload) {
+    const sourceOwnerIds = stringArray(payload.sourceOwnerIds);
+    const targetOwnerId = typeof payload.targetOwnerId === "string" ? payload.targetOwnerId : undefined;
+    const namespacePath = typeof payload.namespacePath === "string" ? payload.namespacePath : undefined;
+    const ownerChain = stringArray(payload.ownerChain);
+    const minSummaries = positiveNumber(payload.minSummaries);
+    const force = payload.force === true;
+
+    return runCrossSummaryConsolidation({
+      store: host.store,
+      ...(host.threadStore ? { threadStore: host.threadStore } : {}),
+      ...(host.policyStore ? { policyStore: host.policyStore } : {}),
+      ...(host.resolveSpaceByPath ? { resolveSpaceByPath: host.resolveSpaceByPath } : {}),
+      ownerId: owner,
+      ...(sourceOwnerIds ? { sourceOwnerIds } : {}),
+      ...(targetOwnerId !== undefined ? { targetOwnerId } : {}),
+      ...(namespacePath ? { namespacePath } : {}),
+      ...(ownerChain ? { ownerChain } : {}),
+      ...(minSummaries !== undefined ? { minSummaries } : {}),
+      ...(force ? { force: true } : {}),
     });
   },
 };
@@ -337,6 +623,11 @@ export type StoreOptions = {
   reranker?: Reranker | null;
   embeddings?: EmbeddingProvider | null;
   dreamModel?: DreamModel | null;
+  policyStore?: WorkspacePolicyStore | null;
+  graduatedSkillStore?: GraduatedSkillStore | null;
+  receiptStore?: RecallReceiptStore | null;
+  threadStore?: ThreadStore | null;
+  resolveSpaceByPath?: SpaceByPathResolver | null;
   jobRunner?: JobRunner;
 };
 

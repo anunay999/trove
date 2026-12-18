@@ -4,6 +4,7 @@ import { operationContextFromAuth, type AuthContext, type TroveScope } from "../
 import {
   exportPolicyJson,
   normalizePolicyOwnerId,
+  resolveEffectiveWorkspacePolicy,
   resolveWorkspacePolicy,
   serializeResolvedPolicy,
   workspacePolicySchema,
@@ -54,6 +55,29 @@ function resolvePolicyOwner(auth: AuthContext, scope: string | undefined): strin
   return normalizePolicyOwnerId(teamSpace);
 }
 
+/**
+ * Build the root-to-leaf policy inheritance chain for `owner`.
+ * `auth.ancestorSpaceIds` (and `auth.sharedOwnerIds`) are ordered nearest-parent -> root,
+ * so reversing them places the root ancestor first and `owner` (leaf) last so child rules override parent rules.
+ */
+function buildPolicyOwnerChain(auth: AuthContext, owner: string, scope: string | undefined): string[] {
+  if ((scope ?? "mine") !== "mine") return [owner];
+  const rawAncestors = auth.ancestorSpaceIds?.length
+    ? auth.ancestorSpaceIds
+    : (auth.sharedOwnerIds ?? []);
+  const rootToParent = [...rawAncestors]
+    .reverse()
+    .map((id) => normalizePolicyOwnerId(id))
+    .filter((id) => id.length > 0 && id !== owner);
+  return [...new Set([...rootToParent, owner])];
+}
+
+function isTruthyQuery(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === "true" || normalized === "1";
+}
+
 function parsePolicyUpdateBody(
   rawBody: unknown,
   queryMode: string | undefined,
@@ -83,7 +107,8 @@ export function createPolicyRouter(deps: PolicyRouteDeps): Hono {
   router.get("/v1/policy", async (context) => {
     const auth = await authorizeRequest(context.req.raw.headers, ["graph:read"]);
     if (auth instanceof Response) return auth;
-    const owner = resolvePolicyOwner(auth, context.req.query("scope"));
+    const rawScope = context.req.query("scope");
+    const owner = resolvePolicyOwner(auth, rawScope);
     if (owner instanceof Response) return owner;
 
     const rawStatus = context.req.query("status");
@@ -97,6 +122,18 @@ export function createPolicyRouter(deps: PolicyRouteDeps): Hono {
         );
       }
       status = parsedStatus.data;
+    }
+
+    const effective = isTruthyQuery(context.req.query("effective"));
+    if (effective) {
+      const ownerChain = buildPolicyOwnerChain(auth, owner, rawScope);
+      const [policy, proposals] = await Promise.all([
+        resolveEffectiveWorkspacePolicy(policyStore, ownerChain),
+        policyStore.listProposals(owner, status),
+      ]);
+      const resolved = serializeResolvedPolicy(resolveWorkspacePolicy(policy));
+      const inheritedFrom = ownerChain.filter((id) => id !== owner);
+      return context.json({ policy, resolved, proposals, effective: true, inheritedFrom });
     }
 
     const [policy, proposals] = await Promise.all([

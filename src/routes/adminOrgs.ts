@@ -11,10 +11,13 @@ import {
 } from "../blobStore.js";
 import type { GraphStore } from "../graphCore.js";
 import {
+  normalizeNamespacePath,
+  normalizeNamespaceSchema,
   OrgConflictError,
   OrgNotFoundError,
   OrgValidationError,
   SpaceSuspendedError,
+  type NamespaceSchema,
   type OrgStatus,
   type OrgStore,
 } from "../orgStore.js";
@@ -89,6 +92,26 @@ async function withOrgErrors(
   }
 }
 
+function resolveOrgNamespacePath(orgSlug: string, rawPath: unknown): string {
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw new OrgValidationError("path must be a non-empty string.");
+  }
+  const stripped = rawPath.trim().replace(/^\/+|\/+$/g, "");
+  if (!stripped) {
+    throw new OrgValidationError("path must include at least one segment under the organization.");
+  }
+  const parts = stripped.split("/");
+  if (parts[0] === orgSlug) {
+    return normalizeNamespacePath(parts.join("/"));
+  }
+  return normalizeNamespacePath(`${orgSlug}/${parts.join("/")}`);
+}
+
+function parseOptionalNamespaceSchema(raw: unknown): NamespaceSchema | null | undefined {
+  if (raw === undefined) return undefined;
+  return normalizeNamespaceSchema(raw);
+}
+
 export function createAdminOrgsRouter(deps: AdminOrgsRouteDeps): Hono {
   const { orgStore, store, blobConfig, authorizeRequest } = deps;
   const router = new Hono();
@@ -116,10 +139,12 @@ export function createAdminOrgsRouter(deps: AdminOrgsRouteDeps): Hono {
     if (orgs instanceof Response) return orgs;
     return withOrgErrors(context, async () => {
       const body = await readJsonObject(context);
+      const namespaceSchema = parseOptionalNamespaceSchema(body.namespaceSchema);
       const org = await orgs.createOrg({
         slug: body.slug as string,
         name: body.name as string,
         ...(body.metadata !== undefined ? { metadata: body.metadata as Record<string, unknown> } : {}),
+        ...(namespaceSchema !== undefined ? { namespaceSchema } : {}),
       });
       return context.json({ org }, 201);
     });
@@ -130,9 +155,11 @@ export function createAdminOrgsRouter(deps: AdminOrgsRouteDeps): Hono {
     if (orgs instanceof Response) return orgs;
     return withOrgErrors(context, async () => {
       const body = await readJsonObject(context);
+      const namespaceSchema = parseOptionalNamespaceSchema(body.namespaceSchema);
       const result = await orgs.upsertOrg(context.req.param("org"), {
         name: body.name as string,
         ...(body.metadata !== undefined ? { metadata: body.metadata as Record<string, unknown> } : {}),
+        ...(namespaceSchema !== undefined ? { namespaceSchema } : {}),
       });
       return context.json(result, result.created ? 201 : 200);
     });
@@ -165,10 +192,12 @@ export function createAdminOrgsRouter(deps: AdminOrgsRouteDeps): Hono {
     return withOrgErrors(context, async () => {
       const slug = context.req.param("org");
       const body = await readJsonObject(context);
+      const namespaceSchema = parseOptionalNamespaceSchema(body.namespaceSchema);
       const org = await orgs.updateOrg(slug, {
         ...(body.name !== undefined ? { name: body.name as string } : {}),
         ...(body.metadata !== undefined ? { metadata: body.metadata as Record<string, unknown> } : {}),
         ...(body.status !== undefined ? { status: body.status as OrgStatus } : {}),
+        ...(namespaceSchema !== undefined ? { namespaceSchema } : {}),
       });
       if (!org) {
         return context.json({ error: "not_found", message: `Organization "${slug}" not found.` }, 404);
@@ -301,9 +330,13 @@ export function createAdminOrgsRouter(deps: AdminOrgsRouteDeps): Hono {
       if (body.scopes !== undefined && (!Array.isArray(body.scopes) || body.scopes.some((s) => typeof s !== "string"))) {
         throw new OrgValidationError("scopes must be an array of scope strings.");
       }
+      if (body.readAncestors !== undefined && typeof body.readAncestors !== "boolean") {
+        throw new OrgValidationError("readAncestors must be a boolean.");
+      }
       const created = await orgs.createSpaceKey(context.req.param("org"), context.req.param("graph"), {
         name: body.name as string,
         ...(body.scopes !== undefined ? { scopes: body.scopes as TroveScope[] } : {}),
+        ...(body.readAncestors !== undefined ? { readAncestors: body.readAncestors } : {}),
       });
       return context.json(created, 201);
     });
@@ -328,6 +361,122 @@ export function createAdminOrgsRouter(deps: AdminOrgsRouteDeps): Hono {
         return context.json({ error: "not_found", message: `Space API key "${keyId}" not found.` }, 404);
       }
       return context.json({ revoked: true });
+    });
+  });
+
+  // ---- Hierarchical namespaces & namespace-pinned API keys ------------------
+
+  router.post("/v1/admin/orgs/:org/namespaces", async (context) => {
+    const orgs = await requireAdminOrgStore(context);
+    if (orgs instanceof Response) return orgs;
+    return withOrgErrors(context, async () => {
+      const orgSlug = context.req.param("org");
+      const body = await readJsonObject(context);
+      const namespacePath = resolveOrgNamespacePath(orgSlug, body.path);
+      const result = await orgs.ensureNamespacePath(namespacePath, {
+        ...(body.name !== undefined ? { name: body.name as string } : {}),
+        ...(body.metadata !== undefined ? { metadata: body.metadata as Record<string, unknown> } : {}),
+      });
+      return context.json(result, result.created ? 201 : 200);
+    });
+  });
+
+  router.get("/v1/admin/orgs/:org/namespaces", async (context) => {
+    const orgs = await requireAdminOrgStore(context);
+    if (orgs instanceof Response) return orgs;
+    return withOrgErrors(context, async () => {
+      const orgSlug = context.req.param("org");
+      const prefix = context.req.query("prefix")?.trim() || undefined;
+      const namespaces = await orgs.listNamespaceSubtree(orgSlug, prefix);
+      return context.json({ namespaces });
+    });
+  });
+
+  router.delete("/v1/admin/orgs/:org/namespaces", async (context) => {
+    const orgs = await requireAdminOrgStore(context);
+    if (orgs instanceof Response) return orgs;
+    return withOrgErrors(context, async () => {
+      const orgSlug = context.req.param("org");
+      const queryPrefix = context.req.query("prefix")?.trim() || undefined;
+      const body = queryPrefix ? {} : await readJsonObject(context, { allowEmpty: true });
+      const bodyPrefix = typeof body.prefix === "string" ? body.prefix.trim() : undefined;
+      const prefix = queryPrefix || bodyPrefix;
+      if (!prefix) {
+        throw new OrgValidationError("prefix query parameter or JSON body field is required.");
+      }
+      const result = await orgs.deleteNamespaceSubtree(orgSlug, prefix, purgeSpace);
+      const deletedBlobs = await deleteBlobsBestEffort(blobConfig, result.storageUris);
+      return context.json({
+        deleted: result.deleted,
+        purgedSpaces: result.purgedSpaces,
+        deletedBlobs,
+      });
+    });
+  });
+
+  router.post("/v1/admin/orgs/:org/namespaces/keys", async (context) => {
+    const orgs = await requireAdminOrgStore(context);
+    if (orgs instanceof Response) return orgs;
+    return withOrgErrors(context, async () => {
+      const orgSlug = context.req.param("org");
+      const body = await readJsonObject(context);
+      const namespacePath = resolveOrgNamespacePath(orgSlug, body.path);
+      if (body.scopes !== undefined && (!Array.isArray(body.scopes) || body.scopes.some((s) => typeof s !== "string"))) {
+        throw new OrgValidationError("scopes must be an array of scope strings.");
+      }
+      if (body.readAncestors !== undefined && typeof body.readAncestors !== "boolean") {
+        throw new OrgValidationError("readAncestors must be a boolean.");
+      }
+      const created = await orgs.createNamespaceKey(namespacePath, {
+        name: body.name as string,
+        ...(body.scopes !== undefined ? { scopes: body.scopes as TroveScope[] } : {}),
+        ...(body.readAncestors !== undefined ? { readAncestors: body.readAncestors } : {}),
+      });
+      return context.json(created, 201);
+    });
+  });
+
+  router.get("/v1/admin/orgs/:org/namespaces/keys", async (context) => {
+    const orgs = await requireAdminOrgStore(context);
+    if (orgs instanceof Response) return orgs;
+    return withOrgErrors(context, async () => {
+      const orgSlug = context.req.param("org");
+      const rawPath = context.req.query("path")?.trim();
+      if (rawPath) {
+        const namespacePath = resolveOrgNamespacePath(orgSlug, rawPath);
+        const keys = await orgs.listNamespaceKeys(namespacePath);
+        return context.json({ keys });
+      }
+      const spaces = await orgs.listNamespaceSubtree(orgSlug);
+      const perSpace = await Promise.all(spaces.map((space) => orgs.listNamespaceKeys(space.namespacePath)));
+      const keys = perSpace.flat().sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      return context.json({ keys });
+    });
+  });
+
+  router.delete("/v1/admin/orgs/:org/namespaces/keys/:keyId", async (context) => {
+    const orgs = await requireAdminOrgStore(context);
+    if (orgs instanceof Response) return orgs;
+    return withOrgErrors(context, async () => {
+      const orgSlug = context.req.param("org");
+      const keyId = context.req.param("keyId");
+      const rawPath = context.req.query("path")?.trim();
+      if (rawPath) {
+        const namespacePath = resolveOrgNamespacePath(orgSlug, rawPath);
+        const revoked = await orgs.revokeNamespaceKey(namespacePath, keyId);
+        if (!revoked) {
+          return context.json({ error: "not_found", message: `Namespace API key "${keyId}" not found.` }, 404);
+        }
+        return context.json({ revoked: true });
+      }
+      const spaces = await orgs.listNamespaceSubtree(orgSlug);
+      for (const space of spaces) {
+        const revoked = await orgs.revokeNamespaceKey(space.namespacePath, keyId);
+        if (revoked) {
+          return context.json({ revoked: true });
+        }
+      }
+      return context.json({ error: "not_found", message: `Namespace API key "${keyId}" not found.` }, 404);
     });
   });
 
