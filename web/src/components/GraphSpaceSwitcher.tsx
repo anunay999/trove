@@ -307,7 +307,7 @@ export function GraphSpaceSwitcher({
                             </span>
                           </span>
                           {orgSuspended ? (
-                            <span className="shrink-0 rounded-full bg-red-500/10 px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.05em] text-red-400">
+                            <span className="shrink-0 rounded-md bg-red-500/10 px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.05em] text-red-400">
                               suspended
                             </span>
                           ) : null}
@@ -366,7 +366,7 @@ export function GraphSpaceSwitcher({
 
                                   <span className="flex shrink-0 items-center gap-1.5">
                                     {isSuspended ? (
-                                      <span className="rounded-full bg-red-500/10 px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.05em] text-red-400">
+                                      <span className="rounded-md bg-red-500/10 px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.05em] text-red-400">
                                         suspended
                                       </span>
                                     ) : typeof graph.nodeCount === "number" ? (

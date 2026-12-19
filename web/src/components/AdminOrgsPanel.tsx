@@ -293,7 +293,7 @@ function GraphKeysDrawer({
                       ))}
                     </span>
                     {revoked ? (
-                      <span className="rounded-full bg-red-500/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em] text-red-400">
+                      <span className="rounded-md bg-red-500/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em] text-red-400">
                         revoked
                       </span>
                     ) : null}
@@ -755,7 +755,7 @@ export function AdminOrgsPanel({
                         {org.slug}
                       </code>
                       <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[10.5px] uppercase tracking-[0.05em] ${STATUS_BADGE[org.status]}`}
+                        className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-[10.5px] uppercase tracking-[0.05em] ${STATUS_BADGE[org.status]}`}
                       >
                         <span className={`size-1.5 rounded-full ${STATUS_DOT[org.status]}`} />
                         {org.status}
@@ -925,12 +925,12 @@ export function AdminOrgsPanel({
                                         </span>
                                       ) : null}
                                       {isActiveSpace ? (
-                                        <span className="rounded-full border border-[var(--cta-bg)]/40 bg-[var(--cta-bg)]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em] text-[var(--cta-bg)]">
+                                        <span className="rounded-md border border-[var(--cta-bg)]/40 bg-[var(--cta-bg)]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em] text-[var(--cta-bg)]">
                                           active
                                         </span>
                                       ) : null}
                                       {graphSuspended ? (
-                                        <span className="rounded-full bg-red-500/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em] text-red-400">
+                                        <span className="rounded-md bg-red-500/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em] text-red-400">
                                           suspended
                                         </span>
                                       ) : null}

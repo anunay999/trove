@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { SignedIn, SignedOut, UserButton, useAuth, useUser } from "@clerk/clerk-react";
-import { dark as clerkDark } from "@clerk/themes";
+import { clerkDark } from "@/themes/clerk";
 import { setSessionTokenProvider } from "@/lib/api";
 import { posthog } from "@/lib/posthog";
 

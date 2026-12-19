@@ -363,7 +363,7 @@ export function CleanupPanel({
                     key={item.id}
                     type="button"
                     onClick={() => setFilter(item.id)}
-                    className={`h-7 rounded-full border px-2.5 text-[12px] transition-colors ${
+                    className={`h-7 rounded-md border px-2.5 text-[12px] transition-colors ${
                       active
                         ? "border-foreground/30 bg-secondary font-medium text-foreground"
                         : "border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
@@ -534,7 +534,7 @@ export function CleanupPanel({
                       type="button"
                       disabled={busy}
                       onClick={() => void performDeleteSources()}
-                      className="h-7 rounded-md bg-[var(--signal)] px-3 text-[12px] font-medium text-[#08090c] transition-opacity hover:opacity-90 disabled:opacity-50"
+                      className="h-7 rounded-md bg-[var(--signal)] px-3 text-[12px] font-medium text-[var(--cta-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
                     >
                       {busy ? "Deleting…" : "Confirm delete"}
                     </button>
@@ -568,7 +568,7 @@ export function CleanupPanel({
                             {source.title}
                           </span>
                           <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                            className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[10px] ${
                               cited
                                 ? "bg-[var(--signal)]/15 text-[var(--signal)]"
                                 : "bg-emerald-500/10 text-emerald-400"

@@ -603,7 +603,7 @@ export default function App() {
         <div className="flex min-h-14 w-full flex-wrap items-center gap-x-6 gap-y-2 px-6 py-2 sm:flex-nowrap sm:py-0">
           <div className="flex min-w-0 shrink-0 items-center gap-3 sm:flex-1">
             <a href="/" className="flex shrink-0 items-center gap-2 font-display text-[19px] font-medium tracking-[-0.03em]">
-              <img src="/favicon.svg?v=3" alt="" className="size-5" />
+              <img src="/favicon.svg?v=4" alt="" className="size-5" />
               Trove
             </a>
             {accountMenu && dashboardReady && !impersonating ? (
@@ -728,7 +728,7 @@ export default function App() {
           <button
             type="button"
             onClick={openLogin}
-            className="mt-6 h-10 w-full rounded-[7px] bg-[var(--cta-bg)] text-sm font-medium text-[var(--cta-fg)] transition-transform active:scale-[0.98]"
+            className="mt-6 h-10 w-full rounded-md bg-[var(--cta-bg)] text-sm font-medium text-[var(--cta-fg)] transition-transform active:scale-[0.98]"
           >
             Log in
           </button>
@@ -785,11 +785,11 @@ export default function App() {
               type="password"
               placeholder="API key"
               autoFocus
-              className="h-10 rounded-[7px] border border-[var(--input)] bg-background px-3 font-mono text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--glacier)_18%,transparent)]"
+              className="h-10 rounded-md border border-[var(--input)] bg-background px-3 font-mono text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--glacier)_18%,transparent)]"
             />
             <button
               type="submit"
-              className="h-10 rounded-[7px] bg-primary text-sm font-medium text-primary-foreground transition-transform active:scale-[0.98]"
+              className="h-10 rounded-md bg-primary text-sm font-medium text-primary-foreground transition-transform active:scale-[0.98]"
             >
               Connect
             </button>

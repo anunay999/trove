@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { SignIn, SignUp } from "@clerk/clerk-react";
-import { dark as clerkDark } from "@clerk/themes";
+import { clerkDark } from "@/themes/clerk";
 import { GraphAnimation } from "@/components/GraphAnimation";
 
 export function LoginDrawer({ open, mode, onClose, dark, prefillEmail }: {
@@ -39,7 +39,7 @@ export function LoginDrawer({ open, mode, onClose, dark, prefillEmail }: {
 
         <div className="relative z-10 flex items-center justify-between px-6 pt-5">
           <span className="flex items-center gap-2 font-serif text-lg tracking-tight">
-            <img src="/favicon.svg?v=2" alt="" className="size-5" />
+            <img src="/favicon.svg?v=4" alt="" className="size-5" />
             Trove
           </span>
           <button

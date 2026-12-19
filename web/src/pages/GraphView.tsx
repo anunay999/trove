@@ -1372,7 +1372,7 @@ export function GraphView({
   return (
     <div
       ref={containerRef}
-      className={`graph-stage relative h-full w-full overflow-hidden text-foreground ${dark ? "bg-[#07080a]" : "bg-background"}`}
+      className="graph-stage relative h-full w-full overflow-hidden bg-background text-foreground"
     >
       {visibleGraph ? (
         <Rings
@@ -1471,7 +1471,7 @@ export function GraphView({
             role="status"
             aria-live="polite"
             title={liveConnected ? "Connected to live memory stream" : "Live memory stream paused"}
-            className="flex h-9 max-w-[260px] items-center gap-2 rounded-full border border-border/70 bg-card/90 px-3 text-xs text-muted-foreground shadow-sm backdrop-blur"
+            className="flex h-9 max-w-[260px] items-center gap-2 rounded-lg border border-border/70 bg-card/90 px-3 text-xs text-muted-foreground shadow-sm backdrop-blur"
           >
             <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
               {liveConnected && liveActivity && !reducedMotion ? (

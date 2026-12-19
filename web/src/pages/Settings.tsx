@@ -103,7 +103,7 @@ export function Settings({
                     aria-current={current ? "page" : undefined}
                     className={`flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
                       current
-                        ? "bg-emerald-500/10 font-medium text-foreground"
+                        ? "bg-primary/10 font-medium text-primary"
                         : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
                     }`}
                   >

@@ -266,7 +266,7 @@ export function ApiKeys({ onOpenAgents }: { onOpenAgents?: () => void }) {
                     </svg>
                   )}
                 </button>
-                <span className="shrink-0 rounded-full bg-secondary px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.05em] text-muted-foreground">
+                <span className="shrink-0 rounded-md bg-secondary px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.05em] text-muted-foreground">
                   env
                 </span>
               </li>
