@@ -40,8 +40,8 @@
  * writes a `:root { color-scheme: light dark }` when it polyfills the theme's
  * `light-dark()` calls, and Astryx's Theme copies `data-theme` onto <html>
  * whenever it believes it is the root provider. Either one hands the browser's
- * scrollbars and native controls to the OS setting, against a dashboard whose
- * light/dark is a toggle. Unlayered, so it outranks both.
+ * scrollbars and native controls to the OS setting, against a dark dashboard.
+ * Unlayered, so it outranks both.
  */
 :root { color-scheme: light; }
 :root.dark { color-scheme: dark; }
@@ -86,13 +86,14 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
-    --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
-    --radius-2xl: calc(var(--radius) * 1.8);
-    --radius-3xl: calc(var(--radius) * 2.2);
-    --radius-4xl: calc(var(--radius) * 2.6);
+    --radius: var(--control-radius);
+    --radius-sm: var(--control-radius);
+    --radius-md: var(--control-radius);
+    --radius-lg: var(--panel-radius);
+    --radius-xl: var(--panel-radius);
+    --radius-2xl: var(--panel-radius);
+    --radius-3xl: var(--panel-radius);
+    --radius-4xl: var(--panel-radius);
 }
 
 /* Warm monochrome: bone canvas, white cards, hairline borders, charcoal ink. */
@@ -120,7 +121,8 @@
     --chart-3: #eda100;
     --chart-4: #008300;
     --chart-5: #4a3aa7;
-    --radius: 0.5rem;
+    --panel-radius: 0.1875rem;
+    --control-radius: 0.125rem;
     --sidebar: #fbfbfa;
     --sidebar-foreground: #111111;
     --sidebar-primary: #111111;
@@ -139,43 +141,52 @@
     --ice-deep: #111111;
 }
 
+/* The app and public pages share surfaces, type, actions and focus. */
+.dark,
+.landing-shell {
+    --background: #000;
+    --foreground: #fff;
+    --card: #0b0b0b;
+    --muted: #161616;
+    --muted-foreground: #c2c2c2;
+    --border: #282828;
+    --input: #383838;
+    --primary: #00f5a0;
+    --primary-foreground: #000;
+    --ring: var(--primary);
+}
+
 .dark {
-    --background: #0d0d0d;
-    --foreground: #f5f5f2;
-    --card: #1a1a19;
-    --card-foreground: #f5f5f2;
-    --popover: #1a1a19;
-    --popover-foreground: #f5f5f2;
-    --primary: #f5f5f2;
-    --primary-foreground: #111111;
-    --secondary: #262624;
-    --secondary-foreground: #f5f5f2;
-    --muted: #262624;
-    --muted-foreground: #a3a29b;
-    --accent: #262624;
-    --accent-foreground: #f5f5f2;
+    --card-foreground: var(--foreground);
+    --popover: var(--card);
+    --popover-foreground: var(--foreground);
+    --secondary: var(--muted);
+    --secondary-foreground: var(--foreground);
+    --accent: var(--muted);
+    --accent-foreground: var(--foreground);
+    --cta-bg: var(--primary);
+    --cta-fg: var(--primary-foreground);
+    accent-color: var(--primary);
     --destructive: #e66767;
-    --border: #2c2c2a;
-    --input: #2c2c2a;
-    --ring: #52514e;
     --chart-1: #3987e5;
     --chart-2: #199e70;
     --chart-3: #c98500;
     --chart-4: #008300;
     --chart-5: #9085e9;
-    --sidebar: #161615;
-    --sidebar-foreground: #f5f5f2;
-    --sidebar-primary: #f5f5f2;
-    --sidebar-primary-foreground: #111111;
-    --sidebar-accent: #262624;
-    --sidebar-accent-foreground: #f5f5f2;
-    --sidebar-border: #2c2c2a;
-    --sidebar-ring: #52514e;
+    --sidebar: var(--card);
+    --sidebar-foreground: var(--foreground);
+    --sidebar-primary: var(--primary);
+    --sidebar-primary-foreground: var(--primary-foreground);
+    --sidebar-accent: var(--muted);
+    --sidebar-accent-foreground: var(--foreground);
+    --sidebar-border: var(--border);
+    --sidebar-ring: var(--ring);
+    /* Amber identifies edits and issues in the app. */
     --signal: #dda064;
     --signal-strong: #e5b27e;
-    --glacier: #f5f5f2;
-    --glacier-soft: #2c2c2a;
-    --ice-deep: #000000;
+    --glacier: var(--foreground);
+    --glacier-soft: var(--border);
+    --ice-deep: var(--background);
 }
 
 @layer base {
@@ -215,23 +226,11 @@ html {
   scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
 }
 
-/* The public site has its own palette. Dashboard and graph tokens stay local to the app. */
+/* Public pages use the brand color for the current value in the example. */
 .landing-shell {
-  --background: #000;
-  --foreground: #fff;
-  --card: #0b0b0b;
-  --muted: #161616;
-  --muted-foreground: #c2c2c2;
-  --border: #282828;
-  --input: #383838;
-  --primary: #00f5a0;
-  --primary-foreground: #000;
   --signal: var(--primary);
   --signal-strong: #b6ffe1;
-  --ring: var(--primary);
-  --radius: 0.1875rem;
   --site-gutter: clamp(1rem, 5vw, 5rem);
-  --site-button-radius: 0.125rem;
   --site-width: 72rem;
   --site-title: clamp(2.125rem, 4.85vw, 4.0625rem);
   --site-space: clamp(4rem, 9vw, 8.75rem);
@@ -242,7 +241,6 @@ html {
   background: var(--background);
   color: var(--foreground);
 }
-.landing-shell [data-slot="button"], .landing-shell .rounded-md { border-radius: var(--site-button-radius); }
 .site-hero header > section { position: relative; }
 .site-hero [role="status"] { position: absolute; inset-block-start: calc(100% + 0.375rem); inset-inline-start: 0; }
 .landing-shell .site-width {
@@ -365,7 +363,7 @@ html {
 }
 .doc-prose pre {
   background: var(--muted);
-  border-radius: 6px;
+  border-radius: var(--panel-radius);
   padding: 0.75em;
   overflow-x: auto;
   margin: 0.7em 0;
@@ -374,7 +372,7 @@ html {
 .doc-prose blockquote {
   padding: 0.4em 0.9em;
   background: var(--muted);
-  border-radius: 4px;
+  border-radius: var(--control-radius);
   color: var(--muted-foreground);
   margin: 0.7em 0;
 }

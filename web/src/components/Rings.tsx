@@ -2932,9 +2932,9 @@ export default function Rings({
         <defs>
           {/* Crisp radial gradients only — zero feGaussianBlur SVG filters for 60fps compositing. */}
           <radialGradient id={`${uid}-halo-emerald`} cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="#10b981" stopOpacity="0.42" />
-            <stop offset="44%" stopColor="#10b981" stopOpacity="0.14" />
-            <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--r-sig)" stopOpacity="0.42" />
+            <stop offset="44%" stopColor="var(--r-sig)" stopOpacity="0.14" />
+            <stop offset="100%" stopColor="var(--r-sig)" stopOpacity="0" />
           </radialGradient>
           <radialGradient id={`${uid}-halo-amber`} cx="50%" cy="50%" r="50%">
             <stop offset="0%" stopColor="#e3a15f" stopOpacity="0.34" />
@@ -2942,9 +2942,9 @@ export default function Rings({
             <stop offset="100%" stopColor="#e3a15f" stopOpacity="0" />
           </radialGradient>
           <radialGradient id={`${uid}-bead-grad`} cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="#ecfdf5" stopOpacity="1" />
-            <stop offset="42%" stopColor="#34d399" stopOpacity="0.92" />
-            <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--r-sig-core)" stopOpacity="1" />
+            <stop offset="42%" stopColor="var(--r-sig-bright)" stopOpacity="0.92" />
+            <stop offset="100%" stopColor="var(--r-sig)" stopOpacity="0" />
           </radialGradient>
         </defs>
 

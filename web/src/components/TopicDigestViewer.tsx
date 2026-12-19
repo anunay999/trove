@@ -610,7 +610,7 @@ export function TopicDigestViewer({
               <div
                 role="tablist"
                 aria-label="Digest reading mode"
-                className="inline-flex items-center rounded-full bg-secondary/75 p-0.5 text-[12px]"
+                className="inline-flex items-center rounded-lg bg-secondary/75 p-0.5 text-[12px]"
               >
                 {(["simple", "full"] as const).map((mode) => (
                   <button
@@ -622,7 +622,7 @@ export function TopicDigestViewer({
                       playTick(0.28);
                       setViewState({ slug: selectedSlug, mode });
                     }}
-                    className={`rounded-full px-3 py-1 transition-colors ${
+                    className={`rounded-md px-3 py-1 transition-colors ${
                       viewMode === mode
                         ? "bg-background font-medium text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -1048,13 +1048,13 @@ export function TopicDigestViewer({
                             Markdown
                           </h3>
                           <div className="flex items-center gap-2">
-                            <div className="inline-flex items-center rounded-full bg-secondary/75 p-0.5 text-[11.5px]">
+                            <div className="inline-flex items-center rounded-lg bg-secondary/75 p-0.5 text-[11.5px]">
                               {(["formatted", "raw"] as const).map((sub) => (
                                 <button
                                   key={sub}
                                   type="button"
                                   onClick={() => setMarkdownView(sub)}
-                                  className={`rounded-full px-2.5 py-0.5 capitalize transition-colors ${
+                                  className={`rounded-md px-2.5 py-0.5 capitalize transition-colors ${
                                     markdownView === sub
                                       ? "bg-background font-medium text-foreground shadow-xs"
                                       : "text-muted-foreground hover:text-foreground"

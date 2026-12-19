@@ -1,6 +1,6 @@
 /**
  * Graph-chat theme, scoped to the rail and retrieval HUD.
- * Warm neutral surfaces and Geist match the surrounding dashboard in both modes.
+ * Dark surfaces, controls and text share the surrounding dashboard tokens.
  * Categorical and syntax colors retain the existing graph palette.
  */
 
@@ -64,41 +64,39 @@ export const gothicTheme = defineTheme({
   syntax: gothicSyntax,
 
   tokens: {
-    // Semantic pairs follow the dashboard's warm light and neutral dark surfaces.
-    // Core semantic. Light flips the accent: parchment-on-ink becomes
-    // ink-on-parchment, which is the same idea with the lamp turned on.
-    '--color-accent': ['#24292D', '#E8F1F6'],
+    // In dark mode, inherit Trove's theme inside the scoped Astryx components.
+    '--color-accent': ['#24292D', 'var(--primary)'],
     '--color-accent-muted': ['#24292D14', '#E8F1F620'],
     '--color-neutral': ['#24292D14', '#E8F1F61A'],
-    '--color-background-surface': ['#ffffff', '#1a1a19'],
-    '--color-background-body': ['#f7f6f3', '#0d0d0d'],
+    '--color-background-surface': ['#ffffff', 'var(--card)'],
+    '--color-background-body': ['#f7f6f3', 'var(--background)'],
     '--color-overlay': ['#181c1fA6', '#101314CC'],
     '--color-overlay-hover': ['#24292D0D', '#E8F1F60D'],
     '--color-overlay-pressed': ['#24292D14', '#E8F1F61A'],
-    '--color-background-muted': ['#f1f0ec', '#262624'],
+    '--color-background-muted': ['#f1f0ec', 'var(--muted)'],
 
     // Text
-    '--color-text-primary': ['#111111', '#f5f5f2'],
-    '--color-text-secondary': ['#6b6a66', '#a3a29b'],
+    '--color-text-primary': ['#111111', 'var(--foreground)'],
+    '--color-text-secondary': ['#6b6a66', 'var(--muted-foreground)'],
     '--color-text-disabled': ['#a8b1bb', '#495056'],
-    '--color-text-accent': ['#24292D', '#E8F1F6'],
+    '--color-text-accent': ['#24292D', 'var(--primary)'],
     '--color-on-dark': '#E8F1F6',
     '--color-on-light': '#101314',
-    '--color-on-accent': ['#f3f6f8', '#101314'],
+    '--color-on-accent': ['#f3f6f8', 'var(--primary-foreground)'],
     '--color-on-success': '#101314',
     '--color-on-error': '#101314',
     '--color-on-warning': '#101314',
 
     // Icon
-    '--color-icon-accent': ['#24292D', '#E8F1F6'],
-    '--color-icon-primary': ['#111111', '#f5f5f2'],
-    '--color-icon-secondary': ['#6b6a66', '#a3a29b'],
+    '--color-icon-accent': ['#24292D', 'var(--primary)'],
+    '--color-icon-primary': ['#111111', 'var(--foreground)'],
+    '--color-icon-secondary': ['#6b6a66', 'var(--muted-foreground)'],
     '--color-icon-disabled': ['#a8b1bb', '#495056'],
 
     // Surface variants
-    '--color-background-card': ['#ffffff', '#1a1a19'],
-    '--color-background-popover': ['#ffffff', '#262624'],
-    '--color-background-inverted': ['#181c1f', '#E8F1F6'],
+    '--color-background-card': ['#ffffff', 'var(--card)'],
+    '--color-background-popover': ['#ffffff', 'var(--popover)'],
+    '--color-background-inverted': ['#181c1f', 'var(--foreground)'],
 
     // Status / Sentiment — dusty pastels matching the categorical
     // pattern. Used for status surfaces, destructive button bg, etc.
@@ -112,8 +110,8 @@ export const gothicTheme = defineTheme({
     // Border. The dashboard draws hairlines, not rules; light matches its
     // weight so the panel's internal dividers do not read heavier than the
     // card borders six pixels to their left.
-    '--color-border': ['#eaeaea', '#2c2c2a'],
-    '--color-border-emphasized': ['#d3d2cd', '#494944'],
+    '--color-border': ['#eaeaea', 'var(--border)'],
+    '--color-border-emphasized': ['#d3d2cd', 'var(--input)'],
 
     // Effects
     '--color-skeleton': ['#dfe6eb', '#495056'],
@@ -190,22 +188,13 @@ export const gothicTheme = defineTheme({
     '--color-icon-yellow': '#876515',
     '--color-text-yellow': '#6c5010',
 
-    // =========================================================================
-    // Radius — subtle rounding (original gothic)
-    //   --radius-none and --radius-full are always fixed and must never be
-    //   scaled by a theme (see defineTheme's radius config docs) — 0 and
-    //   9999px respectively, matching @astryxdesign/core's own defaults.
-    // =========================================================================
+    // Full circles are reserved for dots and avatars.
     '--radius-none': '0px',
-    '--radius-inner': '0.25rem',
-    '--radius-element': '0.5rem',
-    '--radius-container': '0.75rem',
-    '--radius-page': '1rem',
-    // The composer's own radius. Core defaults it to a 28px pill; the
-    // dashboard's inputs are 0.5rem, and the composer sits directly under a
-    // 0.5rem search field, so the pill would have been the loudest shape on
-    // the page for no reason.
-    '--radius-chat': '0.5rem',
+    '--radius-inner': 'var(--control-radius)',
+    '--radius-element': 'var(--control-radius)',
+    '--radius-container': 'var(--panel-radius)',
+    '--radius-page': 'var(--panel-radius)',
+    '--radius-chat': 'var(--panel-radius)',
     '--radius-full': '9999px',
 
     // =========================================================================
@@ -240,8 +229,7 @@ export const gothicTheme = defineTheme({
 
   components: {
     button: {
-      // Primary inherits default — light pill with dark text via
-      // --color-accent / --color-on-accent (matches the cream badge).
+      // Primary uses the shared accent and its foreground.
       // Secondary uses the dark-slate "neutral" badge treatment.
       'variant:secondary': {
         backgroundColor: 'var(--color-background-gray)',

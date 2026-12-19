@@ -115,7 +115,7 @@ function PlanComparison({ plans, activePlanId }: { plans: PlanSummary[]; activeP
                     <span className="inline-flex items-center gap-2">
                       {p.name}
                       {isCurrent ? (
-                        <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-normal text-emerald-400">
+                        <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-normal text-emerald-400">
                           current
                         </span>
                       ) : null}
@@ -306,7 +306,7 @@ export function PlanCard() {
               {plan?.name ?? billing.plan} plan
             </h2>
             {billing.founding ? (
-              <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-400">
+              <span className="rounded-md bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-400">
                 Founding member
               </span>
             ) : null}
