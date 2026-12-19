@@ -253,6 +253,19 @@ export function Landing({ onJoin, onLogin, onConnectKey }: LandingProps) {
             </button>
           </nav>
         </div>
+        <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 border-t border-[var(--border)] px-6 py-5 text-[12.5px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between 2xl:max-w-[88rem]">
+          <span>
+            Questions or billing help:{" "}
+            <a href={`mailto:${SITE.contact}`} className="transition-colors hover:text-foreground">
+              {SITE.contact}
+            </a>
+          </span>
+          <nav aria-label="Legal" className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <a href="/terms" className="transition-colors hover:text-foreground">Terms of Service</a>
+            <a href="/privacy" className="transition-colors hover:text-foreground">Privacy Policy</a>
+            <a href="/refund-policy" className="transition-colors hover:text-foreground">Refunds &amp; Cancellation</a>
+          </nav>
+        </div>
       </footer>
     </main>
   );

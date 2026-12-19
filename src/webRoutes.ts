@@ -17,6 +17,18 @@ export const DASHBOARD_PATHS = ["/", "/overview", "/graph", "/agents", "/usage",
 
 const dashboardPaths = new Set<string>(DASHBOARD_PATHS);
 
+/**
+ * The legal pages are plain HTML files in web/public (copied to web/dist at
+ * build), not tabs of the app, so a payment provider's reviewer or a crawler
+ * reads them without running the bundle. Each clean path is handed its file;
+ * the .html address keeps working through the static middleware.
+ */
+export const LEGAL_PAGES = {
+  "/terms": "terms.html",
+  "/privacy": "privacy.html",
+  "/refund-policy": "refund-policy.html",
+} as const;
+
 /** Whether a request path is one of the dashboard's own client-side routes. */
 export function isDashboardPath(pathname: string): boolean {
   return dashboardPaths.has(pathname);

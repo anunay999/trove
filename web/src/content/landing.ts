@@ -15,6 +15,7 @@ export const SITE = {
     "Trove gives Claude, ChatGPT, Cursor, Codex, and every AI tool you use one shared, reliable memory. Every fact links back to its source, and old decisions update cleanly without erasing history.",
   tagline: "Living memory for every agent you run.",
   github: "https://github.com/anunay999/trove",
+  contact: "a@mytrove.in",
   docs: "https://github.com/anunay999/trove/blob/main/docs/quickstart.md",
   connect: "claude mcp add --transport http trove https://mytrove.in/mcp",
 } as const;

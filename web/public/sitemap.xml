@@ -5,4 +5,19 @@
     <lastmod>2026-12-11</lastmod>
     <changefreq>weekly</changefreq>
   </url>
+  <url>
+    <loc>https://mytrove.in/terms</loc>
+    <lastmod>2026-12-19</lastmod>
+    <changefreq>yearly</changefreq>
+  </url>
+  <url>
+    <loc>https://mytrove.in/privacy</loc>
+    <lastmod>2026-12-19</lastmod>
+    <changefreq>yearly</changefreq>
+  </url>
+  <url>
+    <loc>https://mytrove.in/refund-policy</loc>
+    <lastmod>2026-12-19</lastmod>
+    <changefreq>yearly</changefreq>
+  </url>
 </urlset>

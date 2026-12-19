@@ -2,7 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DASHBOARD_PATHS, dashboardCacheControl, isDashboardPath } from "../src/webRoutes.js";
+import { existsSync } from "node:fs";
+import { DASHBOARD_PATHS, LEGAL_PAGES, dashboardCacheControl, isDashboardPath } from "../src/webRoutes.js";
 
 const read = (relative: string): string =>
   readFileSync(fileURLToPath(new URL(`../${relative}`, import.meta.url)), "utf8");
@@ -91,5 +92,21 @@ describe("web routes: the dashboard's own paths", () => {
       server.indexOf('app.use("/*", serveStatic({ root: "./web/dist" }))') < fallback,
       "static assets must be matched before the dashboard fallback",
     );
+  });
+});
+
+describe("web routes: legal pages", () => {
+  it("serves each policy from a file that exists, linked from the landing footer", () => {
+    const landing = read("web/src/pages/Landing.tsx");
+    for (const [path, file] of Object.entries(LEGAL_PAGES)) {
+      assert.ok(!isDashboardPath(path), `${path} must not be handed the dashboard`);
+      assert.ok(existsSync(fileURLToPath(new URL(`../web/public/${file}`, import.meta.url))), `web/public/${file} is missing`);
+      assert.ok(landing.includes(`href="${path}"`), `the landing footer does not link ${path}`);
+    }
+  });
+
+  it("registers the legal routes with the server", () => {
+    const server = read("src/server.ts");
+    assert.ok(server.includes("Object.entries(LEGAL_PAGES)"), "src/server.ts does not serve LEGAL_PAGES");
   });
 });
