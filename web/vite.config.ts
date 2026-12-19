@@ -10,6 +10,14 @@ export default defineConfig({
   // for the react plugin exactly as it found it.
   plugins: [stylex(), react(), tailwindcss(), seo()],
   build: {
+    // Hono serves these index files directly, including on a hard refresh.
+    rolldownOptions: {
+      input: {
+        app: path.resolve(import.meta.dirname, "index.html"),
+        docs: path.resolve(import.meta.dirname, "docs/index.html"),
+        api: path.resolve(import.meta.dirname, "api/index.html"),
+      },
+    },
     // Emit .map files for PostHog error tracking; production Docker builds and CI
     // run `posthog-cli sourcemap process --delete-after` to inject chunk IDs,
     // upload maps, and strip .map files + sourceMappingURL comments before serving.
