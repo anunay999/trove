@@ -259,7 +259,7 @@ export function ConnectAgentsGrid({
           type="button"
           onClick={handleOpenAgents}
           disabled={!onOpenAgents}
-          className="flex w-full items-center justify-between gap-3 rounded-[10px] border border-dashed border-border bg-background/40 px-3.5 py-4 text-left transition-colors hover:border-foreground/25 hover:bg-card disabled:cursor-default disabled:hover:border-border"
+          className="flex w-full items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-background/40 px-3.5 py-4 text-left transition-colors hover:border-foreground/25 hover:bg-card disabled:cursor-default disabled:hover:border-border"
         >
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">

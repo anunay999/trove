@@ -355,7 +355,7 @@ function ClerkUsersPanel({ selfClerkUserId }: { selfClerkUserId?: string }) {
                   </td>
                   <td className="px-4 py-3 text-[13px] capitalize">{user.role}</td>
                   <td className="px-4 py-3">
-                    <span className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.05em] ${STATUS_STYLE[user.status]}`}>
+                    <span className={`rounded-md px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.05em] ${STATUS_STYLE[user.status]}`}>
                       {user.status}
                     </span>
                   </td>

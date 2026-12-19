@@ -576,8 +576,8 @@ export function WritesChart({ stats }: { stats: Stats }) {
             >
               <defs>
                 <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#10b981" stopOpacity="0.24" />
-                  <stop offset="100%" stopColor="#10b981" stopOpacity="0.01" />
+                  <stop offset="0%" stopColor="var(--wch-em)" stopOpacity="0.24" />
+                  <stop offset="100%" stopColor="var(--wch-em)" stopOpacity="0.01" />
                 </linearGradient>
               </defs>
               <line

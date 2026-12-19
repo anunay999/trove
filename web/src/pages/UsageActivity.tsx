@@ -81,7 +81,7 @@ function ScopeSwitch({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(option)}
-            className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
               active
                 ? "bg-secondary text-foreground"
                 : "text-muted-foreground hover:text-foreground"
@@ -135,7 +135,7 @@ function CardShell({
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-[14px] border bg-card p-5">
+    <section className="rounded-lg border bg-card p-5">
       <div className="mb-4 flex items-baseline justify-between gap-3">
         <div className="flex min-w-0 items-baseline gap-2.5">
           <h2 className="text-[13.5px] font-medium text-foreground">{title}</h2>
@@ -165,7 +165,7 @@ function CompactQuotaCard({ billing }: { billing: Extract<BillingState, { enable
   ].filter((row): row is { label: string; used: number; max: number } => row !== null);
 
   return (
-    <section className="rounded-[14px] border bg-card p-5">
+    <section className="rounded-lg border bg-card p-5">
       <div className="flex items-baseline justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-[13.5px] font-medium text-foreground">Plan &amp; quotas</h2>
@@ -295,7 +295,7 @@ export function UsageActivity({
     const reviewCount = counts ? counts.contested + counts.superseded : 0;
 
     return [
-      { id: "active", label: "Active", count: activeCount, color: "#10b981", Icon: Zap },
+      { id: "active", label: "Active", count: activeCount, color: "var(--cta-bg)", Icon: Zap },
       { id: "steady", label: "Steady", count: steadyCount, color: "#38bdf8", Icon: CircleCheck },
       { id: "stale", label: "Stale", count: staleCount, color: "#e3a15f", Icon: Clock },
       { id: "needs_review", label: "Needs review", count: reviewCount, color: "#fb7185", Icon: AlertCircle },
@@ -434,13 +434,13 @@ export function UsageActivity({
               eventsPerDay={stats.eventsPerDay}
             />
           ) : (
-            <Skeleton className="h-72 w-full rounded-[14px]" />
+            <Skeleton className="h-72 w-full rounded-lg" />
           )}
 
           {stats ? (
             <StandingActivityCalendar eventsPerDay={stats.eventsPerDay} />
           ) : (
-            <Skeleton className="h-64 w-full rounded-[14px]" />
+            <Skeleton className="h-64 w-full rounded-lg" />
           )}
 
           <CardShell
@@ -468,7 +468,7 @@ export function UsageActivity({
               items={compositionItems}
             />
           ) : (
-            <Skeleton className="h-40 w-full rounded-[14px]" />
+            <Skeleton className="h-40 w-full rounded-lg" />
           )}
 
           {stats ? (
@@ -480,7 +480,7 @@ export function UsageActivity({
               slices={healthSlices}
             />
           ) : (
-            <Skeleton className="h-96 w-full rounded-[14px]" />
+            <Skeleton className="h-96 w-full rounded-lg" />
           )}
 
           {topActions.length > 0 ? (

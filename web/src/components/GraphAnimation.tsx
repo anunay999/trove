@@ -11,8 +11,7 @@ type Particle = {
 
 /**
  * Ambient force-graph animation: drifting nodes, proximity edges.
- * Used behind the login drawer and the landing hero. Pure canvas —
- * transform/opacity only, honors prefers-reduced-motion.
+ * Used behind the login drawer and waitlist. Honors prefers-reduced-motion.
  */
 export function GraphAnimation({ dark, density = 42, className }: {
   dark: boolean;
@@ -48,8 +47,9 @@ export function GraphAnimation({ dark, density = 42, className }: {
       hue: index % 9 === 0 ? "accent" : "ink",
     }));
 
-    const ink = dark ? "220, 214, 204" : "47, 52, 55";
-    const accent = dark ? "196, 154, 108" : "154, 106, 60";
+    const styles = getComputedStyle(canvas);
+    const ink = styles.getPropertyValue("--foreground").trim();
+    const accent = styles.getPropertyValue("--cta-bg").trim();
     const linkDistance = 130 * dpr;
 
     const draw = () => {
@@ -63,6 +63,7 @@ export function GraphAnimation({ dark, density = 42, className }: {
       }
 
       context.lineWidth = 0.6 * dpr;
+      context.strokeStyle = ink;
       for (let i = 0; i < particles.length; i += 1) {
         for (let j = i + 1; j < particles.length; j += 1) {
           const a = particles[i];
@@ -71,8 +72,7 @@ export function GraphAnimation({ dark, density = 42, className }: {
           const dy = a.y - b.y;
           const dist = Math.hypot(dx, dy);
           if (dist < linkDistance) {
-            const alpha = (1 - dist / linkDistance) * 0.22;
-            context.strokeStyle = `rgba(${ink}, ${alpha})`;
+            context.globalAlpha = (1 - dist / linkDistance) * 0.22;
             context.beginPath();
             context.moveTo(a.x, a.y);
             context.lineTo(b.x, b.y);
@@ -82,7 +82,8 @@ export function GraphAnimation({ dark, density = 42, className }: {
       }
 
       for (const p of particles) {
-        context.fillStyle = p.hue === "accent" ? `rgba(${accent}, 0.75)` : `rgba(${ink}, 0.45)`;
+        context.fillStyle = p.hue === "accent" ? accent : ink;
+        context.globalAlpha = p.hue === "accent" ? 0.75 : 0.45;
         context.beginPath();
         context.arc(p.x, p.y, p.r, 0, Math.PI * 2);
         context.fill();

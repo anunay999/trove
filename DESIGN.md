@@ -2,29 +2,27 @@
 
 ## Overview
 
-Trove is long-term memory for coding agents. The interface has one job: make it obvious that every fact has a source, and that nothing true is overwritten. The look is dark, quiet and precise. Emerald marks what is live and current. Amber marks what was replaced. Everything else stays neutral, so those two colours always mean something.
+Trove helps developers see what their AI apps retrieved and how those facts changed. The homepage shows one lookup with its sources. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
 
-- **Landing** (`web/src/pages/Landing.tsx`): persuade. A near-black page with a single emerald call to action and a live hero animation.
-- **Dashboard** (`web/src/App.tsx` and `web/src/pages/*`): operate. Dark only; there is no light theme.
+## Colors and corners
 
-## Colors
+The dark dashboard (`.dark`) and homepage (`.landing-shell`) share tokens in `web/src/index.css`. The docs and API guides keep their light and dark modes.
 
-Tokens live in `web/src/index.css`. The landing sets its own values on `.landing-shell` and `.landing-chrome`; the dashboard uses `.dark`, which is always on.
+| Token | Dark value | Use |
+|---|---|---|
+| `--background` | `#000000` | Page |
+| `--card` | `#0b0b0b` | Panels and popovers |
+| `--muted` | `#161616` | Secondary surfaces |
+| `--foreground` | `#ffffff` | Text and headings |
+| `--muted-foreground` | `#c2c2c2` | Secondary text and metadata |
+| `--border` | `#282828` | Dividers and panel edges |
+| `--input` | `#383838` | Input borders |
+| `--primary` | `#00f5a0` | Primary actions, focus and active states |
+| `--primary-foreground` | `#000000` | Text and icons on green |
 
-| Role | Landing | Dashboard | Use |
-|---|---|---|---|
-| Ground | `#08090c` | `#0d0d0d` | Page background |
-| Panel | `#0e1116` | `#1a1a19` | Cards, bars, popovers |
-| Ink | `#ecebe5` | `#f5f5f2` | Text, headings |
-| Muted | `#8e939b` | `#a3a29b` | Secondary text, metadata |
-| Hairline | `#1d222b` | `#2c2c2a` | Borders, dividers |
-| Signal (emerald) | `#10b981` | `--cta-bg` | Call to action, live memory, focus, active state, citations |
-| Replaced (amber) | `#e3a15f` | `--signal` | Superseded facts, history |
+Use `--control-radius` (2px at the default text size) for buttons, badges and fields. Use `--panel-radius` (3px) for cards and dialogs. Keep dots and avatars circular.
 
-Rules:
-- Emerald is for "live" and "act here". Don't use it as decoration.
-- Amber is only for superseded or replaced. A struck-through title in muted ink plus an amber dot or note.
-- Graph node colours come from `typeColor()` in `web/src/lib/viz.ts`; chat retrieval states use `highlightInk()` in `web/src/lib/graphChatState.ts`.
+On the homepage, `--signal` highlights the current value in green. In the dashboard it stays amber for edits and items needing review. Graph node colors come from `typeColor()` in `web/src/lib/viz.ts`. Chat retrieval states use `highlightInk()` in `web/src/lib/graphChatState.ts`.
 
 ## Typography
 
@@ -34,16 +32,17 @@ Rules:
 
 ## Components
 
-- **Bencho blocks** (`web/src/components/bencho/`), restated in Trove tokens: Copy field (`CopyCommand`), FAQ accordion (`Faq`), Tick and Glint sounds (`sounds.ts`, silent under reduced motion).
-- **As of** (`web/src/components/landing/AsOf.tsx`): the landing hero, adapted from Bencho's time scrubber, reply versions and cited answer. An agent asks a question; drag (or fling) the day ruler and the answer changes to whatever was true that day, with its source, and the replaced answer named in amber as "kept in history". Play walks from the first fact to today; arrows switch between three questions. Days after today are a hatched band. Hard edges (4 to 6px radii), hairlines, mono uppercase only for labels, dates and counts.
-- **Graph modes** (`web/src/pages/GraphView.tsx`): a sliding Graph / Rings / 3D switch. **Rings** (`web/src/components/Rings.tsx`) is a radial tree around one note, adapted from Bencho's network graph. It is also a dial, after Bencho's route-covered: drag anywhere to turn it (a fling coasts), press a note to bring it round to the top and light its path home, press it again to centre on it. A bottom bar steps or plays a tour of the first ring, one leg per note.
-- **Ask the graph** (`web/src/components/GraphChat.tsx`, `chat.css`): Bencho AI chat input, Thinking trace and Cited answer. Citation chips are numbered in order of first appearance. Hovering one lifts a card and lights the node.
+- **Recall example** (`web/src/components/landing/ReceiptExample.tsx`) shows the policy at lookup and the current policy. Both views share a grid cell so opening the sources keeps the example the same height.
+- **Dashboard charts** (`web/src/components/bencho/`) use shared dark surfaces and retain distinct colors for data categories.
+- **Rings** (`web/src/components/Rings.tsx`) places the selected memory at the center of a radial tree. Drag to turn the dial or use the controls to step through the first ring.
+- **Ask the graph** (`web/src/components/GraphChat.tsx`) numbers citations in order of first appearance. Hovering a citation shows its source and points to the node.
+- **Theme adapters** live in `web/src/themes/`. Update `gothicTheme.ts` for graph chat and run `npm --prefix web run astryx:theme` to rebuild its generated files. The Clerk appearance in `clerk.ts` reads the resolved dashboard tokens.
 
 ## Motion
 
 - Easing: `cubic-bezier(0.22, 1, 0.36, 1)` for anything that settles; linear only for progress fills and shimmer.
 - Durations: 150 to 250ms for state, 400 to 900ms for arrivals.
-- Every animation has a reduced-motion path: the hero jumps instead of springing and Play lands on today, the dial snaps instead of turning, the Rings flow and halo stop, the chat drops its blur-in.
+- Respect reduced motion. Disable pointer lighting on the homepage, snap the dial into place and skip the chat blur.
 
 ## Copy
 

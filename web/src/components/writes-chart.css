@@ -4,7 +4,7 @@
  */
 
 .wch {
-  --wch-em: var(--cta-bg, #10b981);
+  --wch-em: var(--cta-bg);
   --wch-src: color-mix(in srgb, var(--muted-foreground) 72%, var(--card));
   --wch-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --wch-pop: cubic-bezier(0.24, 1.34, 0.38, 1);
@@ -19,7 +19,7 @@
   position: relative;
   display: inline-grid;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   border: 1px solid var(--border);
   background: var(--background);
 }
@@ -37,7 +37,7 @@
   top: 2px;
   bottom: 2px;
   left: 2px;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   background: var(--secondary);
   border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
   transition: transform 280ms var(--wch-pop);
@@ -56,7 +56,7 @@
   font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   transition: color 160ms ease;
 }
 
@@ -206,7 +206,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--panel-radius);
   background: var(--card);
   border: 1px solid var(--border);
   box-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.72);
@@ -272,7 +272,7 @@
 
 .vit-seg {
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--control-radius);
   border: 0;
   padding: 0;
   cursor: pointer;

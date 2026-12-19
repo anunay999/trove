@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { OrganizationSwitcher, useOrganization, useOrganizationList } from "@clerk/clerk-react";
-import { dark as clerkDark } from "@clerk/themes";
+import { clerkDark } from "@/themes/clerk";
 import { getRuntimeConfig } from "@/lib/runtimeConfig";
 
 /**
