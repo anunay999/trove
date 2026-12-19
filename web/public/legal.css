@@ -1,0 +1,47 @@
+/* Shared styles for the static legal pages (/terms, /privacy, /refund-policy).
+   Plain HTML on purpose: a reviewer or crawler reads them without running the app. */
+:root {
+  color-scheme: dark;
+  --bg: #06070a;
+  --fg: #f2f1ec;
+  --muted: #8e939b;
+  --border: #1d222b;
+  --card: #0d1016;
+  --signal: #10b981;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0;
+  color: var(--fg);
+  font: 15.5px/1.7 "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px; }
+a:hover { text-decoration-color: currentColor; }
+header, footer, main { width: 100%; max-width: 46rem; margin: 0 auto; padding: 0 24px; }
+header { display: flex; align-items: center; justify-content: space-between; padding-top: 28px; padding-bottom: 28px; border-bottom: 1px solid var(--border); max-width: none; }
+header .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; text-decoration: none; letter-spacing: -0.01em; }
+header .brand img { width: 18px; height: 18px; }
+header nav { display: flex; gap: 20px; font-size: 13.5px; }
+header nav a { color: var(--muted); text-decoration: none; }
+header nav a:hover, header nav a[aria-current="page"] { color: var(--fg); }
+main { padding-top: 56px; padding-bottom: 72px; }
+.eyebrow { font: 12px/1 "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--signal); letter-spacing: 0.06em; text-transform: uppercase; margin: 0 0 14px; }
+h1 { font-size: clamp(2rem, 5vw, 2.8rem); line-height: 1.05; letter-spacing: -0.035em; font-weight: 500; margin: 0 0 12px; }
+.updated { color: var(--muted); font-size: 13.5px; margin: 0 0 36px; }
+.summary { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 22px; margin: 0 0 40px; }
+.summary p { margin: 0 0 8px; font-weight: 500; }
+.summary ul { margin: 0; padding-left: 20px; color: var(--muted); }
+h2 { font-size: 1.15rem; letter-spacing: -0.015em; font-weight: 600; margin: 40px 0 10px; }
+h3 { font-size: 1rem; font-weight: 600; margin: 24px 0 6px; }
+p, li { color: #c9cbcf; }
+ul, ol { padding-left: 22px; }
+li { margin: 4px 0; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 12px 0; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+footer { border-top: 1px solid var(--border); padding-top: 24px; padding-bottom: 32px; display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; font-size: 13px; color: var(--muted); max-width: none; }
+footer nav { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+footer a { color: var(--muted); text-decoration: none; }
+footer a:hover { color: var(--fg); }

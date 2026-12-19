@@ -180,7 +180,7 @@ import {
 } from "./loops.js";
 import { createWeeklyDigestTicker } from "./weeklyDigest.js";
 import { RateLimitError, RateLimiter, clientIpFromHeaders, type RateLimitBucket } from "./rateLimit.js";
-import { DASHBOARD_PATHS, dashboardCacheControl } from "./webRoutes.js";
+import { DASHBOARD_PATHS, LEGAL_PAGES, dashboardCacheControl } from "./webRoutes.js";
 import { Lifecycle, lifecycleConfigFromEnv } from "./lifecycle.js";
 import { runLifecycleDailyPass, startLifecycleDaily } from "./lifecycleDaily.js";
 import { createClerkClient } from "@clerk/backend";
@@ -2453,6 +2453,9 @@ app.use("/*", serveStatic({ root: "./web/dist" }));
 // feeds, so this can only ever answer for a path nothing else claimed.
 for (const path of DASHBOARD_PATHS) {
   app.get(path, serveStatic({ path: "./web/dist/index.html" }));
+}
+for (const [path, file] of Object.entries(LEGAL_PAGES)) {
+  app.get(path, serveStatic({ path: `./web/dist/${file}` }));
 }
 
   return app;

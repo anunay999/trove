@@ -81,8 +81,10 @@ function fallback(): string {
       .map((r) => `<tr><th>${esc(r.label)}</th><td>${esc(r.trove)}</td><td>${esc(r.supermemory)}</td><td>${esc(r.mem0)}</td></tr>`)
       .join("")}</tbody></table>`,
     `<h2>Questions, answered</h2>${FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}`,
+    `<h2>Pricing</h2><ul>${li("Free: US$0, with usage limits.")}${li("Pro: US$15 per month, or US$144 per year. Renews automatically until cancelled; tax calculated at checkout.")}${li("Founding members: Pro free until 31 March 2027, then US$10 per month.")}</ul>`,
     `<h2>Connect Claude Code</h2><pre><code>${esc(SITE.connect)}</code></pre>`,
     `<ul>${li(`<a href="${SITE.github}">Source code on GitHub</a>`)}${li(`<a href="${SITE.docs}">Quickstart</a>`)}${li(`<a href="/llms.txt">llms.txt</a>`)}</ul>`,
+    `<p><a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Policy</a> · <a href="/refund-policy">Refund and Cancellation Policy</a> · Contact: <a href="mailto:${SITE.contact}">${SITE.contact}</a></p>`,
     `</main>`,
   ].join("");
 }
