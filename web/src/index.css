@@ -215,39 +215,110 @@ html {
   scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
 }
 
-/*
- * Dark is the brand, so the landing carries the dark token set in its own scope
- * rather than depending on `html.dark`. A visitor whose OS is set to light still
- * gets the intended page; the dashboard keeps honouring the toggle.
- */
-.landing-shell,
-.landing-chrome {
-  --background: #06070a;
-  --foreground: #f2f1ec;
-  --card: #0d1016;
-  --card-foreground: #f2f1ec;
-  --muted: #141922;
-  --muted-foreground: #8e939b;
-  --border: #1d222b;
-  --input: #1d222b;
-  --ring: #10b981;
-  --signal: #10b981;
-  --signal-strong: #a7f3d0;
-  --secondary: #141922;
-  --cta-bg: #10b981;
-  --cta-fg: #06070a;
-  /* emerald carries live state; amber marks superseded history */
-  --glacier: #10b981;
-  --ice-deep: #000000;
-  --ash: #e3a15f;
+/* The public site has its own palette. Dashboard and graph tokens stay local to the app. */
+.landing-shell {
+  --background: #000;
+  --foreground: #fff;
+  --card: #0b0b0b;
+  --muted: #161616;
+  --muted-foreground: #c2c2c2;
+  --border: #282828;
+  --input: #383838;
+  --primary: #00f5a0;
+  --primary-foreground: #000;
+  --signal: var(--primary);
+  --signal-strong: #b6ffe1;
+  --ring: var(--primary);
+  --radius: 0.1875rem;
+  --site-gutter: clamp(1rem, 5vw, 5rem);
+  --site-button-radius: 0.125rem;
+  --site-width: 72rem;
+  --site-title: clamp(2.125rem, 4.85vw, 4.0625rem);
+  --site-space: clamp(4rem, 9vw, 8.75rem);
+  --light-size: 18rem;
   color-scheme: dark;
-
+  isolation: isolate;
+  min-height: 100vh;
+  background: var(--background);
   color: var(--foreground);
 }
-
-.landing-shell {
-  isolation: isolate;
-  background: var(--background);
+.landing-shell [data-slot="button"], .landing-shell .rounded-md { border-radius: var(--site-button-radius); }
+.site-hero header > section { position: relative; }
+.site-hero [role="status"] { position: absolute; inset-block-start: calc(100% + 0.375rem); inset-inline-start: 0; }
+.landing-shell .site-width {
+  width: min(var(--site-width), 100% - 2 * var(--site-gutter));
+  margin-inline: auto;
+}
+.landing-shell .site-heading {
+  @apply text-3xl font-medium tracking-tight;
+}
+.landing-shell .site-link {
+  @apply py-3 text-muted-foreground;
+}
+.landing-shell :is(.site-link,footer a):is(:hover,[aria-current]) {
+  color: var(--primary);
+}
+.landing-shell button { cursor: pointer; }
+.site-hero {
+  padding-block: var(--site-space);
+}
+@media (width >= 64rem) {
+  .landing-shell { --site-gutter: 6.25vw; }
+  .site-hero .receipt { margin-inline-start: 2rem; }
+}
+.site-hero h1 {
+  max-width: 15ch;
+  font-size: var(--site-title);
+  line-height: 1.07;
+}
+.site-hero .receipt::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: -30% -22%;
+  z-index: -1;
+  mask-image: radial-gradient(ellipse, black 27%, transparent 73%);
+  background:
+    radial-gradient(ellipse at 65% 40%, color-mix(in srgb, var(--primary) 8%, transparent), transparent 66%),
+    radial-gradient(color-mix(in srgb, var(--primary) 22%, transparent) 0.055rem, transparent 0.065rem) center/1.0625rem 1.0625rem;
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .site-hero::before {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    z-index: -1;
+    width: calc(2 * var(--light-size));
+    aspect-ratio: 1;
+    inset: calc(-1 * var(--light-size)) auto auto calc(-1 * var(--light-size));
+    transform: translate3d(var(--light-x, 0), var(--light-y, 0), 0);
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--primary) 10%, transparent), transparent);
+    opacity: 0;
+    transition: opacity 300ms ease;
+  }
+  .site-hero[data-lit]::before { opacity: 1; }
+}
+@media (width < 54rem) {
+  .site-hero {
+    --site-space: 2.5rem;
+    --site-title: clamp(2.125rem, 10.8vw, 3.25rem);
+  }
+  .site-hero .site-width { max-width: 36rem; }
+}
+@media (prefers-color-scheme: light) {
+  .landing-shell.site-guide {
+    --background: #fff;
+    --foreground: #000;
+    --card: #fcfcfc;
+    --muted: #f2f2f2;
+    --muted-foreground: #484848;
+    --border: #dedede;
+    --input: #ccc;
+    --primary: #000;
+    --primary-foreground: #fff;
+    --signal-strong: #969696;
+    color-scheme: light;
+  }
 }
 
 /* Tabular numerals anywhere the landing shows counts or timestamps. */
@@ -318,3 +389,11 @@ html {
   background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--foreground) 7%, transparent) 1px, transparent 0);
   background-size: 22px 22px;
 }
+
+/* Shared reading rhythm for both public guides. */
+.guide-copy h1 { @apply text-3xl font-medium tracking-tight lg:text-4xl; }
+.guide-copy h2 { @apply text-lg font-medium tracking-tight; }
+.guide-copy > h2 { @apply mt-8; }
+.guide-copy p:not(:first-child) { @apply max-w-prose text-pretty leading-relaxed text-muted-foreground; }
+.guide-copy a:not([data-slot]) { @apply inline-block text-primary underline underline-offset-4; }
+.guide-copy code { @apply rounded-md bg-muted px-1 font-mono text-sm text-foreground; }

@@ -2,13 +2,11 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNod
 import { AuthenticateWithRedirectCallback } from "@clerk/clerk-react";
 import { GITHUB_PATH } from "@/lib/brandIcons";
 import { clearLayout, layoutOwnerKey } from "@/lib/graphLayoutCache";
-import { getRuntimeConfig, isMarketingFrontDoor } from "@/lib/runtimeConfig";
+import { getRuntimeConfig } from "@/lib/runtimeConfig";
 import { defaultSignedOutView, type SignedOutView } from "@/lib/signedOutView";
 import { Overview } from "@/pages/Overview";
-// The force-graph library is the biggest thing we ship. Split it out so the
-// landing, which most visitors never scroll past, doesn't download the explorer.
+// Only load the force-graph library when a visitor opens the explorer.
 const GraphView = lazy(() => import("@/pages/GraphView").then((m) => ({ default: m.GraphView })));
-import { Landing } from "@/pages/Landing";
 import { Agents } from "@/pages/Agents";
 import { UsageActivity } from "@/pages/UsageActivity";
 import { Settings, type SettingsSection } from "@/pages/Settings";
@@ -106,19 +104,9 @@ function nodeIdFromSearch(search: string): string | null {
   return raw ? raw : null;
 }
 
-function goToApp(hash = "") {
-  const host = window.location.hostname.replace(/^www\./, "");
-  const port = window.location.port ? `:${window.location.port}` : "";
-  window.location.assign(`${window.location.protocol}//app.${host}${port}/${hash}`);
-}
-
 export default function App() {
   const config = getRuntimeConfig();
   const clerkEnabled = !!config.clerkPublishableKey;
-  // On hosted SaaS, app.<domain> is the product and the bare marketing domain is
-  // the front door. Self-hosted deployments skip the landing page completely and
-  // open the Trove app (or Clerk sign-in) directly on their own host.
-  const isFrontDoor = isMarketingFrontDoor(config, window.location.hostname);
   const [tab, setTab] = useState<Tab>(() => tabFromPath(window.location.pathname));
   // The app is dark only; components still take `dark` so their palettes stay explicit.
   const dark = true;
@@ -387,7 +375,6 @@ export default function App() {
 
   const dashboardReady = !error && (signedIn ? !isWaitlisted : tokenMode || authDisabled);
   const clerkSettling = clerkEnabled && !clerkLoaded;
-  const showLanding = isFrontDoor;
   // Without Clerk the key form is the default view, so wait for /v1/me first:
   // a server with auth off needs no key, and the form must not flash at it.
   const showConnect = !signedIn && !dashboardReady && signedOutView === "connect" && (clerkEnabled || authProbed);
@@ -396,7 +383,7 @@ export default function App() {
   // dashboard branches below — those read `stats` and would render an empty
   // shell. A 401 from an unauthenticated load lands here too, which is why the
   // connect form no longer special-cases it.
-  const showSignIn = !signedIn && !dashboardReady && !showLanding && !showConnect && clerkEnabled;
+  const showSignIn = !signedIn && !dashboardReady && !showConnect && clerkEnabled;
 
   const disconnectKey = useCallback(() => {
     window.localStorage.removeItem("trove_token");
@@ -428,7 +415,7 @@ export default function App() {
     ? allTabs.filter((candidate) => !isSettingsTab(candidate))
     : allTabs;
   const activeTab: Tab = tabs.includes(tab) ? tab : "overview";
-  const accountMenu = clerkEnabled && !isFrontDoor && signedIn;
+  const accountMenu = clerkEnabled && signedIn;
   // Primary header destinations: Overview, Graph, Agents, Usage, plus Settings (Clerk accounts)
   // or Admin directly (token-mode / local-dev admins without Clerk).
   const navTabs: Array<{ id: Tab; label: string; active: boolean }> = [
@@ -577,19 +564,14 @@ export default function App() {
   }, [activeTab, dashboardReady, navigationSettled]);
 
   const openLogin = useCallback(() => {
-    if (isFrontDoor) return goToApp("#login");
     setDrawer({ open: true, mode: "sign-in" });
-  }, [isFrontDoor]);
-  const openSignUp = useCallback((email?: string) => {
-    if (isFrontDoor) return goToApp(`#signup${email ? `?email=${encodeURIComponent(email)}` : ""}`);
-    setDrawer({ open: true, mode: "sign-up", email });
-  }, [isFrontDoor]);
+  }, []);
 
   // Arriving from the front door (or via deep hash on a self-hosted instance):
   // open the drawer the visitor asked for, once Clerk is ready to render it.
   // Already signed in? The hash is stale; drop it.
   useEffect(() => {
-    if (isFrontDoor || !clerkLoaded) return;
+    if (!clerkLoaded) return;
     const hash = window.location.hash;
     if (!hash.startsWith("#login") && !hash.startsWith("#signup") && !hash.startsWith("#connect")) return;
     if (!signedIn) {
@@ -600,16 +582,10 @@ export default function App() {
       } else setSignedOutView("connect");
     }
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
-  }, [isFrontDoor, clerkLoaded, signedIn]);
+  }, [clerkLoaded, signedIn]);
 
   return (
-    // The landing is always dark. The night tokens go on the shell, not just the
-    // header: the header is 90% opaque, so a light body showed through as a grey bar.
-    <div
-      className={`${showLanding ? "landing-chrome bg-background" : ""} ${
-        activeTab === "graph" && dashboardReady ? "flex h-dvh flex-col overflow-hidden" : "flex min-h-screen flex-col"
-      }`}
-    >
+    <div className={activeTab === "graph" && dashboardReady ? "flex h-dvh flex-col overflow-hidden" : "flex min-h-screen flex-col"}>
       <header className="sticky top-0 z-20 shrink-0 border-b bg-background/95 backdrop-blur-sm">
         {/* Three regions, and the outer two carry the centring. The tabs used to
             take `flex-1` and start at their own left edge, which pinned them
@@ -624,34 +600,12 @@ export default function App() {
             full width, bled to the edges so it scrolls past the padding). From
             sm it sits back inline and absorbs any remaining squeeze by
             scrolling, so the document never gets a horizontal scrollbar. */}
-        <div
-          className={`flex min-h-14 w-full flex-wrap items-center gap-x-6 gap-y-2 px-6 py-2 sm:flex-nowrap sm:py-0 ${
-            /* The app bar spans the window. Centring the tabs was only half the
-               problem: the row itself sat in a max-w-7xl container, so on a wide
-               screen the wordmark and the account both stopped short of the
-               corners by whatever gutter the container left — about 180px at
-               2000px wide — and read as floating rather than anchored. The
-               canvas underneath is already full-bleed, which made it obvious.
-
-               The landing keeps the container: it is a marketing page whose
-               content is measured to a column, and a header wider than the page
-               it heads would be the same mistake in the other direction. */
-            showLanding ? "mx-auto max-w-7xl 2xl:max-w-[88rem]" : ""
-          }`}
-        >
+        <div className="flex min-h-14 w-full flex-wrap items-center gap-x-6 gap-y-2 px-6 py-2 sm:flex-nowrap sm:py-0">
           <div className="flex min-w-0 shrink-0 items-center gap-3 sm:flex-1">
             <a href="/" className="flex shrink-0 items-center gap-2 font-display text-[19px] font-medium tracking-[-0.03em]">
               <img src="/favicon.svg?v=3" alt="" className="size-5" />
               Trove
             </a>
-            {showLanding ? (
-              <nav aria-label="Sections" className="ml-6 hidden items-center gap-6 text-[13px] text-muted-foreground md:flex">
-                <a href="#features" className="transition-colors hover:text-foreground">Features</a>
-                <a href="#compare" className="transition-colors hover:text-foreground">Compare</a>
-                <a href="#pricing" className="transition-colors hover:text-foreground">Pricing</a>
-                <a href="#faq" className="transition-colors hover:text-foreground">FAQ</a>
-              </nav>
-            ) : null}
             {accountMenu && dashboardReady && !impersonating ? (
               <TeamSwitcher
                 dark={dark}
@@ -659,7 +613,7 @@ export default function App() {
                 allowOrgCreation={config.allowOrgCreation}
               />
             ) : null}
-            {dashboardReady && !showLanding && !impersonating ? (
+            {dashboardReady && !impersonating ? (
               <GraphSpaceSwitcher
                 canManageOrgs={canManageOrgs}
                 pinnedSpaceSlug={pinnedSpaceSlug}
@@ -669,7 +623,7 @@ export default function App() {
               />
             ) : null}
           </div>
-          {dashboardReady && !showLanding && (
+          {dashboardReady && (
             <nav className="order-last -mx-6 flex w-[calc(100%+3rem)] items-center gap-1 overflow-x-auto px-6 py-1 [scrollbar-width:none] sm:order-none sm:mx-0 sm:w-auto sm:min-w-0 sm:shrink sm:justify-center sm:px-0 [&::-webkit-scrollbar]:hidden">
               {navTabs.map((candidate) => (
                 <button
@@ -694,7 +648,7 @@ export default function App() {
             </nav>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3 sm:flex-1 sm:justify-end">
-            {dashboardReady && !showLanding && (activeTab === "overview" || activeTab === "graph" || activeTab === "usage") && (
+            {dashboardReady && (activeTab === "overview" || activeTab === "graph" || activeTab === "usage") && (
               <button
                 type="button"
                 onClick={() => void load()}
@@ -727,26 +681,7 @@ export default function App() {
             {showClerkAdmin && identity && dashboardReady && (
               <UserSwitcher self={identity} impersonating={impersonating} />
             )}
-            {/* The front door has no session of its own to show: Log in always goes to the app. */}
-            {clerkEnabled && isFrontDoor && (
-              <>
-                <button
-                  type="button"
-                  onClick={openLogin}
-                  className="h-8 rounded-[7px] border border-[var(--input)] bg-[var(--card)] px-3.5 text-[13px] font-medium text-foreground transition-[border-color,transform] hover:border-[var(--glacier)] active:scale-[0.98]"
-                >
-                  Log in
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openSignUp()}
-                  className="hidden h-8 rounded-[7px] bg-[var(--cta-bg)] px-3.5 text-[13px] font-semibold text-[var(--cta-fg)] transition-[opacity,transform] hover:opacity-90 active:scale-[0.98] sm:inline-flex sm:items-center"
-                >
-                  Start free
-                </button>
-              </>
-            )}
-            {clerkEnabled && !isFrontDoor && <AuthControls onOpenLogin={openLogin} onSessionChange={onSessionChange} dark={dark} menu={accountMenu ? accountMenuItems : []} />}
+            {clerkEnabled && <AuthControls onOpenLogin={openLogin} onSessionChange={onSessionChange} dark={dark} menu={accountMenu ? accountMenuItems : []} />}
           </div>
         </div>
       </header>
@@ -770,7 +705,7 @@ export default function App() {
         </div>
       )}
 
-      {dashboardReady && !showLanding && !impersonating && hasAccountSettings && config.billingEnabled && (
+      {dashboardReady && !impersonating && hasAccountSettings && config.billingEnabled && (
         <QuotaBanner
           enabled={true}
           onOpenUsage={() => selectTab("usage")}
@@ -778,9 +713,7 @@ export default function App() {
         />
       )}
 
-      {showLanding ? (
-        <Landing onJoin={(email) => openSignUp(email)} onLogin={openLogin} onConnectKey={() => goToApp("#connect")} />
-      ) : clerkSettling ? (
+      {clerkSettling ? (
         <div className="flex flex-1 items-center justify-center">
           <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">Loading…</p>
         </div>
