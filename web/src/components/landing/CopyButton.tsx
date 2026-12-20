@@ -18,7 +18,7 @@ export function CopyButton({ text = SETUP_PROMPT }: { text?: string }) {
       <button
         type="button"
         onClick={async () => setResult({ copied: await copyPlainText(text) })}
-        className="inline-flex min-h-11 items-center justify-center gap-2 font-medium hover:text-primary"
+        className={`inline-flex min-h-11 items-center gap-2 font-medium hover:text-primary ${setup ? "min-w-36 justify-start" : "justify-center"}`}
         aria-live="polite"
       >
         {result?.copied ? <Check className="size-4 text-primary" aria-hidden /> : <Copy className="size-4" aria-hidden />}

@@ -2,9 +2,9 @@
 export const SITE = {
   url: "https://mytrove.in/",
   name: "Trove",
-  tagline: "Agent memory you can debug.",
-  title: "Trove - Agent memory you can debug",
-  description: "When an answer looks wrong, use Trove's API to see which facts your app retrieved and what changed since.",
+  tagline: "Give your agents facts you can trace.",
+  title: "Trove - Give your agents facts you can trace",
+  description: "Turn documents and conversations into shared knowledge. See which facts your app retrieved, open their sources and check what changed.",
   github: "https://github.com/anunay999/trove",
   contact: "a@mytrove.in",
   docs: "/docs/",
@@ -18,34 +18,38 @@ export const SETUP_PROMPT =
   "Ask before changing global settings or adding a startup reminder. Do not upload code or chats.";
 
 export const DEFINITION =
-  "Trove is an open-source memory API and MCP server. Save facts with their sources, keep a receipt when your app retrieves them, and inspect earlier versions when a fact changes.";
+  "Trove is an open-source API and MCP server for saving, retrieving and tracing the facts your agents use.";
 
 export const STEPS = [
   {
-    title: "Save a fact and its source",
-    body: "Link the 30-day refund window to the exact line in your terms.",
+    title: "Bring in your sources",
+    body: "Import a document or send conversation history. Link a fact to the exact words that support it.",
   },
   {
-    title: "Keep the receipt",
-    body: "When your app looks up the policy, log the receipt ID with the support request.",
+    title: "Set the rules",
+    body: "Require citations for important claims. Update a policy without losing the previous version.",
   },
   {
-    title: "Check what changed",
-    body: "Compare the policy your app retrieved with the 14-day rule on file today.",
+    title: "Retrieve the right context",
+    body: "Filter by customer or project and fit the results into your app's token budget.",
+  },
+  {
+    title: "Trace a lookup",
+    body: "Save the receipt ID with each request. Reopen it to see what changed and flag misleading results.",
   },
 ] as const;
 
 export const FAQ = [
   {
-    q: "Can I start for free?",
-    a: "Yes. Start without a card and upgrade if you need more room.",
+    q: "What does a lookup receipt prove?",
+    a: "A receipt records the notes Trove returned and their available revision IDs. You can check for edits and replacements. Your app's logs show what reached the model and what it said.",
   },
   {
-    q: "What does a receipt prove?",
-    a: "A receipt identifies the notes Trove returned. You can check those notes for edits and replacements. To see what reached the model, check your application's own logs.",
+    q: "What happens if I run out of lookups?",
+    a: "New lookups and graph chats pause until the monthly reset at midnight UTC on the first of the month, or until you upgrade. You can still read notes, search by text, open existing receipts and export your data.",
   },
   {
-    q: "Can I self-host Trove?",
-    a: "Yes. Run the MIT-licensed server on your own Postgres database or export your notes as Markdown.",
+    q: "Can I take my data with me?",
+    a: "Yes. Export your notes as Markdown in an Obsidian vault, including links between notes. You can also run Trove on your own PostgreSQL database.",
   },
 ] as const;

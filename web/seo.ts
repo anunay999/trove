@@ -1,5 +1,6 @@
 import type { Plugin } from "vite";
 import { DEFINITION, FAQ, SITE, STEPS } from "./src/content/landing.js";
+import { foundingOffer, OFFERS } from "./src/content/pricing.js";
 
 /**
  * Writes the landing's search and answer-engine layer into index.html at
@@ -40,18 +41,18 @@ function jsonLd(): string {
         description: DEFINITION,
         url: SITE.url,
         applicationCategory: "DeveloperApplication",
-        applicationSubCategory: "Agent memory API and MCP server",
+        applicationSubCategory: "Context and memory API for AI applications",
         operatingSystem: "Any",
         license: "https://opensource.org/licenses/MIT",
         isAccessibleForFree: true,
         codeRepository: SITE.github,
         featureList: STEPS.map((step) => step.title),
-        keywords: "MCP memory server, AI agent memory, long-term memory for Claude Code, Codex, Cursor, knowledge graph, Model Context Protocol",
+        keywords: "AI agent memory, context API, retrieval receipts, source citations, knowledge graph, MCP server, Claude Code, Codex, Cursor",
         publisher: { "@id": `${SITE.url}#org` },
       },
       {
         "@type": "HowTo",
-        name: "Trace a policy change with Trove",
+        name: "Trace the facts an AI agent retrieves with Trove",
         step: STEPS.map((s, i) => ({ "@type": "HowToStep", position: i + 1, name: s.title, text: s.body })),
       },
       {
@@ -70,6 +71,7 @@ function jsonLd(): string {
 
 function fallback(): string {
   const li = (s: string) => `<li>${s}</li>`;
+  const { free, pro } = OFFERS;
   return [
     `<main>`,
     `<h1>${esc(SITE.tagline)}</h1>`,
@@ -77,7 +79,12 @@ function fallback(): string {
     `<h2>What is Trove?</h2><p>${esc(DEFINITION)}</p>`,
     `<h2>How it works</h2><ol>${STEPS.map((s) => li(`<strong>${esc(s.title)}</strong> ${esc(s.body)}`)).join("")}</ol>`,
     `<h2>Questions, answered</h2>${FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}`,
-    `<h2>Pricing</h2><ul>${li("Free: US$0, with usage limits.")}${li("Pro: US$15 per month, or US$144 per year. Renews automatically until cancelled; tax calculated at checkout.")}${li("Founding members: Pro free until 31 March 2027, then US$10 per month.")}</ul>`,
+    `<h2 id="pricing">Pricing</h2><ul>`,
+    li(`Free includes ${free.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups for US$${free.priceUsdMonthly}.`),
+    li(`Pro includes ${pro.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups for US$${pro.priceUsdMonthly} per month or US$${pro.priceUsdYearly} per year. Paid plans renew until cancelled. Tax is calculated at checkout.`),
+    li(esc(foundingOffer)),
+    li("Self-host the MIT-licensed server on your own PostgreSQL database."),
+    `</ul>`,
     `<h2>Connect Claude Code</h2><pre><code>${esc(SITE.connect)}</code></pre>`,
     `<ul>${li(`<a href="${SITE.github}">Source code on GitHub</a>`)}${li(`<a href="${SITE.docs}">Docs</a>`)}${li(`<a href="${SITE.api}">API reference</a>`)}${li(`<a href="/llms.txt">llms.txt</a>`)}</ul>`,
     `<p><a href="/terms">Terms of Service</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/refund-policy">Refund and Cancellation Policy</a> &middot; Contact: <a href="mailto:${SITE.contact}">${SITE.contact}</a></p>`,

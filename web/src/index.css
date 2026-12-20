@@ -233,7 +233,7 @@ html {
   --site-gutter: clamp(1rem, 5vw, 5rem);
   --site-width: 72rem;
   --site-title: clamp(2.125rem, 4.85vw, 4.0625rem);
-  --site-space: clamp(4rem, 9vw, 8.75rem);
+  --site-space: clamp(3.5rem, 6.5vw, 7rem);
   --light-size: 18rem;
   color-scheme: dark;
   isolation: isolate;
@@ -241,7 +241,7 @@ html {
   background: var(--background);
   color: var(--foreground);
 }
-.site-hero header > section { position: relative; }
+.site-hero header > aside { position: relative; }
 .site-hero [role="status"] { position: absolute; inset-block-start: calc(100% + 0.375rem); inset-inline-start: 0; }
 .landing-shell .site-width {
   width: min(var(--site-width), 100% - 2 * var(--site-gutter));
