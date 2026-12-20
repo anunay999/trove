@@ -66,7 +66,7 @@ Open **http://127.0.0.1:8787** for the dashboard, or point your MCP client at **
   docker run --rm -p 127.0.0.1:8787:8787 -e TROVE_ALLOW_UNAUTHENTICATED=1 ghcr.io/anunay999/trove
   ```
 
-Prefer the hosted service? Sign in at **[mytrove.in](https://mytrove.in)** (free up to 1,000 notes; Pro is US$12/month for 50,000 notes; self-hosting is free and unlimited).
+Prefer the hosted service? Sign in at **[mytrove.in](https://mytrove.in)**. Free includes 1,000 lookups per month. [Compare plans and limits](https://mytrove.in/#pricing) or see the [billing guide](docs/billing.md).
 
 ## Connect Your Agent
 

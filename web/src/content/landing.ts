@@ -2,9 +2,9 @@
 export const SITE = {
   url: "https://mytrove.in/",
   name: "Trove",
-  tagline: "Give your agents facts you can trace.",
-  title: "Trove - Give your agents facts you can trace",
-  description: "Turn documents and conversations into shared knowledge. See which facts your app retrieved, open their sources and check what changed.",
+  tagline: ["Your AI agents learn.", "Your company keeps the intelligence."],
+  title: "Trove - Shared memory your company owns",
+  description: "Trove is open-source shared memory for every AI agent you run. Correct a rule once, and they all get the new version on their next lookup.",
   github: "https://github.com/anunay999/trove",
   contact: "a@mytrove.in",
   docs: "/docs/",
@@ -18,31 +18,45 @@ export const SETUP_PROMPT =
   "Ask before changing global settings or adding a startup reminder. Do not upload code or chats.";
 
 export const DEFINITION =
-  "Trove is an open-source API and MCP server for saving, retrieving and tracing the facts your agents use.";
+  "Trove is an open-source memory API and MCP server. Your agents share one set of company knowledge, your team corrects it in one place, and earlier versions stay on record.";
 
-export const STEPS = [
+export const LOOP_HEADING = "Trove does the upkeep. Your team makes the calls.";
+
+export const LOOP = [
   {
-    title: "Bring in your sources",
-    body: "Import a document or send conversation history. Link a fact to the exact words that support it.",
+    when: "A rule changes",
+    trove: "Saves the new version and keeps the old one on record.",
+    team: "Edit it once. Every agent gets it on the next lookup.",
   },
   {
-    title: "Set the rules",
-    body: "Require citations for important claims. Update a policy without losing the previous version.",
+    when: "An answer goes wrong",
+    trove: "Shows which notes the agent retrieved. Notes reported as misleading rank lower.",
+    team: "Fix the note, or find out the agent never looked it up.",
   },
   {
-    title: "Retrieve the right context",
-    body: "Filter by customer or project and fit the results into your app's token budget.",
+    when: "Two notes disagree",
+    trove: "Marks a clearly outdated note as replaced and flags the rest for review.",
+    team: "Decide which one is right, or undo the change.",
   },
   {
-    title: "Trace a lookup",
-    body: "Save the receipt ID with each request. Reopen it to see what changed and flag misleading results.",
+    when: "You switch models",
+    trove: "Keeps your notes, sources and history in your workspace.",
+    team: "Connect the new agent, export your notes, or run Trove yourself.",
   },
 ] as const;
 
 export const FAQ = [
   {
-    q: "What does a lookup receipt prove?",
-    a: "A receipt records the notes Trove returned and their available revision IDs. You can check for edits and replacements. Your app's logs show what reached the model and what it said.",
+    q: "How do my agents learn?",
+    a: "Two things. Your team corrects a note, and agents get the new version. Agents also report which notes helped or misled them, and that changes how those notes rank. Trove does not train or fine-tune a model.",
+  },
+  {
+    q: "How does a correction reach every agent?",
+    a: "Your agents query the same workspace over HTTP or MCP, so the next lookup returns the new version. Open conversations keep the old rule until they look it up again. Trove supplies the rule, and your app's model writes the answer.",
+  },
+  {
+    q: "Can I see why an agent got something wrong?",
+    a: "Each API or MCP lookup saves a receipt of the notes Trove returned and their versions, so you can tell whether the agent had an outdated rule. Your app's logs show what reached the model and what it said.",
   },
   {
     q: "What happens if I run out of lookups?",

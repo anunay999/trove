@@ -17,7 +17,7 @@ function Plan({ plan, annual, signup }: { plan: typeof free | typeof pro; annual
     <article className={`flex flex-col rounded-lg border p-5 sm:p-7 ${paid ? "border-input bg-card" : ""}`}>
       <h3 className="text-xl font-medium tracking-tight">{plan.name}</h3>
       <p className="mt-1 text-pretty text-sm text-muted-foreground">
-        {paid ? "Serve more requests across a larger knowledge base." : "Trace your first lookup back to its source."}
+        {paid ? "Handle more lookups as your app grows." : "Try shared memory in your app."}
       </p>
       <p className="mt-6 font-display text-4xl font-medium tracking-tighter tabular-nums" aria-live={paid ? "polite" : undefined}>
         ${yearly ? plan.priceUsdYearly : plan.priceUsdMonthly}

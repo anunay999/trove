@@ -32,7 +32,7 @@ export const updatePolicy = [ingest(updated), remember(updated)].join(" &&\n");
 export const operations = [
   {
     id: "ingest", label: "Ingest", heading: "Ingest a source",
-    note: "Start with an empty test space. This request stores the original policy as a source.",
+    note: "Start with an empty test space. This example traces changes to one policy. To keep both policies available, save separate notes and filter by policy group on recall.",
     command: ingest(original),
     status: "201 Created",
     response: { source: { id: sourceId, title: original.title } },

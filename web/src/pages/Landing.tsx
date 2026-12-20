@@ -1,26 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/Stack";
-import { ArrowRight, ArrowUpRight, FileText, ListChecks, Plus, ReceiptText, Search } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/landing/CopyButton";
+import { CorrectionDemo } from "@/components/landing/CorrectionDemo";
 import { Pricing } from "@/components/landing/Pricing";
-import { ReceiptExample } from "@/components/landing/ReceiptExample";
 import { Brand, SiteHeader } from "@/components/landing/SiteHeader";
-import { FAQ, SITE, STEPS } from "@/content/landing";
+import { FAQ, LOOP, LOOP_HEADING, SITE } from "@/content/landing";
 
-const STEP_ICONS = [FileText, ListChecks, Search, ReceiptText];
-
-function Hero() {
+function Hero({ signup }: { signup: string }) {
   const hero = useRef<HTMLElement>(null);
-  const [sources, setSources] = useState(false);
-
-  function inspectLookup() {
-    setSources(!sources);
-    const sample = document.getElementById("sample-lookup");
-    sample?.focus({ preventScroll: true });
-    sample?.scrollIntoView({ block: "nearest" });
-  }
 
   useEffect(() => {
     const surface = hero.current!;
@@ -50,21 +40,17 @@ function Hero() {
       <article className="site-width">
         <Grid columns={{ minWidth: 365, max: 2 }} gap={10} align="center">
           <header>
-            <p className="text-xs font-medium text-primary sm:text-sm">Open-source context infrastructure for AI apps</p>
-            <h1 id="hero-title" className="mt-3 text-balance font-medium tracking-tighter sm:mt-4">{SITE.tagline}</h1>
+            <h1 id="hero-title" className="text-balance font-medium tracking-tighter">
+              {SITE.tagline[0]} <em className="text-primary not-italic sm:block">{SITE.tagline[1]}</em>
+            </h1>
             <p className="mt-4 max-w-lg text-pretty leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">{SITE.description}</p>
             <section className="mt-6 text-xs sm:mt-8 sm:text-sm" aria-label="Get started">
               <HStack gap={4} align="center" wrap="wrap">
-                <Button type="button" onClick={inspectLookup} aria-controls="lookup-sources" aria-expanded={sources}
-                  className="h-11 gap-2 px-3 text-xs font-semibold sm:px-4 sm:text-sm lg:gap-3 lg:px-5">
-                  <strong className="font-semibold lg:hidden">{sources ? "Compare rules" : "Inspect sample"}</strong>
-                  <strong className="hidden font-semibold lg:inline">{sources ? "Compare the policies" : "Inspect a sample lookup"}</strong>
-                  <ArrowRight aria-hidden />
+                <Button asChild className="h-11 gap-2 px-3 text-xs font-semibold sm:px-4 sm:text-sm lg:gap-3 lg:px-5">
+                  <a href={signup}>Start building free <ArrowRight aria-hidden /></a>
                 </Button>
-                <a href={SITE.api} className="inline-flex min-h-11 items-center gap-1.5 font-medium hover:text-primary">
-                  <span className="lg:hidden">API example</span>
-                  <span className="hidden lg:inline">Run the API example</span>
-                  <ArrowUpRight className="size-4" aria-hidden />
+                <a href="#features" className="inline-flex min-h-11 items-center gap-1.5 font-medium hover:text-primary">
+                  See how it works <ArrowDown className="size-4" aria-hidden />
                 </a>
               </HStack>
             </section>
@@ -73,7 +59,7 @@ function Hero() {
               <CopyButton />
             </aside>
           </header>
-          <ReceiptExample sources={sources} onToggle={() => setSources(!sources)} />
+          <CorrectionDemo />
         </Grid>
       </article>
     </section>
@@ -101,32 +87,28 @@ export function Landing() {
   return (
     <main className="landing-shell antialiased">
       <SiteHeader appUrl={appUrl} page="home" />
-      <Hero />
-      <section id="features" className="site-width border-t py-10 sm:py-16" aria-labelledby="steps-heading">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-3">
-          <h2 id="steps-heading" className="site-heading">How Trove works</h2>
-          <a href={SITE.docs} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-primary">
-            Read the docs <ArrowRight aria-hidden className="size-4" />
+      <Hero signup={signup} />
+      <section id="features" className="site-width border-t py-10 sm:py-16" aria-labelledby="loop-heading">
+        <header className="mb-6 flex flex-wrap items-end justify-between gap-3 sm:mb-8">
+          <h2 id="loop-heading" className="site-heading max-w-md text-balance">{LOOP_HEADING}</h2>
+          <a href={SITE.api} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-primary">
+            Run the API example <ArrowUpRight aria-hidden className="size-4" />
           </a>
         </header>
-        <Grid columns={{ minWidth: 460, max: 2 }} gap={8}>
-          {[0, 2].map((start) => (
-            <Grid key={start} columns={{ minWidth: 210, max: 2 }} gap={8}>
-              {STEPS.slice(start, start + 2).map((step, i) => {
-                const Icon = STEP_ICONS[start + i];
-                return (
-                  <article key={step.title} className="flex items-start gap-3 sm:block">
-                    <Icon aria-hidden className="mt-1 size-5 shrink-0 text-primary sm:mt-0 sm:mb-3" />
-                    <section>
-                      <h3 className="text-lg font-medium tracking-tight">{step.title}</h3>
-                      <p className="mt-1.5 text-pretty text-sm leading-relaxed text-muted-foreground">{step.body}</p>
-                    </section>
-                  </article>
-                );
-              })}
-            </Grid>
-          ))}
-        </Grid>
+        <table className="loop w-full text-left">
+          <thead className="text-sm text-muted-foreground">
+            <tr><th scope="col"><span className="sr-only">When</span></th><th scope="col">Trove</th><th scope="col">Your team</th></tr>
+          </thead>
+          <tbody>
+            {LOOP.map((row) => (
+              <tr key={row.when}>
+                <th scope="row" className="text-lg font-medium tracking-tight">{row.when}</th>
+                <td data-who="Trove" className="text-pretty text-muted-foreground">{row.trove}</td>
+                <td data-who="Your team" className="text-pretty">{row.team}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </section>
       <Pricing signup={signup} />
       <section id="faq" className="site-width border-t py-10 sm:py-16" aria-labelledby="faq-heading">

@@ -1,5 +1,5 @@
 import type { Plugin } from "vite";
-import { DEFINITION, FAQ, SITE, STEPS } from "./src/content/landing.js";
+import { DEFINITION, FAQ, LOOP, LOOP_HEADING, SITE } from "./src/content/landing.js";
 import { foundingOffer, OFFERS } from "./src/content/pricing.js";
 
 /**
@@ -7,9 +7,9 @@ import { foundingOffer, OFFERS } from "./src/content/pricing.js";
  * build (and dev) time, from the same content module the page renders:
  *
  * - title and description
- * - JSON-LD: Organization, WebSite, SoftwareApplication, FAQPage and HowTo
+ * - JSON-LD: Organization, WebSite, SoftwareApplication and FAQPage
  * - a full-text fallback inside <noscript>, so a crawler that never runs the
- *   bundle still reads the definition, the steps and every
+ *   bundle still reads the definition, what Trove and the team each do and every
  *   FAQ answer.
  */
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -41,19 +41,14 @@ function jsonLd(): string {
         description: DEFINITION,
         url: SITE.url,
         applicationCategory: "DeveloperApplication",
-        applicationSubCategory: "Context and memory API for AI applications",
+        applicationSubCategory: "Shared memory API for AI agents",
         operatingSystem: "Any",
         license: "https://opensource.org/licenses/MIT",
         isAccessibleForFree: true,
         codeRepository: SITE.github,
-        featureList: STEPS.map((step) => step.title),
+        featureList: LOOP.map((row) => row.trove),
         keywords: "AI agent memory, context API, retrieval receipts, source citations, knowledge graph, MCP server, Claude Code, Codex, Cursor",
         publisher: { "@id": `${SITE.url}#org` },
-      },
-      {
-        "@type": "HowTo",
-        name: "Trace the facts an AI agent retrieves with Trove",
-        step: STEPS.map((s, i) => ({ "@type": "HowToStep", position: i + 1, name: s.title, text: s.body })),
       },
       {
         "@type": "FAQPage",
@@ -74,10 +69,10 @@ function fallback(): string {
   const { free, pro } = OFFERS;
   return [
     `<main>`,
-    `<h1>${esc(SITE.tagline)}</h1>`,
+    `<h1>${esc(SITE.tagline.join(" "))}</h1>`,
     `<p>${esc(SITE.description)}</p>`,
     `<h2>What is Trove?</h2><p>${esc(DEFINITION)}</p>`,
-    `<h2>How it works</h2><ol>${STEPS.map((s) => li(`<strong>${esc(s.title)}</strong> ${esc(s.body)}`)).join("")}</ol>`,
+    `<h2>${esc(LOOP_HEADING)}</h2><ul>${LOOP.map((row) => li(`<strong>${esc(row.when)}</strong> Trove: ${esc(row.trove)} Your team: ${esc(row.team)}`)).join("")}</ul>`,
     `<h2>Questions, answered</h2>${FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}`,
     `<h2 id="pricing">Pricing</h2><ul>`,
     li(`Free includes ${free.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups for US$${free.priceUsdMonthly}.`),
