@@ -44,7 +44,7 @@ Trove uses [Dodo Payments](https://dodopayments.com) as a merchant of record (ha
 3. **Self-serve portal:** `GET /v1/billing` returns the caller's plan, founding status, and usage meters; **Manage billing** calls `POST /v1/billing/portal` so users can update cards, view invoices, or cancel.
 
 **Grace & Founding rules:**
-- A failed renewal (`on_hold`, `past_due`) or cancellation preserves Pro access until the paid period ends.
+- For `past_due`, Trove uses [Dodo's grace deadline](https://docs.dodopayments.com/developer-resources/webhooks/intents/subscription) (`past_due_ends_at`) when present. Otherwise the cutoff for `past_due`, `on_hold`, or `cancelled` is `next_billing_date`.
 - An active Founding window (`founding_ends_at = 2027-03-31T23:59:59Z`) is never downgraded by non-active provider events; subscribing to a paid plan (`active`) transitions cleanly.
 - Sign-ups remain open by default whether billing is on or off (set `TROVE_WAITLIST=1` only if you want to hold new accounts for manual approval in `/admin`). When billing is on, new accounts start on the **Free** plan.
 
@@ -52,27 +52,27 @@ Trove uses [Dodo Payments](https://dodopayments.com) as a merchant of record (ha
 
 ## Setup Checklist
 
-1. Create and verify a [Dodo Payments](https://dodopayments.com) account.
-2. In **test mode**, create your subscription products:
-   - Pro monthly (US$15/mo) → `TROVE_PRO_PRODUCT_ID`
-   - Optional: Pro annual (US$144/yr) → `TROVE_PRO_ANNUAL_PRODUCT_ID`
-   - Optional: Pro founding (US$10/mo) → `TROVE_PRO_FOUNDING_PRODUCT_ID`
-3. Create an API key and a webhook endpoint at `https://<your-host>/v1/billing/webhook` subscribed to:
-   `subscription.active`, `subscription.renewed`, `subscription.on_hold`, `subscription.cancelled`, `subscription.expired`, `subscription.failed`. Copy the signing secret (`whsec_…`).
-4. Set the environment variables on your deployment:
+Exercise checkout in **test mode** on an isolated app and database first. Repeat the following steps in **live mode** after Dodo's Verification page confirms live payments are active.
 
-   ```bash
-   DODO_PAYMENTS_API_KEY=...
-   DODO_PAYMENTS_WEBHOOK_KEY=whsec_...
-   DODO_PAYMENTS_ENVIRONMENT=test_mode
-   TROVE_PRO_PRODUCT_ID=pdt_...
-   # Optional:
-   TROVE_PRO_ANNUAL_PRODUCT_ID=pdt_...
-   TROVE_PRO_FOUNDING_PRODUCT_ID=pdt_...
-   ```
+1. Create or import the [subscription products](https://docs.dodopayments.com/features/products). Copy the IDs from the destination mode. Check each price, currency, repeat interval and archive status. A public product page can confirm the offer loads. Send buyers through Trove's signed-in **Usage** page so the checkout includes `metadata.trove_user_id`.
 
-5. Deploy (migrations `039_billing.sql` and `040_enable_rls.sql` run on boot) and verify a test upgrade in the dashboard.
-6. Recreate products/webhooks in live mode, switch to `DODO_PAYMENTS_ENVIRONMENT=live_mode`, and redeploy.
+   | Server variable | Recurring price | Required for |
+   |---|---|---|
+   | `TROVE_PRO_PRODUCT_ID` | USD 15 monthly | Enabling billing |
+   | `TROVE_PRO_ANNUAL_PRODUCT_ID` | USD 144 yearly | Annual checkout |
+   | `TROVE_PRO_FOUNDING_PRODUCT_ID` | USD 10 monthly | Founding checkout after complimentary access |
+
+   Without an annual or founding ID, a request for that rate returns `503 checkout_unavailable`. Keep Trove's displayed prices in sync with Dodo. The Dodo product sets the amount charged.
+2. Under **Developer → API keys**, provision a [mode-specific server key](https://docs.dodopayments.com/api-reference/introduction) allowed to create checkout and customer portal sessions. Store it privately as `DODO_PAYMENTS_API_KEY`.
+3. Under **Developer → Webhooks**, add an enabled HTTPS endpoint at `https://<your-host>/v1/billing/webhook`. Select [subscription events](https://docs.dodopayments.com/developer-resources/webhooks/intents/subscription), including `subscription.active`, `subscription.updated`, `subscription.renewed`, `subscription.plan_changed`, `subscription.past_due`, `subscription.on_hold`, `subscription.paused`, `subscription.unpaused`, `subscription.cancelled`, `subscription.failed` and `subscription.expired`. Store that endpoint's signing secret as `DODO_PAYMENTS_WEBHOOK_KEY`.
+4. If the database has previously accepted test events, review existing Dodo customer, subscription and product references in `billing_account` before switching. These rows have no mode column. Test subscriptions can still grant Pro, and test customer IDs can be reused in checkout or portal requests. Preserve founding grants and account overrides.
+5. Release the matching keys, product IDs and `DODO_PAYMENTS_ENVIRONMENT` together on the server with Postgres configured. Use `test_mode` for testing and explicitly set `live_mode` for production. Only `live_mode` or `live` selects the live host. Other values, including an unset mode, select test. Verify the running service's resolved host without printing secrets. `GET /v1/config` reporting `billingEnabled: true` only confirms that Trove initialized the billing store.
+
+### Check the integration
+
+- Keep new purchases on hold until the live endpoint is enabled and signed delivery is verified. If checkout was live while the endpoint was disabled, compare Dodo's subscriptions with Trove's billing records and [recover missing messages](https://docs.dodopayments.com/developer-resources/webhooks#replaying-and-recovering-messages) as needed. Verify each affected account against its latest subscription state.
+- In the endpoint's [Testing tab](https://docs.dodopayments.com/developer-resources/webhooks), send a signed example and check its delivery log for HTTP 200 and `received: true`. A 400 `invalid_signature` calls for checking the endpoint secret, raw request body, signature headers and clock. A 404 `billing_disabled` means the service lacks billing configuration.
+- A sample can be acknowledged without matching an account. Verify the complete flow with an authorized checkout from Trove. Check that the signed `subscription.active` event carries the expected product and Trove user ID, then verify `GET /v1/billing` reports `plan: "pro"`, `status: "active"` and `canManage: true` for that user. Open **Manage billing** to confirm the portal resolves. A redirect to `/usage?billing=done` alone proves no entitlement.
 
 > **Turning billing back off:** Unset any one of `DODO_PAYMENTS_API_KEY`, `DODO_PAYMENTS_WEBHOOK_KEY`, or `TROVE_PRO_PRODUCT_ID`. Every account becomes unlimited again while existing `billing_account` rows remain preserved.
 
