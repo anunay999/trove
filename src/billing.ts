@@ -238,18 +238,13 @@ export function proProductIds(config: BillingConfig): Set<string> {
   return ids;
 }
 
-/** Pick the Dodo product ID for a checkout request. */
+/** A missing rate must never silently turn into a different subscription. */
 export function productIdForCheckout(
   config: BillingConfig,
   options: { interval?: BillingInterval | undefined; founding?: boolean | undefined } = {},
-): string {
-  if (options.interval === "yearly" && config.proAnnualProductId) {
-    return config.proAnnualProductId;
-  }
-  if (options.founding && config.proFoundingProductId) {
-    return config.proFoundingProductId;
-  }
-  return config.proProductId;
+): string | null {
+  if (options.interval === "yearly") return config.proAnnualProductId;
+  return options.founding ? config.proFoundingProductId : config.proProductId;
 }
 
 // ---- webhooks (Standard Webhooks, https://www.standardwebhooks.com) ----------
@@ -352,7 +347,10 @@ export function subscriptionUpdateFromEvent(
     providerCustomerId: str(customer.customer_id),
     providerSubscriptionId: subscriptionId,
     productId,
-    currentPeriodEnd: str(subscription.next_billing_date),
+    // Dodo includes the grace deadline on any event with a past_due snapshot.
+    // The renewal date can already have passed when that window opens.
+    currentPeriodEnd: (status === "past_due" ? str(subscription.past_due_ends_at) : null)
+      ?? str(subscription.next_billing_date),
     cancelAtPeriodEnd: subscription.cancel_at_next_billing_date === true,
   };
 }
@@ -380,7 +378,7 @@ async function providerRequest(config: BillingConfig, path: string, body: unknow
   return text ? JSON.parse(text) as Record<string, unknown> : {};
 }
 
-/** Start a hosted checkout for Pro (monthly, annual, or founding) and return the page URL. */
+/** Return the hosted checkout URL, or null if the requested rate isn't configured. */
 export async function createCheckout(
   config: BillingConfig,
   input: {
@@ -392,16 +390,17 @@ export async function createCheckout(
     interval?: BillingInterval;
     founding?: boolean;
   },
-): Promise<string> {
+): Promise<string | null> {
+  const productId = productIdForCheckout(config, {
+    interval: input.interval,
+    founding: input.founding,
+  });
+  if (!productId) return null;
   const customer = input.customerId
     ? { customer_id: input.customerId }
     : input.email
       ? { email: input.email, name: input.name ?? input.email }
       : undefined;
-  const productId = productIdForCheckout(config, {
-    interval: input.interval,
-    founding: input.founding,
-  });
   const result = await providerRequest(config, "/checkouts", {
     product_cart: [{ product_id: productId, quantity: 1 }],
     ...(customer ? { customer } : {}),

@@ -1,5 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createApp } from "../src/server.js";
+import { InMemoryGraphStore } from "../src/store.js";
+import type { BillingStore } from "../src/billingStore.js";
+import type { UserStore } from "../src/users.js";
 import {
   FOUNDING_ENDS_AT,
   MB,
@@ -25,6 +29,8 @@ import {
   utcPeriodYm,
   verifyWebhook,
   type BillingAccount,
+  type BillingConfig,
+  type SubscriptionUpdate,
 } from "../src/billing.js";
 
 const SECRET = `whsec_${Buffer.from("trove-test-webhook-secret").toString("base64")}`;
@@ -56,22 +62,149 @@ describe("billing configuration", () => {
     assert.equal(config?.baseUrl, "https://test.dodopayments.com");
   });
 
-  it("charges real cards when the environment says live or live_mode", () => {
+  it("selects the live API host only for live or live_mode", () => {
+    const env = {
+      DODO_PAYMENTS_API_KEY: "k",
+      DODO_PAYMENTS_WEBHOOK_KEY: "w",
+      TROVE_PRO_PRODUCT_ID: "p_monthly",
+      TROVE_PRO_ANNUAL_PRODUCT_ID: "p_annual",
+      TROVE_PRO_FOUNDING_PRODUCT_ID: "p_founding",
+    };
+    for (const envName of ["test_mode", "production", ""]) {
+      const config = billingConfigFromEnv({ ...env, DODO_PAYMENTS_ENVIRONMENT: envName });
+      assert.equal(config?.baseUrl, "https://test.dodopayments.com");
+    }
     for (const envName of ["live", "live_mode", "LIVE_MODE"]) {
-      const config = billingConfigFromEnv({
-        DODO_PAYMENTS_API_KEY: "k",
-        DODO_PAYMENTS_WEBHOOK_KEY: "w",
-        TROVE_PRO_PRODUCT_ID: "p_monthly",
-        TROVE_PRO_ANNUAL_PRODUCT_ID: "p_annual",
-        TROVE_PRO_FOUNDING_PRODUCT_ID: "p_founding",
-        DODO_PAYMENTS_ENVIRONMENT: envName,
-      });
+      const config = billingConfigFromEnv({ ...env, DODO_PAYMENTS_ENVIRONMENT: envName });
       assert.equal(config?.baseUrl, "https://live.dodopayments.com");
       assert.deepEqual([...proProductIds(config!)], ["p_monthly", "p_annual", "p_founding"]);
       assert.equal(productIdForCheckout(config!, { interval: "monthly" }), "p_monthly");
       assert.equal(productIdForCheckout(config!, { interval: "yearly" }), "p_annual");
       assert.equal(productIdForCheckout(config!, { interval: "monthly", founding: true }), "p_founding");
     }
+  });
+});
+
+describe("hosted billing routes", () => {
+  const config: BillingConfig = {
+    apiKey: "unused",
+    webhookKey: SECRET,
+    baseUrl: "https://provider.invalid",
+    proProductId: "p_monthly",
+    proAnnualProductId: "p_annual",
+    proFoundingProductId: "p_founding",
+  };
+  const founding = account({ status: "founding", foundingEndsAt: "2020-01-01T00:00:00Z", providerCustomerId: null });
+
+  function appFor(store: Partial<BillingStore>, billing = config) {
+    return createApp({
+      store: new InMemoryGraphStore({ embeddings: null }),
+      billing,
+      billingStore: store as BillingStore,
+      userStore: { userById: async () => null } as unknown as UserStore,
+      authorizeRequest: async () => ({
+        actorId: "member", mode: "clerk", interfaceId: "http", requestId: "req-1", scopes: ["graph:read"],
+        identity: { userId: "u1", clerkUserId: "member", email: "member@example.org", role: "member", status: "active" },
+      }),
+    });
+  }
+
+  it("never substitutes another price when the requested product is missing", async (t) => {
+    const provider = t.mock.method(globalThis, "fetch", async () => Response.json({ checkout_url: "https://checkout.invalid" }));
+    for (const [member, interval, missing] of [
+      [null, "yearly", { proAnnualProductId: null }],
+      [founding, "monthly", { proFoundingProductId: null }],
+      // Even when the founding rate is available, it cannot replace an annual request.
+      [founding, "yearly", { proAnnualProductId: null }],
+      [founding, "yearly", { proAnnualProductId: null, proFoundingProductId: null }],
+    ] as const) {
+      const app = appFor({ account: async () => member }, { ...config, ...missing });
+      const res = await app.request("/v1/billing/checkout", { method: "POST", body: JSON.stringify({ interval }) });
+      assert.equal(res.status, 503);
+      assert.deepEqual(await res.json(), { error: "checkout_unavailable", message: "The selected billing option is unavailable." });
+    }
+    assert.equal(provider.mock.callCount(), 0);
+  });
+
+  it("starts the selected subscription for the signed-in user and returns the hosted URL", async (t) => {
+    const calls: unknown[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      assert.equal(url, "https://provider.invalid/checkouts");
+      assert.equal(init.method, "POST");
+      calls.push(JSON.parse(String(init.body)));
+      return Response.json({ checkout_url: "https://checkout.invalid" });
+    });
+    for (const [member, interval, product] of [
+      [null, "monthly", "p_monthly"], [null, "yearly", "p_annual"],
+      [founding, "monthly", "p_founding"], [founding, "yearly", "p_annual"],
+    ] as const) {
+      const app = appFor({ account: async () => member });
+      const res = await app.request("https://trove.example/v1/billing/checkout", {
+        method: "POST", body: JSON.stringify({ interval }),
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { url: "https://checkout.invalid" });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls.pop(), {
+        product_cart: [{ product_id: product, quantity: 1 }],
+        customer: { email: "member@example.org", name: "member@example.org" },
+        return_url: "https://trove.example/usage?billing=done",
+        metadata: { trove_user_id: "u1" },
+      });
+    }
+  });
+
+  it("opens the portal for the stored customer with a return to Usage", async (t) => {
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      const target = new URL(url);
+      assert.equal(init.method, "POST");
+      assert.equal(target.pathname, "/customers/cus_1/customer-portal/session");
+      assert.equal(target.searchParams.get("return_url"), "https://trove.example/usage");
+      return Response.json({ link: "https://portal.invalid" });
+    });
+    const app = appFor({ account: async () => account({}) });
+    const res = await app.request("https://trove.example/v1/billing/portal", { method: "POST" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { url: "https://portal.invalid" });
+  });
+
+  it("checks the raw webhook before claiming it and applies the grace deadline once", async () => {
+    const claimed = new Set<string>();
+    const updates: SubscriptionUpdate[] = [];
+    const app = appFor({
+      claimWebhook: async (id) => {
+        if (claimed.has(id)) return false;
+        claimed.add(id);
+        return true;
+      },
+      userIdFor: async (update) => update.userId,
+      account: async () => null,
+      applySubscription: async (update) => { updates.push(update); return update.userId; },
+    });
+    const body = JSON.stringify({
+      type: "subscription.updated",
+      data: {
+        subscription_id: "sub_1", status: "past_due", product_id: "p_annual", metadata: { trove_user_id: "u1" },
+        next_billing_date: "2026-12-10T00:00:00Z", past_due_ends_at: "2026-12-17T00:00:00Z",
+      },
+    }, null, 2);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const headers = {
+      "webhook-id": "event_1", "webhook-timestamp": timestamp,
+      "webhook-signature": signWebhook(SECRET, "event_1", timestamp, body),
+    };
+    const deliver = (payload: string) => app.request("/v1/billing/webhook", { method: "POST", body: payload, headers });
+    assert.equal((await deliver(body + " ")).status, 400);
+    assert.equal(claimed.size, 0);
+    assert.equal((await deliver(body)).status, 200);
+    assert.deepEqual(await (await deliver(body)).json(), { received: true, duplicate: true });
+    assert.equal(updates.length, 1);
+    const update = updates[0]!;
+    assert.equal(update.userId, "u1");
+    assert.equal(update.currentPeriodEnd, "2026-12-17T00:00:00Z");
+    const member = account({ ...update, userId: "u1" });
+    assert.equal(effectivePlan(member, NOW), "pro");
+    assert.equal(effectivePlan(member, new Date("2026-12-17T00:00:00Z")), "free");
   });
 });
 
@@ -136,6 +269,27 @@ describe("subscription events", () => {
   it("grants nothing for a product it does not sell", () => {
     const update = subscriptionUpdateFromEvent(event("subscription.active", { subscription_id: "sub_1", product_id: "pdt_other", status: "active" }), "pdt_pro");
     assert.equal(update?.plan, "free");
+  });
+
+  it("honors a past_due event's grace deadline when the renewal date has passed", () => {
+    const update = subscriptionUpdateFromEvent(event("subscription.past_due", {
+      subscription_id: "sub_1", product_id: "pdt_pro",
+      next_billing_date: "2026-12-10T00:00:00Z", past_due_ends_at: "2026-12-17T00:00:00Z",
+    }), "pdt_pro");
+    assert.equal(update?.status, "past_due");
+    assert.equal(update?.currentPeriodEnd, "2026-12-17T00:00:00Z");
+  });
+
+  it("uses the renewal date outside a grace window or without a deadline", () => {
+    const renewal = "2027-01-11T12:00:00Z";
+    const data = { subscription_id: "sub_1", product_id: "pdt_pro", next_billing_date: renewal };
+    for (const snapshot of [
+      { status: "active", past_due_ends_at: "2026-12-17T00:00:00Z" },
+      { status: "past_due", past_due_ends_at: null },
+    ]) {
+      const update = subscriptionUpdateFromEvent(event("subscription.updated", { ...data, ...snapshot }), "pdt_pro");
+      assert.equal(update?.currentPeriodEnd, renewal);
+    }
   });
 
   it("falls back to the event name for the status, and ignores payment events", () => {

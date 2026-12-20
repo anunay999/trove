@@ -2110,6 +2110,9 @@ app.post("/v1/billing/checkout", async (context) => {
       interval: parsedBody?.interval ?? "monthly",
       founding: isFoundingMember(account),
     });
+    if (!url) {
+      return context.json({ error: "checkout_unavailable", message: "The selected billing option is unavailable." }, 503);
+    }
     return context.json({ url });
   } catch (error) {
     return billingProviderFailure(context, error);
