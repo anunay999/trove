@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/Stack";
-import { ArrowRight, FileText, GitBranch, History, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpRight, FileText, ListChecks, Plus, ReceiptText, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/landing/CopyButton";
 import { Pricing } from "@/components/landing/Pricing";
@@ -9,10 +9,18 @@ import { ReceiptExample } from "@/components/landing/ReceiptExample";
 import { Brand, SiteHeader } from "@/components/landing/SiteHeader";
 import { FAQ, SITE, STEPS } from "@/content/landing";
 
-const STEP_ICONS = [FileText, History, GitBranch];
+const STEP_ICONS = [FileText, ListChecks, Search, ReceiptText];
 
-function Hero({ signup }: { signup: string }) {
+function Hero() {
   const hero = useRef<HTMLElement>(null);
+  const [sources, setSources] = useState(false);
+
+  function inspectLookup() {
+    setSources(!sources);
+    const sample = document.getElementById("sample-lookup");
+    sample?.focus({ preventScroll: true });
+    sample?.scrollIntoView({ block: "nearest" });
+  }
 
   useEffect(() => {
     const surface = hero.current!;
@@ -42,19 +50,30 @@ function Hero({ signup }: { signup: string }) {
       <article className="site-width">
         <Grid columns={{ minWidth: 365, max: 2 }} gap={10} align="center">
           <header>
-            <p className="text-xs font-medium text-primary sm:text-sm">Open-source infrastructure for AI apps</p>
+            <p className="text-xs font-medium text-primary sm:text-sm">Open-source context infrastructure for AI apps</p>
             <h1 id="hero-title" className="mt-3 text-balance font-medium tracking-tighter sm:mt-4">{SITE.tagline}</h1>
             <p className="mt-4 max-w-lg text-pretty leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">{SITE.description}</p>
             <section className="mt-6 text-xs sm:mt-8 sm:text-sm" aria-label="Get started">
               <HStack gap={4} align="center" wrap="wrap">
-                <Button asChild className="h-11 gap-2 px-3 text-xs font-semibold sm:gap-4 sm:px-5 sm:text-sm">
-                  <a href={signup}>Start free <ArrowRight aria-hidden /></a>
+                <Button type="button" onClick={inspectLookup} aria-controls="lookup-sources" aria-expanded={sources}
+                  className="h-11 gap-2 px-3 text-xs font-semibold sm:px-4 sm:text-sm lg:gap-3 lg:px-5">
+                  <strong className="font-semibold lg:hidden">{sources ? "Compare rules" : "Inspect sample"}</strong>
+                  <strong className="hidden font-semibold lg:inline">{sources ? "Compare the policies" : "Inspect a sample lookup"}</strong>
+                  <ArrowRight aria-hidden />
                 </Button>
-                <CopyButton />
+                <a href={SITE.api} className="inline-flex min-h-11 items-center gap-1.5 font-medium hover:text-primary">
+                  <span className="lg:hidden">API example</span>
+                  <span className="hidden lg:inline">Run the API example</span>
+                  <ArrowUpRight className="size-4" aria-hidden />
+                </a>
               </HStack>
             </section>
+            <aside className="mt-3 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground sm:mt-5 sm:text-sm">
+              <a className="hover:underline" href="/docs/#connect">Claude Code, Codex or Cursor?</a>
+              <CopyButton />
+            </aside>
           </header>
-          <ReceiptExample />
+          <ReceiptExample sources={sources} onToggle={() => setSources(!sources)} />
         </Grid>
       </article>
     </section>
@@ -67,30 +86,46 @@ export function Landing() {
   const signup = appUrl + "#signup";
 
   useEffect(() => {
-    // Links from the guides can arrive before the async homepage has mounted.
-    const anchor = window.location.hash.slice(1);
-    if (anchor) document.getElementById(anchor)?.scrollIntoView();
+    // Web fonts can shift the section after the async homepage has mounted.
+    const hash = window.location.hash;
+    if (!hash) return;
+    const target = document.getElementById(hash.slice(1));
+    if (!target) return;
+    void document.fonts.ready.then(() => {
+      if (target.isConnected && window.location.hash === hash) {
+        target.scrollIntoView({ behavior: "instant" });
+      }
+    });
   }, []);
 
   return (
     <main className="landing-shell antialiased">
       <SiteHeader appUrl={appUrl} page="home" />
-      <Hero signup={signup} />
+      <Hero />
       <section id="features" className="site-width border-t py-10 sm:py-16" aria-labelledby="steps-heading">
-        <h2 id="steps-heading" className="site-heading mb-8">How it works</h2>
-        <Grid columns={{ minWidth: 235, max: 3 }} gap={8}>
-          {STEPS.map((step, i) => {
-            const Icon = STEP_ICONS[i];
-            return (
-              <article key={step.title}>
-                <Icon aria-hidden className="mb-3 size-5 text-muted-foreground" />
-                <h3 className="text-lg font-medium tracking-tight">{step.title}</h3>
-                <p className="mt-2 text-pretty text-muted-foreground">
-                  {step.body} {i === STEPS.length - 1 && <a href={SITE.api} className="text-primary hover:underline">See the API &rarr;</a>}
-                </p>
-              </article>
-            );
-          })}
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-3">
+          <h2 id="steps-heading" className="site-heading">How Trove works</h2>
+          <a href={SITE.docs} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-primary">
+            Read the docs <ArrowRight aria-hidden className="size-4" />
+          </a>
+        </header>
+        <Grid columns={{ minWidth: 460, max: 2 }} gap={8}>
+          {[0, 2].map((start) => (
+            <Grid key={start} columns={{ minWidth: 210, max: 2 }} gap={8}>
+              {STEPS.slice(start, start + 2).map((step, i) => {
+                const Icon = STEP_ICONS[start + i];
+                return (
+                  <article key={step.title} className="flex items-start gap-3 sm:block">
+                    <Icon aria-hidden className="mt-1 size-5 shrink-0 text-primary sm:mt-0 sm:mb-3" />
+                    <section>
+                      <h3 className="text-lg font-medium tracking-tight">{step.title}</h3>
+                      <p className="mt-1.5 text-pretty text-sm leading-relaxed text-muted-foreground">{step.body}</p>
+                    </section>
+                  </article>
+                );
+              })}
+            </Grid>
+          ))}
         </Grid>
       </section>
       <Pricing signup={signup} />
@@ -108,17 +143,6 @@ export function Landing() {
             ))}
           </article>
         </Grid>
-      </section>
-      <section className="site-width flex flex-wrap items-center justify-between gap-5 border-t py-12">
-        <header>
-          <h2 className="text-2xl font-medium tracking-tight">Using a coding assistant?</h2>
-          <p className="mt-2 text-muted-foreground">
-            Connect Claude Code, Cursor or Codex. <a href="/docs/#connect" className="text-primary hover:underline">Get the setup guide</a>
-          </p>
-        </header>
-        <Button asChild className="h-11 gap-4 px-5 font-semibold">
-          <a href={signup}>Start free <ArrowRight aria-hidden /></a>
-        </Button>
       </section>
       <footer className="site-width flex flex-wrap items-center justify-between gap-6 border-t py-8">
         <Brand />
