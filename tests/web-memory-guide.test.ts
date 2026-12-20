@@ -7,7 +7,7 @@ import { operations, updatePolicy } from "../web/src/content/memoryApi.js";
 import { POLICY } from "../web/src/content/policy.js";
 import { withEnv } from "./helpers.js";
 
-it("the public API guide reproduces the homepage receipt and its earlier revision", async (t) => {
+it("the public API guide retrieves a policy receipt and its earlier revision", async (t) => {
   const token = randomUUID();
   const [ingest, remember, recall, receipt, read] = operations;
   const [original, updated] = POLICY;
@@ -58,5 +58,48 @@ it("the public API guide reproduces the homepage receipt and its earlier revisio
     const past = await send<Note>(read.command.replace("${NODE_ID}", change.nodeId).replace("${AS_OF}", history.receipt.asOf));
     assert.equal(past.node.revisionId, change.thenRevisionId);
     assert.equal(past.node.summary, original.quote);
+  });
+});
+
+it("two agents retrieve the same terms and source with a policy filter", async () => {
+  const [writer, support, billing] = [randomUUID(), randomUUID(), randomUUID()] as const;
+  const tokens = [`${writer}|editor|graph:read,graph:write`, `${support}|support|graph:read`, `${billing}|billing|graph:read`];
+  type Note = { node: { id: string; summary: string; revisionId: string } };
+  type Lookup = { atoms: Note[]; sources: Record<string, { title: string }>; receiptId: string };
+
+  await withEnv({ TROVE_SERVICE_TOKENS: tokens.join(";") }, async () => {
+    const app = createApp({ driver: "memory", store: new InMemoryGraphStore({ embeddings: null }) });
+    async function send<T>(token: string, path: string, body?: object): Promise<T> {
+      const response = await app.request("/v1/" + path, {
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+      });
+      assert.ok(response.ok, `${path} returned ${response.status}`);
+      return (await response.json()) as T;
+    }
+
+    for (const { title, quote } of POLICY) {
+      const metadata = { policy: title };
+      await send(writer, "ingest", { kind: "paste", title, contentText: quote, metadata });
+      await send(writer, "remember", {
+        title: "Annual refund window - " + title, summary: quote, evidence: [{ quote }], metadata,
+      });
+    }
+
+    // The app selects the policy group. The question alone can retrieve both windows.
+    const question = { query: "What is the annual refund window?", bodies: true };
+    const unfiltered = await send<Lookup>(support, "recall", question);
+    assert.deepEqual(unfiltered.atoms.map(({ node }) => node.summary).sort(), POLICY.map((p) => p.quote).sort());
+    for (const { title, quote } of POLICY) {
+      for (const token of [support, billing]) {
+        const lookup = await send<Lookup>(token, "recall", { ...question, metadata: { policy: title } });
+        assert.deepEqual(lookup.atoms.map(({ node }) => node.summary), [quote]);
+        assert.deepEqual(Object.values(lookup.sources).map((source) => source.title), [title]);
+        const { node } = lookup.atoms[0]!;
+        const { receipt } = await send<{ receipt: { revisionIds: Record<string, string> } }>(token, "receipts/" + lookup.receiptId);
+        assert.ok(node.revisionId);
+        assert.equal(receipt.revisionIds[node.id], node.revisionId);
+      }
+    }
   });
 });

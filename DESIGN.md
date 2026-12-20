@@ -2,7 +2,7 @@
 
 ## Overview
 
-Trove helps developers see what their AI apps retrieved and how those facts changed. The homepage shows one lookup with its sources. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
+Trove helps developers share knowledge across AI agents and see which version each agent retrieved. The homepage shows three agents giving the same wrong answer until someone corrects the rule they share. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
 
 ## Colors and corners
 
@@ -32,7 +32,7 @@ On the homepage, `--signal` highlights the current value in green. In the dashbo
 
 ## Components
 
-- **Recall example** (`web/src/components/landing/ReceiptExample.tsx`) shows the policy at lookup and the current policy. Both views share a grid cell so opening the sources keeps the example the same height.
+- **Correction demo** (`web/src/components/landing/CorrectionDemo.tsx`) shows three agents repeating an outdated rule. One correction changes all three answers, then the visitor can check that an earlier customer keeps the old terms. Every state shares a grid cell so the card stays the same height.
 - **Dashboard charts** (`web/src/components/bencho/`) use shared dark surfaces and retain distinct colors for data categories.
 - **Rings** (`web/src/components/Rings.tsx`) places the selected memory at the center of a radial tree. Drag to turn the dial or use the controls to step through the first ring.
 - **Ask the graph** (`web/src/components/GraphChat.tsx`) numbers citations in order of first appearance. Hovering a citation shows its source and points to the node.
