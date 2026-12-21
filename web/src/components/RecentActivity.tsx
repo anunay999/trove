@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  ChevronRight,
   FileText,
   Link2,
   Plus,
@@ -19,7 +20,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { plainText, renderDocument } from "@/lib/markdown";
 import { formatWhen } from "@/lib/viz";
-import { fetchNode, fetchSource, type Stats } from "@/lib/api";
+import { fetchNode, fetchSource, HttpError, type Stats } from "@/lib/api";
 
 export type ActivityEvent = Stats["recentEvents"][number];
 
@@ -125,69 +126,85 @@ function toneClasses(tone: ActionTone): { badge: string; icon: string } {
 type EventDetail =
   | { kind: "loading" }
   | { kind: "missing" }
+  | { kind: "failed" }
   | { kind: "plain" }
   | { kind: "source"; title: string; uri: string | null; html: string; truncated: boolean }
   | { kind: "node"; title: string; type: string; summary: string | null };
 
 const PREVIEW_CHARS = 6000;
 
-function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose: () => void }) {
-  const [detail, setDetail] = useState<EventDetail>({ kind: "loading" });
+function EventDialog({ event, onClose, restoreFocus, onUnavailable }: {
+  event: ActivityEvent | null;
+  onClose: () => void;
+  restoreFocus: () => void;
+  onUnavailable: (event: ActivityEvent) => void;
+}) {
+  const [preview, setPreview] = useState<{ event: ActivityEvent; detail: EventDetail } | null>(null);
+  // Never paint a previous selection while an effect is waiting to start.
+  const detail: EventDetail = event?.title === null
+    ? { kind: "missing" }
+    : preview?.event === event ? preview.detail : { kind: "loading" };
 
   useEffect(() => {
-    if (!event) return;
+    // A null title means no visible target in this snapshot. Older responses
+    // omit the field and still support on-demand reads.
+    if (!event || event.title === null) return;
     let cancelled = false;
-    setDetail({ kind: "loading" });
 
-    const load = async () => {
-      try {
-        if (event.entityTable === "source") {
-          const source = await fetchSource(event.entityId);
-          // An episode is one entry of a logical file; show the entry itself,
-          // it is exactly what this ingest event wrote.
-          const text = source.contentText;
-          const truncated = text.length > PREVIEW_CHARS;
-          if (!cancelled) {
-            setDetail({
-              kind: "source",
-              title: source.title,
-              uri: source.uri,
-              html: renderDocument(truncated ? `${text.slice(0, PREVIEW_CHARS)}\n\n…` : text),
-              truncated,
-            });
-          }
-          return;
-        }
-        if (event.entityTable === "node") {
-          const node = await fetchNode(event.entityId);
-          if (!cancelled) {
-            setDetail({
-              kind: "node",
-              title: node.node.title,
-              type: node.node.type,
-              summary: node.node.summary,
-            });
-          }
-          return;
-        }
-        if (!cancelled) setDetail({ kind: "plain" });
-      } catch {
-        if (!cancelled) setDetail({ kind: "missing" });
+    const load = async (): Promise<EventDetail> => {
+      if (event.entityTable === "source") {
+        const source = await fetchSource(event.entityId);
+        if (source.id !== event.entityId) return { kind: "failed" };
+        const text = source.contentText;
+        const truncated = text.length > PREVIEW_CHARS;
+        return {
+          kind: "source",
+          title: source.title,
+          uri: source.uri,
+          html: renderDocument(truncated ? `${text.slice(0, PREVIEW_CHARS)}\n\n…` : text),
+          truncated,
+        };
       }
+      if (event.entityTable === "node") {
+        const { node } = await fetchNode(event.entityId);
+        if (node.id !== event.entityId) return { kind: "failed" };
+        return { kind: "node", title: node.title, type: node.type, summary: node.summary };
+      }
+      return { kind: "plain" };
     };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [event]);
+
+    void load()
+      .then((detail) => {
+        if (!cancelled) setPreview({ event, detail });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        if (error instanceof HttpError && [403, 404].includes(error.status)) {
+          onUnavailable(event);
+        } else {
+          setPreview({ event, detail: { kind: "failed" } });
+        }
+      });
+    return () => { cancelled = true; };
+  }, [event, onUnavailable]);
 
   const info = event ? actionInfo(event.action) : null;
   const styles = info ? toneClasses(info.tone) : null;
   const Icon = info?.icon ?? RefreshCw;
 
   return (
-    <Dialog open={event !== null} onOpenChange={(open) => (!open ? onClose() : undefined)}>
-      <DialogContent className="max-h-[80vh] gap-0 overflow-hidden rounded-lg border bg-card p-0 shadow-none sm:max-w-xl">
+    <Dialog open={event !== null} onOpenChange={(open) => {
+      if (!open) {
+        setPreview(null);
+        onClose();
+      }
+    }}>
+      <DialogContent
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          restoreFocus();
+        }}
+        className="max-h-[80vh] gap-0 overflow-hidden rounded-lg border bg-card p-0 shadow-none sm:max-w-xl">
         {event && info && styles ? (
           <div className="flex max-h-[80vh] flex-col">
             <DialogHeader className="border-b px-5 pb-4 pt-5 text-left">
@@ -203,6 +220,7 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
               <DialogDescription className="pt-1 font-mono text-[11px]">
                 {formatActorLabel(event.actorHandle, event.interfaceId)} · {formatWhen(event.createdAt)} ·{" "}
                 {new Date(event.createdAt).toLocaleString()}
+                <code className="mt-1 block break-all">{event.entityId}</code>
               </DialogDescription>
             </DialogHeader>
             <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -215,13 +233,15 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
               ) : null}
               {detail.kind === "missing" ? (
                 <p className="text-sm text-muted-foreground">
-                  This record no longer exists. It was likely test data that has since been cleaned
-                  up, or a soft-deleted entry; the audit event remains as history.
+                  No preview is available for this record in the current graph.
                 </p>
               ) : null}
+              {detail.kind === "failed" ? (
+                <p role="alert" className="text-sm text-muted-foreground">Could not load this preview. Reopen the event to retry.</p>
+              ) : null}
               {detail.kind === "plain" ? (
-                <p className="text-sm text-muted-foreground">
-                  {info.label} {targetLabel(event.entityTable).toLowerCase()}.
+                <p className="wrap-anywhere text-sm">
+                  {event.title || `${info.label} ${targetLabel(event.entityTable).toLowerCase()}.`}
                 </p>
               ) : null}
               {detail.kind === "node" ? (
@@ -229,7 +249,7 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
                   <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
                     {detail.type}
                   </p>
-                  <h3 className="mt-1 font-serif text-lg leading-snug">{detail.title}</h3>
+                  <h3 className="mt-1 wrap-anywhere font-serif text-lg leading-snug">{detail.title}</h3>
                   {detail.summary ? (
                     <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
                       {plainText(detail.summary)}
@@ -241,7 +261,7 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
                 <div>
                   <h3 className="font-serif text-lg leading-snug">{detail.title}</h3>
                   {detail.uri ? (
-                    <p className="mt-1 font-mono text-[10px] text-muted-foreground">{detail.uri}</p>
+                    <p className="mt-1 wrap-anywhere font-mono text-[10px] text-muted-foreground">{detail.uri}</p>
                   ) : null}
                   <div
                     className="doc-prose mt-3 border-t pt-3"
@@ -262,29 +282,37 @@ function EventDialog({ event, onClose }: { event: ActivityEvent | null; onClose:
   );
 }
 
-const EMPTY_EVENTS: ActivityEvent[] = [];
-
 export function RecentActivity({
-  stats,
   events,
   limit,
   expanded = false,
 }: {
-  stats?: Stats;
-  events?: ActivityEvent[];
+  events: ActivityEvent[];
   limit?: number;
   expanded?: boolean;
 }) {
-  const [selected, setSelected] = useState<ActivityEvent | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<ActionCategory>("all");
 
-  const sourceEvents = events ?? stats?.recentEvents ?? EMPTY_EVENTS;
-  const effectiveLimit = limit ?? (expanded ? 25 : 6);
+  // Access may have changed since the list loaded. Hide that target on every
+  // row until a new scoped snapshot supplies fresh event objects.
+  const [unavailable, setUnavailable] = useState<ActivityEvent[]>([]);
+  const hideTarget = useCallback((target: ActivityEvent) => {
+    setUnavailable((previous) => events.filter((event) =>
+      previous.includes(event) ||
+      (event.entityTable === target.entityTable && event.entityId === target.entityId),
+    ));
+  }, [events]);
+  const rows = useMemo(() => events.map((event) =>
+    unavailable.includes(event) ? { ...event, title: null } : event,
+  ), [events, unavailable]);
+  const selected = rows.find((event) => event.id === selectedId) ?? null;
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    return sourceEvents
+    return rows
       .filter((event) => {
         const info = actionInfo(event.action);
         if (expanded && category !== "all" && info.category !== category) return false;
@@ -295,17 +323,18 @@ export function RecentActivity({
           info.verb.toLowerCase().includes(normalized) ||
           info.label.toLowerCase().includes(normalized) ||
           target.includes(normalized) ||
+          event.title?.toLowerCase().includes(normalized) ||
           actor.includes(normalized) ||
           event.entityId.toLowerCase().includes(normalized)
         );
       })
-      .slice(0, effectiveLimit);
-  }, [sourceEvents, expanded, category, query, effectiveLimit]);
+      .slice(0, limit);
+  }, [rows, expanded, category, query, limit]);
 
-  if (sourceEvents.length === 0) {
+  if (events.length === 0) {
     return (
       <p className="text-[13px] leading-relaxed text-muted-foreground">
-        No activity yet. Connect an agent and save your first memory to see live updates here.
+        No recent activity to show. Save a memory to see it here.
       </p>
     );
   }
@@ -313,8 +342,8 @@ export function RecentActivity({
   return (
     <>
       {expanded ? (
-        <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative flex-1 sm:max-w-xs">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="relative min-w-0 basis-full sm:max-w-xs sm:flex-auto">
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden
@@ -323,7 +352,7 @@ export function RecentActivity({
               type="text"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Filter by action, target, or agent…"
+              placeholder="Title, ID, action or agent"
               aria-label="Filter activity events"
               className="h-8 w-full rounded-md border bg-background pl-8 pr-7 text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
             />
@@ -338,15 +367,14 @@ export function RecentActivity({
               </button>
             ) : null}
           </div>
-          <div role="tablist" aria-label="Filter activity category" className="flex flex-wrap items-center gap-1">
+          <div role="group" aria-label="Filter activity category" className="flex flex-wrap items-center gap-1">
             {FILTER_OPTIONS.map((option) => {
               const active = category === option.id;
               return (
                 <button
                   key={option.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-pressed={active}
                   onClick={() => setCategory(option.id)}
                   className={`rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                     active
@@ -387,36 +415,43 @@ export function RecentActivity({
               <li key={event.id}>
                 <button
                   type="button"
-                  onClick={() => setSelected(event)}
-                  className="group flex w-full items-center gap-3 py-2.5 text-left transition-colors hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  aria-haspopup="dialog"
+                  onClick={(e) => {
+                    trigger.current = e.currentTarget;
+                    setSelectedId(event.id);
+                  }}
+                  className="group flex w-full min-w-0 items-center gap-2 rounded-sm py-3 text-left transition-colors hover:bg-secondary/35 focus-visible:ring-1 focus-visible:ring-ring sm:gap-3"
                 >
-                  <Icon className={`size-3.5 shrink-0 ${styles.icon}`} aria-hidden />
-                  <span
-                    className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] ${styles.badge}`}
-                  >
-                    {info.verb}
+                  <Icon className={`hidden size-4 shrink-0 sm:block ${styles.icon}`} aria-hidden />
+                  <span className="min-w-0 flex-1">
+                    <span className="line-clamp-2 wrap-anywhere text-sm font-medium">
+                      {event.title?.trim() || `${targetLabel(event.entityTable)} ${event.entityId}`}
+                    </span>
+                    <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      <span className={`rounded border px-1.5 py-0.5 text-xs ${styles.badge}`}>{info.label}</span>
+                      <span className="min-w-0 max-w-full truncate">{actor}</span>
+                      {expanded && event.title && (
+                        <code className="text-xs" title={event.entityId}>
+                          {event.entityId.length > 12 ? `${event.entityId.slice(0, 8)}…` : event.entityId}
+                        </code>
+                      )}
+                      <time className="tabular-nums" dateTime={event.createdAt}>{formatWhen(event.createdAt)}</time>
+                    </span>
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">
-                    <span className="font-medium">{targetLabel(event.entityTable)}</span>
-                    {expanded && event.entityId ? (
-                      <span className="ml-2 hidden font-mono text-[11px] text-muted-foreground sm:inline">
-                        {event.entityId.slice(0, 8)}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="hidden max-w-32 shrink-0 truncate font-mono text-[11.5px] text-muted-foreground sm:inline">
-                    {actor}
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {formatWhen(event.createdAt)}
-                  </span>
+                  <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground group-hover:text-primary" />
+                  <span className="sr-only">View event details</span>
                 </button>
               </li>
             );
           })}
         </ul>
       )}
-      <EventDialog event={selected} onClose={() => setSelected(null)} />
+      <EventDialog
+        event={selected}
+        onUnavailable={hideTarget}
+        onClose={() => setSelectedId(null)}
+        restoreFocus={() => trigger.current?.focus()}
+      />
     </>
   );
 }

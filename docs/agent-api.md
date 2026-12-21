@@ -581,6 +581,15 @@ Configure up to 32 declarative `strategies` inside `trove.policy.json` or via `P
 | **Cleanup** | `GET /v1/cleanup/candidates`, `POST /v1/cleanup/retire-notes`, `POST /v1/cleanup/delete-sources` | Review and clean up stale notes or unreferenced sources (`graph:admin`) |
 | **Obsidian Export** | `GET /v1/export/obsidian` | Deterministic markdown vault export (`files` map + SHA-256 `manifest`) (`graph:export`) |
 
+`GET /v1/stats` returns up to 12 recent activity events for the selected graph.
+`recentEvents[].title` is the current title of the visible note, source or saved view.
+Links show both endpoint titles. Use `entityId` when the title is null or absent.
+Discard titles when switching accounts, graphs or team scope.
+
+`lint.byCode` contains `{ key, count }` pairs for the reported findings before
+`lint.findings` is limited to eight examples. A note can have several findings,
+and individual checks may cap their results.
+
 ---
 
 ## Prompt Injection Boundary & Write Discipline

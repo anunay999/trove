@@ -35,6 +35,7 @@ export function GraphSpaceSwitcher({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const loadDirectory = useCallback(async () => {
@@ -109,7 +110,10 @@ export function GraphSpaceSwitcher({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -155,16 +159,16 @@ export function GraphSpaceSwitcher({
   // Pinned trove_* API key: read-only lock badge in header.
   if (pinnedSpaceSlug) {
     return (
-      <>
+      <section aria-label="Graph space" className="flex min-w-36 max-w-full items-center gap-2 xl:gap-3">
         <span aria-hidden className="text-xl font-light text-border">/</span>
         <span
           title="API key locked to this isolated graph"
-          className="inline-flex h-7 max-w-[230px] items-center gap-1.5 rounded-md border border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 px-2.5 font-mono text-[11.5px] text-foreground"
+          className="inline-flex h-7 min-w-0 max-w-56 items-center gap-1.5 rounded-md border border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 px-2.5 font-mono text-[11.5px] text-foreground"
         >
           <Lock className="size-3 shrink-0 text-[var(--cta-bg)]" aria-hidden />
           <span className="truncate">{formatSpaceDisplay(pinnedSpaceSlug)}</span>
         </span>
-      </>
+      </section>
     );
   }
 
@@ -184,19 +188,28 @@ export function GraphSpaceSwitcher({
   const handleSelect = (space: string | null) => {
     onSelectSpace(space);
     setOpen(false);
+    triggerRef.current?.focus();
   };
 
   return (
-    <>
+    <section aria-label="Graph space" className="flex min-w-36 max-w-full items-center gap-2 xl:gap-3">
       <span aria-hidden className="text-xl font-light text-border">/</span>
-      <div ref={rootRef} className="relative">
+      <div
+        ref={rootRef}
+        className="min-w-0 max-w-60 sm:relative"
+        onBlur={(event) => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+        }}
+      >
         <button
           type="button"
+          ref={triggerRef}
           onClick={toggleOpen}
-          aria-haspopup="listbox"
+          aria-haspopup="dialog"
           aria-expanded={open}
           aria-label="Switch graph space"
-          className="inline-flex h-7 max-w-[240px] items-center gap-2 rounded-md border bg-card px-2.5 text-[12px] text-foreground transition-colors hover:border-foreground/30"
+          title={activeSpace ? formatSpaceDisplay(activeSpace) : "All / Default"}
+          className="inline-flex h-8 max-w-full items-center gap-2 rounded-md border bg-card px-2.5 text-[12px] text-foreground transition-colors hover:border-foreground/30"
         >
           <span
             className={`size-1.5 shrink-0 rounded-full ${
@@ -223,7 +236,7 @@ export function GraphSpaceSwitcher({
           <div
             role="dialog"
             aria-label="Graph spaces"
-            className="absolute left-0 top-full z-50 mt-1.5 w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-[0_24px_48px_-16px_rgba(0,0,0,0.65)]"
+            className="absolute left-0 top-full z-50 mt-1.5 w-80 max-w-[calc(100vw-2rem)] sm:max-w-[50vw] overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-[0_24px_48px_-16px_rgba(0,0,0,0.65)]"
           >
             <div className="flex items-center gap-2 border-b px-2.5 py-2">
               <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -248,7 +261,7 @@ export function GraphSpaceSwitcher({
               ) : null}
             </div>
 
-            <div className="max-h-[320px] overflow-y-auto p-1.5">
+            <div className="max-h-64 overflow-y-auto sm:max-h-80 p-1.5">
               {showDefaultOption ? (
                 <button
                   type="button"
@@ -408,6 +421,6 @@ export function GraphSpaceSwitcher({
           </div>
         ) : null}
       </div>
-    </>
+    </section>
   );
 }

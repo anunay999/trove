@@ -10,6 +10,7 @@ import {
   CompositionBarCard,
   type CompositionItem,
 } from "@/components/bencho/CompositionBarCard";
+import { GraphMaintenance } from "@/components/GraphMaintenance";
 import { RecentActivity } from "@/components/RecentActivity";
 import { PlanCard } from "@/components/PlanCard";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -68,7 +69,7 @@ function ScopeSwitch({
 }) {
   return (
     <div
-      role="tablist"
+      role="group"
       aria-label="Whose activity"
       className="inline-flex items-center rounded-md border bg-card p-0.5"
     >
@@ -78,8 +79,7 @@ function ScopeSwitch({
           <button
             key={option}
             type="button"
-            role="tab"
-            aria-selected={active}
+            aria-pressed={active}
             onClick={() => onChange(option)}
             className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
               active
@@ -156,7 +156,7 @@ function formatUtcDate(iso: string): string {
   });
 }
 
-function CompactQuotaCard({ billing }: { billing: Extract<BillingState, { enabled: true }> }) {
+function CompactQuotaCard({ billing, space }: { billing: Extract<BillingState, { enabled: true }>; space: string | null }) {
   const { notes, limit, recalls, recallLimit, chats, chatLimit, recallsResetAt } = billing.usage;
   const rows = [
     limit !== null ? { label: "Notes", used: notes, max: limit } : null,
@@ -166,17 +166,18 @@ function CompactQuotaCard({ billing }: { billing: Extract<BillingState, { enable
 
   return (
     <section className="rounded-lg border bg-card p-5">
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-[13.5px] font-medium text-foreground">Plan &amp; quotas</h2>
           <span className="rounded border border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--cta-bg)]">
             {billing.plan}
           </span>
         </div>
-        <span className="font-mono text-[10.5px] text-muted-foreground">
-          Resets {formatUtcDate(recallsResetAt)}
+        <span className="wrap-anywhere font-mono text-[10.5px] text-muted-foreground">
+          {space ? formatSpaceDisplay(space) : "Personal space"}
         </span>
       </div>
+      <p className="mt-2 text-xs text-muted-foreground">Monthly limits reset {formatUtcDate(recallsResetAt)}.</p>
 
       {rows.length > 0 ? (
         <div className="mt-4 flex flex-col gap-3">
@@ -230,7 +231,8 @@ export function UsageActivity({
   hasAccountSettings = false,
 }: UsageActivityProps) {
   const { billingEnabled: runtimeBillingEnabled } = getRuntimeConfig();
-  const [billing, setBilling] = useState<BillingState | null>(null);
+  const [billing, setBilling] = useState<BillingState | "failed" | null>(null);
+  const [billingAttempt, setBillingAttempt] = useState(0);
   const isolatedSpace = pinnedSpaceSlug ?? activeSpace ?? null;
 
   useEffect(() => {
@@ -242,7 +244,7 @@ export function UsageActivity({
           if (live) setBilling(result);
         })
         .catch(() => {
-          if (live) setBilling(null);
+          if (live) setBilling("failed");
         });
     };
     loadBilling();
@@ -251,9 +253,9 @@ export function UsageActivity({
       live = false;
       window.removeEventListener(BILLING_UPDATED_EVENT, loadBilling);
     };
-  }, [hasAccountSettings, runtimeBillingEnabled]);
+  }, [hasAccountSettings, runtimeBillingEnabled, billingAttempt]);
 
-  const effectiveBilling = hasAccountSettings && runtimeBillingEnabled ? billing : null;
+  const effectiveBilling = hasAccountSettings && runtimeBillingEnabled && billing !== "failed" ? billing : null;
 
   const memoriesSeries = useMemo(
     () => (stats?.memoriesPerDay ?? []).map((row) => ({ date: row.date, count: row.memories })),
@@ -287,17 +289,14 @@ export function UsageActivity({
   }, [stats]);
 
   const healthSlices = useMemo<BreakdownPieSlice[]>(() => {
-    if (!stats) return [];
-    const counts = stats.vitality?.counts;
-    const activeCount = counts ? counts.thriving : stats.totals.nodes;
-    const steadyCount = counts ? counts.steady : 0;
-    const staleCount = counts ? counts.fading : 0;
-    const reviewCount = counts ? counts.contested + counts.superseded : 0;
+    const counts = stats?.vitality?.counts;
+    if (!counts) return [];
+    const reviewCount = counts.contested + counts.superseded;
 
     return [
-      { id: "active", label: "Active", count: activeCount, color: "var(--cta-bg)", Icon: Zap },
-      { id: "steady", label: "Steady", count: steadyCount, color: "#38bdf8", Icon: CircleCheck },
-      { id: "stale", label: "Stale", count: staleCount, color: "#e3a15f", Icon: Clock },
+      { id: "thriving", label: "Thriving", count: counts.thriving, color: "var(--cta-bg)", Icon: Zap },
+      { id: "steady", label: "Steady", count: counts.steady, color: "#38bdf8", Icon: CircleCheck },
+      { id: "fading", label: "Fading", count: counts.fading, color: "#e3a15f", Icon: Clock },
       { id: "needs_review", label: "Needs review", count: reviewCount, color: "#fb7185", Icon: AlertCircle },
     ];
   }, [stats]);
@@ -334,9 +333,25 @@ export function UsageActivity({
 
   const billingEnabled = runtimeBillingEnabled && effectiveBilling?.enabled === true;
 
-  if (!stats && statsLoading) {
+  const hasStats = stats !== null;
+  const showPlan = hasAccountSettings && runtimeBillingEnabled && effectiveBilling?.enabled !== false;
+  useEffect(() => {
+    if (!hasStats) return;
+    const focusSection = () => {
+      const id = window.location.hash.slice(1);
+      if (!["health", "activity", "billing-section"].includes(id)) return;
+      const section = document.getElementById(id);
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start", behavior: "instant" });
+    };
+    focusSection();
+    window.addEventListener("hashchange", focusSection);
+    return () => window.removeEventListener("hashchange", focusSection);
+  }, [hasStats]);
+
+  if (!stats) {
     return (
-      <div className="flex flex-col gap-6">
+      <div role="status" aria-label="Loading usage" className="flex flex-col gap-6">
         <div className="flex items-center justify-between gap-4">
           <Skeleton className="h-8 w-52" />
           <Skeleton className="h-8 w-32" />
@@ -370,45 +385,46 @@ export function UsageActivity({
               Usage &amp; activity
             </h1>
             {isolatedSpace ? (
-              <span className="rounded-md border border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 px-2 py-0.5 font-mono text-[11px] text-foreground">
+              <span className="wrap-anywhere rounded-md border border-[var(--cta-bg)]/30 bg-[var(--cta-bg)]/10 px-2 py-0.5 font-mono text-[11px] text-foreground">
                 {formatSpaceDisplay(isolatedSpace)}
               </span>
             ) : onScopeChange ? (
               <ScopeSwitch scope={scope} onChange={onScopeChange} />
             ) : null}
           </div>
-          <p className="mt-1.5 text-[13.5px] leading-snug text-muted-foreground">
+          <p className="mt-1.5 wrap-anywhere text-[13.5px] leading-snug text-muted-foreground">
             {isolatedSpace
-              ? `Memory cadence, daily activity pulse, graph composition, and live activity log for ${formatSpaceDisplay(isolatedSpace)}.`
+              ? `Memory trends, graph health and recent activity for ${formatSpaceDisplay(isolatedSpace)}.`
               : scope === "team"
-                ? "Shared team memory cadence, graph composition, and live activity log."
+                ? "Shared team memory, graph health and recent activity."
                 : runtimeBillingEnabled
-                  ? "Memory cadence, daily activity pulse, graph composition, and workspace quotas."
-                  : "Memory cadence, daily activity pulse, graph composition, and live activity log."}
+                  ? "Memory trends, graph health, recent activity and plan limits."
+                  : "Memory trends, graph health and recent activity."}
           </p>
         </div>
       </div>
 
+      {statsLoading && <p role="status" className="mb-3 text-sm text-muted-foreground">Refreshing usage...</p>}
       {/* 4 headline mono telemetry stats (zero dots) */}
-      <div className="grid border-y sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 border-y xl:grid-cols-4">
         <TelemetryStat
           label="Total memories"
           value={stats ? stats.totals.nodes.toLocaleString() : "—"}
           meta={stats ? `${stats.totals.edges.toLocaleString()} links` : "loading"}
           accent={stats && stats.totals.nodes > 0 ? "emerald" : undefined}
-          className="py-5 pr-6 sm:border-r"
+          className="border-r py-4 pr-3 sm:py-5 sm:pr-6"
         />
         <TelemetryStat
           label="Total recalls"
           value={stats ? stats.totals.totalRecalls.toLocaleString() : "—"}
           meta="retrieved by agents"
-          className="border-t py-5 sm:border-t-0 sm:pl-6 xl:border-r xl:pr-6"
+          className="py-4 pl-3 sm:py-5 sm:pl-6 xl:border-r xl:pr-6"
         />
         <TelemetryStat
           label="Sources ingested"
           value={stats ? stats.totals.ingests.toLocaleString() : "—"}
           meta="backing documents"
-          className="border-t py-5 pr-6 sm:border-r xl:border-t-0 xl:pl-6"
+          className="border-t border-r py-4 pr-3 sm:py-5 sm:pr-6 xl:border-t-0 xl:pl-6"
         />
         <TelemetryStat
           label="Events logged"
@@ -418,7 +434,7 @@ export function UsageActivity({
               : "—"
           }
           meta={`${activeDays} active ${activeDays === 1 ? "day" : "days"}`}
-          className="border-t py-5 sm:pl-6 xl:border-t-0"
+          className="border-t py-4 pl-3 sm:py-5 sm:pl-6 xl:border-t-0"
         />
       </div>
 
@@ -443,20 +459,11 @@ export function UsageActivity({
             <Skeleton className="h-64 w-full rounded-lg" />
           )}
 
-          <CardShell
-            title="Activity log"
-            meta={stats ? `${stats.recentEvents.length} recent events` : undefined}
-          >
-            {stats ? (
+          <section id="activity" aria-label="Activity log" tabIndex={-1} className="scroll-mt-44 rounded-lg lg:scroll-mt-20">
+            <CardShell title="Activity log" meta={`${stats.recentEvents.length} recent events`}>
               <RecentActivity events={stats.recentEvents} expanded />
-            ) : (
-              <div className="flex flex-col gap-2.5">
-                <Skeleton className="h-9 w-full" />
-                <Skeleton className="h-9 w-full" />
-                <Skeleton className="h-9 w-full" />
-              </div>
-            )}
-          </CardShell>
+            </CardShell>
+          </section>
         </div>
 
         {/* Right column (5 cols): Memory composition bar + Memory health pie + Event breakdown / Quotas */}
@@ -471,17 +478,24 @@ export function UsageActivity({
             <Skeleton className="h-40 w-full rounded-lg" />
           )}
 
-          {stats ? (
-            <BreakdownPieCard
-              title="Memory health"
-              subtitle="How fresh your notes are"
-              pill={healthSummary.pill}
-              pillTone={healthSummary.tone}
-              slices={healthSlices}
-            />
-          ) : (
-            <Skeleton className="h-96 w-full rounded-lg" />
-          )}
+          <section id="health" aria-label="Graph health" tabIndex={-1} className="flex scroll-mt-44 flex-col gap-4 rounded-lg lg:scroll-mt-20">
+            {stats.vitality ? (
+              <>
+                <BreakdownPieCard
+                  title="Memory health"
+                  subtitle="Notes in the selected graph, excluding views"
+                  pill={healthSummary.pill}
+                  pillTone={healthSummary.tone}
+                  slices={healthSlices}
+                />
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  Healthy includes thriving and steady notes. Thriving notes were recently recalled or are well-connected
+                  and recently updated. Needs review counts each contested or superseded note once.
+                </p>
+              </>
+            ) : <p className="text-sm text-muted-foreground">Memory health is unavailable for this graph.</p>}
+            <GraphMaintenance lint={stats.lint} scope={scope} activeSpace={activeSpace} pinnedSpaceSlug={pinnedSpaceSlug} />
+          </section>
 
           {topActions.length > 0 ? (
             <CardShell title="Event breakdown" meta="all recorded actions">
@@ -501,15 +515,25 @@ export function UsageActivity({
           ) : null}
 
           {billingEnabled && effectiveBilling ? (
-            <CompactQuotaCard billing={effectiveBilling} />
+            <CompactQuotaCard billing={effectiveBilling} space={isolatedSpace} />
           ) : null}
         </div>
       </div>
 
       {/* Full PlanCard (storage/monthly quotas, cleanup panel, plan comparison) when billing is enabled */}
-      {billingEnabled ? (
-        <section id="billing-section" className="mt-8 rounded-lg border bg-card/45 p-6">
-          <PlanCard />
+      {showPlan ? (
+        <section id="billing-section" aria-label="Plan and limits" tabIndex={-1} className="mt-8 scroll-mt-44 rounded-lg border bg-card/45 p-4 sm:p-6 lg:scroll-mt-20">
+          {billing === "failed" ? (
+            <p role="alert" className="text-sm text-muted-foreground">
+              Could not load your plan limits.{" "}
+              <button type="button" className="underline" onClick={() => {
+                setBilling(null);
+                setBillingAttempt((value) => value + 1);
+              }}>Retry</button>
+            </p>
+          ) : billingEnabled ? (
+            <PlanCard space={isolatedSpace} />
+          ) : <p role="status" className="text-sm text-muted-foreground">Loading plan limits...</p>}
         </section>
       ) : null}
     </div>

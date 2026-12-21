@@ -33,15 +33,17 @@ export function TeamSwitcher({
   return (
     <>
       <span aria-hidden className="text-xl font-light text-border">/</span>
-      <OrganizationSwitcher
-        hidePersonal
-        appearance={{
-          baseTheme: dark ? clerkDark : undefined,
-          ...(allowOrgCreation
-            ? {}
-            : { elements: { organizationSwitcherPopoverActionButton__createOrganization: { display: "none" } } }),
-        }}
-      />
+      <section aria-label="Team" className="min-w-0 max-w-40 [&_button]:max-w-full [&_button]:truncate">
+        <OrganizationSwitcher
+          hidePersonal
+          appearance={{
+            baseTheme: dark ? clerkDark : undefined,
+            ...(allowOrgCreation
+              ? {}
+              : { elements: { organizationSwitcherPopoverActionButton__createOrganization: { display: "none" } } }),
+          }}
+        />
+      </section>
     </>
   );
 }

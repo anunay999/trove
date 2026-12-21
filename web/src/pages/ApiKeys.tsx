@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { CodeBlock } from "@/components/CodeBlock";
 import { Skeleton } from "@/components/ui/skeleton";
 import { posthog } from "@/lib/posthog";
 import { appLog } from "@/lib/logs";
@@ -15,10 +16,9 @@ export function ApiKeys({ onOpenAgents }: { onOpenAgents?: () => void }) {
   const [serviceTokens, setServiceTokens] = useState<ServiceTokenSummary[]>([]);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>(["graph:read", "graph:write"]);
-  const [freshSecret, setFreshSecret] = useState<string | null>(null);
+  const [freshKey, setFreshKey] = useState<{ id: string; secret: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -50,9 +50,8 @@ export function ApiKeys({ onOpenAgents }: { onOpenAgents?: () => void }) {
       const result = await createKey(name.trim(), scopes);
       posthog.capture("api_key_created", { scopes, scope_count: scopes.length });
       appLog.info("api key created", { scope_count: scopes.length });
-      setFreshSecret(result.secret);
+      setFreshKey({ id: result.key.id, secret: result.secret });
       setName("");
-      setCopied(false);
       await load();
     } catch (cause) {
       appLog.error("api key creation failed", { scope_count: scopes.length });
@@ -126,29 +125,24 @@ export function ApiKeys({ onOpenAgents }: { onOpenAgents?: () => void }) {
         </fieldset>
       </form>
 
-      {freshSecret && (
-        <div className="mt-6 rounded-lg border border-[var(--signal)]/40 bg-[var(--signal)]/5 p-4">
-          <p className="text-[13px] font-medium">Copy this key now — you can also find snippets prefilled on the Agents tab.</p>
-          <div className="mt-2.5 flex items-center gap-2">
-            <code className="flex-1 overflow-x-auto rounded-md border bg-background px-3 py-2 font-mono text-[12px]">{freshSecret}</code>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(freshSecret).then(() => setCopied(true));
-              }}
-              className="h-8 shrink-0 rounded-md border px-3 text-[12px] text-muted-foreground transition-colors hover:text-foreground"
-            >
-              {copied ? "Copied" : "Copy"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setFreshSecret(null)}
-              className="h-8 shrink-0 rounded-md border px-3 text-[12px] text-muted-foreground transition-colors hover:text-foreground"
-            >
-              Done
-            </button>
-          </div>
-        </div>
+      {freshKey && (
+        <section className="mt-6 space-y-3">
+          <p className="text-sm">Key created. Copy it now or select it in Connect an agent.</p>
+          <CodeBlock
+            key={freshKey.id}
+            label="New API key"
+            code={freshKey.secret}
+            maskedCode={"\u2022".repeat(12)}
+            copyLabel="Copy key"
+          />
+          <button
+            type="button"
+            onClick={() => setFreshKey(null)}
+            className="h-8 rounded-md border px-3 text-xs hover:bg-secondary"
+          >
+            Done
+          </button>
+        </section>
       )}
 
       {error && <p className="mt-4 text-[13px] text-destructive">{error}</p>}
@@ -212,6 +206,7 @@ export function ApiKeys({ onOpenAgents }: { onOpenAgents?: () => void }) {
                       if (window.confirm(`Revoke "${key.name}"? Agents using it will lose access immediately.`)) {
                         void revokeKey(key.id).then(() => {
                           posthog.capture("api_key_revoked", { scopes: key.scopes, was_used: Boolean(key.lastUsedAt) });
+                          if (freshKey?.id === key.id) setFreshKey(null);
                           return load();
                         });
                       }
