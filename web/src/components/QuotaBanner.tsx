@@ -177,7 +177,7 @@ export function QuotaBanner({
       role={meter.reached ? "status" : "note"}
       className="shrink-0 border-b border-[var(--signal)]/30 bg-[var(--signal)]/[0.08]"
     >
-      <div className="mx-auto flex min-h-10 w-full max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-6 py-2 text-[13px] 2xl:max-w-[88rem]">
+      <div className="mx-auto flex min-h-10 w-full max-w-7xl flex-col items-start gap-x-4 gap-y-2 px-4 py-2 sm:flex-row sm:items-center sm:px-6 text-[13px] 2xl:max-w-[88rem]">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <span
             className="size-1.5 shrink-0 rounded-full bg-[var(--signal)]"
@@ -186,7 +186,7 @@ export function QuotaBanner({
           <p className="min-w-0 leading-snug text-foreground/95">{message}</p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           {meter.isStorage ? (
             <button
               type="button"

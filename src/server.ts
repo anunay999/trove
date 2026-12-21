@@ -1141,6 +1141,24 @@ app.get("/v1/stats", async (context) => {
   }
   recentEvents.splice(12);
 
+  // Reuse this scope's current snapshot. Deleted or inaccessible records
+  // keep their audit IDs without looking them up outside the selected graph.
+  const nodeTitles = new Map(snapshot.nodes.map((node) => [node.id, node.title]));
+  const activityTitle = ({ entityTable, entityId }: GraphEvent): string | null => {
+    if (entityTable === "node") return nodeTitles.get(entityId) ?? null;
+    if (entityTable === "source") return sourceRows.find((row) => row.id === entityId)?.title ?? null;
+    if (entityTable === "graph_view") return snapshot.views?.find((view) => view.id === entityId)?.title ?? null;
+    if (entityTable === "edge") {
+      const edge = snapshot.edges.find((row) => row.id === entityId);
+      if (edge) {
+        const from = nodeTitles.get(edge.fromNodeId);
+        const to = nodeTitles.get(edge.toNodeId);
+        if (from && to) return `${from} → ${to}`;
+      }
+    }
+    return null;
+  };
+
   const statsNow = new Date();
   const vitalityResult = classifyGraphVitality(snapshot.nodes, snapshot.edges, lintReport.findings, statsNow);
 
@@ -1166,7 +1184,7 @@ app.get("/v1/stats", async (context) => {
     sourcesPerDay: sourceDays.byDocumentDate,
     sourcesIngestedPerDay: sourceDays.byIngestDate,
     topAccessed,
-    recentEvents,
+    recentEvents: recentEvents.map((event) => ({ ...event, title: activityTitle(event) })),
     jobs: countBy(jobList, (job) => job.status),
     // The last self-test the worker ran: which notes the graph could not find
     // when asked about them in their own words. Read off the job it already
@@ -1175,6 +1193,7 @@ app.get("/v1/stats", async (context) => {
     selfTest: latestSelfTest,
     lint: {
       summary: lintReport.summary,
+      byCode: countBy(lintReport.findings, (finding) => finding.code),
       findings: lintReport.findings.slice(0, 8),
     },
     vitality: vitalityResult.summary,

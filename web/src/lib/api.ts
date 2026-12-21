@@ -123,6 +123,8 @@ export type Stats = {
   }>;
   recentEvents: Array<{
     id: string;
+    /** Current title or link endpoints in the selected graph, if still visible. */
+    title?: string | null;
     action: string;
     entityTable: string;
     entityId: string;
@@ -148,6 +150,8 @@ export type Stats = {
     ranAt: string | null;
   } | null;
   lint: {
+    /** Counts from the report, before the findings preview is limited to eight. */
+    byCode?: CountRow[];
     summary: { nodes: number; edges: number; findings: number; errors: number; warnings: number };
     findings: Array<{ severity: "info" | "warning" | "error"; code: string; message: string }>;
   };

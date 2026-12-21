@@ -11,7 +11,7 @@ import { Agents } from "@/pages/Agents";
 import { UsageActivity } from "@/pages/UsageActivity";
 import { Settings, type SettingsSection } from "@/pages/Settings";
 import { WaitlistGate } from "@/pages/WaitlistGate";
-import { Gauge, KeyRound, ShieldCheck } from "lucide-react";
+import { Gauge, KeyRound, Plug, ShieldCheck } from "lucide-react";
 import { motion } from "motion/react";
 import { AuthControls, type AccountMenuItem } from "@/components/AuthControls";
 import { GraphSpaceSwitcher } from "@/components/GraphSpaceSwitcher";
@@ -62,6 +62,7 @@ function settingsSectionFor(candidate: Tab): SettingsSection {
 /** Quick account shortcuts in the Clerk avatar dropdown. */
 const MENU_TABS: Partial<Record<Tab, { label: string; icon: ReactNode }>> = {
   usage: { label: "Usage & billing", icon: <Gauge className="size-4" /> },
+  agents: { label: "Connect an agent", icon: <Plug className="size-4" /> },
   keys: { label: "API keys", icon: <KeyRound className="size-4" /> },
   admin: { label: "Admin", icon: <ShieldCheck className="size-4" /> },
 };
@@ -110,7 +111,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>(() => tabFromPath(window.location.pathname));
   // The app is dark only; components still take `dark` so their palettes stay explicit.
   const dark = true;
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [statsResult, setStats] = useState<{ key: string; data: Stats } | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
   const [graphFocusNodeId, setGraphFocusNodeId] = useState<string | null>(() =>
@@ -201,14 +202,20 @@ export default function App() {
       applyMeResult(result);
       return result;
     } catch {
-      if (seq === meSeq.current && !signedInRef.current) {
+      if (seq === meSeq.current) {
         setMe(null);
+        if (signedInRef.current) setError("Could not load your account. Try again.");
       }
       return null;
     }
   }, [applyMeResult]);
 
   useEffect(() => {
+    // A restored session already started its authenticated request in AuthControls.
+    if (signedInRef.current) {
+      setAuthProbed(true);
+      return;
+    }
     let live = true;
     const seq = (meSeq.current += 1);
     void fetchMe()
@@ -219,6 +226,9 @@ export default function App() {
       .catch(() => {
         if (live && seq === meSeq.current && !signedInRef.current) {
           setMe(null);
+          if (!clerkEnabled && window.localStorage.getItem("trove_token")) {
+            setError("API key was rejected or the server is unreachable.");
+          }
         }
       })
       .finally(() => {
@@ -227,7 +237,7 @@ export default function App() {
     return () => {
       live = false;
     };
-  }, [applyMeResult]);
+  }, [applyMeResult, clerkEnabled]);
 
   const identity = me?.identity ?? null;
   const impersonating = me?.impersonating ?? null;
@@ -259,18 +269,22 @@ export default function App() {
   const effectiveSpace = pinnedSpaceSlug ?? requestSpace;
   const hasTeam = !!(me?.hasTeam ?? probedTeam);
   const showTeamScope = hasTeam && !effectiveSpace;
-  // Agents reads lint from the same stats, and that is always your own graph.
-  const statsScope = showTeamScope && (tab === "overview" || tab === "usage") ? overviewScope : "mine";
+  const statsScope = showTeamScope ? overviewScope : "mine";
+  // Also guard the render before effects run (Back, Forward, or a change in another tab).
+  const statsKey = JSON.stringify([
+    me?.actorId, identity?.clerkUserId, impersonating?.clerkUserId, me?.teamOrgId, effectiveSpace, statsScope,
+  ]);
+  const stats = statsResult?.key === statsKey ? statsResult.data : null;
   const snapshotScope = showTeamScope ? graphScope : "mine";
 
   const tokenMode = !signedIn && hasApiToken && (tokenDashboard || !clerkEnabled);
-  const canLoad = signedIn || authDisabled || (tokenMode && authProbed);
+  const canLoad = signedIn ? me !== null && !isWaitlisted : authDisabled || (tokenMode && me !== null);
 
   /**
    * Decoupled, route-scoped loaders with independent sequence guards:
    * - Never fire guaranteed 401s before auth is settled (e.g. anonymous / bot visits).
    * - Only fetch /v1/graph when the Graph tab is active, and only fetch /v1/stats
-   *   when Overview, Agents, or Usage is active. Changing one scope never refetches the other.
+   *   when Overview or Usage is active. Changing one scope never refetches the other.
    */
   const statsSeq = useRef(0);
   const graphSeq = useRef(0);
@@ -279,16 +293,16 @@ export default function App() {
     setError(null);
     setStatsLoading(true);
     try {
-      const statsResult = await fetchStats(statsScope, requestSpace);
+      const data = await fetchStats(statsScope, requestSpace);
       if (seq !== statsSeq.current) return;
-      setStats(statsResult);
+      setStats({ key: statsKey, data });
     } catch (cause) {
       if (seq !== statsSeq.current) return;
       setError(cause instanceof Error ? cause.message : "Failed to load Trove stats.");
     } finally {
       if (seq === statsSeq.current) setStatsLoading(false);
     }
-  }, [statsScope, requestSpace]);
+  }, [statsKey, statsScope, requestSpace]);
 
   const loadGraph = useCallback(async () => {
     const seq = (graphSeq.current += 1);
@@ -309,22 +323,15 @@ export default function App() {
   }, [snapshotScope, requestSpace]);
 
   const load = useCallback(async () => {
-    if (tab === "graph") {
+    if (signedIn && !me) {
+      setError(null);
+      await refreshMe();
+    } else if (tab === "graph") {
       await loadGraph();
     } else {
       await loadStats();
     }
-  }, [tab, loadGraph, loadStats]);
-
-  useEffect(() => {
-    if (!canLoad) return;
-    if (tab === "overview" || tab === "agents" || tab === "usage") void loadStats();
-  }, [canLoad, tab, loadStats]);
-
-  useEffect(() => {
-    if (!canLoad) return;
-    if (tab === "graph") void loadGraph();
-  }, [canLoad, tab, loadGraph]);
+  }, [tab, loadGraph, loadStats, signedIn, me, refreshMe]);
 
   const onSessionChange = useCallback(
     (isSignedIn: boolean, loaded: boolean) => {
@@ -332,6 +339,16 @@ export default function App() {
       signedInRef.current = isSignedIn;
       setClerkLoaded(loaded);
       setSignedIn(isSignedIn);
+      if (isSignedIn || wasSignedIn) {
+        // Do not keep the previous account's list or dialog while /me resolves.
+        meSeq.current += 1;
+        statsSeq.current += 1;
+        graphSeq.current += 1;
+        if (wasSignedIn) setError(null);
+        setStats(null);
+        setSnapshot(null);
+        setMe(null);
+      }
       if (isSignedIn) {
         setDrawer((current) => ({ ...current, open: false }));
         void refreshMe();
@@ -373,7 +390,7 @@ export default function App() {
   })();
   const graphKey = `${effectiveSpace ?? "default"}::${snapshotScope}`;
 
-  const dashboardReady = !error && (signedIn ? !isWaitlisted : tokenMode || authDisabled);
+  const dashboardReady = signedIn ? !isWaitlisted && !!me : (tokenMode && !!me) || authDisabled;
   const clerkSettling = clerkEnabled && !clerkLoaded;
   // Without Clerk the key form is the default view, so wait for /v1/me first:
   // a server with auth off needs no key, and the form must not flash at it.
@@ -404,8 +421,8 @@ export default function App() {
   const allTabs: Tab[] = [
     "overview",
     "graph",
-    "agents",
     "usage",
+    "agents",
     ...(hasAccountSettings ? (["keys", "settings"] as const) : []),
     ...(isAdmin ? (["admin"] as const) : []),
   ];
@@ -415,13 +432,28 @@ export default function App() {
     ? allTabs.filter((candidate) => !isSettingsTab(candidate))
     : allTabs;
   const activeTab: Tab = tabs.includes(tab) ? tab : "overview";
+
+  useEffect(() => {
+    if (!canLoad) return;
+    if (activeTab !== "overview" && activeTab !== "usage") return;
+    void loadStats();
+    return () => { statsSeq.current += 1; };
+  }, [canLoad, activeTab, loadStats]);
+
+  useEffect(() => {
+    if (!canLoad) return;
+    if (activeTab !== "graph") return;
+    void loadGraph();
+    return () => { graphSeq.current += 1; };
+  }, [canLoad, activeTab, loadGraph]);
+
   const accountMenu = clerkEnabled && signedIn;
-  // Primary header destinations: Overview, Graph, Agents, Usage, plus Settings (Clerk accounts)
+  // /agents remains a bookmarkable setup destination via the account menu and Overview.
+  // Primary destinations include Settings (Clerk accounts)
   // or Admin directly (token-mode / local-dev admins without Clerk).
   const navTabs: Array<{ id: Tab; label: string; active: boolean }> = [
     { id: "overview", label: "Overview", active: activeTab === "overview" },
     { id: "graph", label: "Graph", active: activeTab === "graph" },
-    { id: "agents", label: "Agents", active: activeTab === "agents" },
     { id: "usage", label: "Usage", active: activeTab === "usage" },
     ...(tabs.includes("keys")
       ? [{ id: "keys" as const, label: "Settings", active: isSettingsTab(activeTab) }]
@@ -434,6 +466,11 @@ export default function App() {
   // forward walk the tabs instead of walking out of the app.
   const selectTab = useCallback(
     (next: Tab, hash = "") => {
+      if (error && next === tab) {
+        void load();
+        return;
+      }
+      setError(null);
       setTab(next);
       if (next === "graph") {
         graphFocusNodeIdRef.current = null;
@@ -456,10 +493,11 @@ export default function App() {
         window.dispatchEvent(new HashChangeEvent("hashchange"));
       }
     },
-    [overviewScope, showTeamScope, canManageOrgs, activeSpace],
+    [overviewScope, showTeamScope, canManageOrgs, activeSpace, error, tab, load],
   );
 
   const handleSelectSpace = useCallback((next: string | null) => {
+    if (next === getActiveSpace()) return;
     const cleanedSearch = searchWithoutGraphParams(window.location.search);
     const normalized = setActiveSpace(next, { syncUrl: false });
     const nextSearch = writeSpaceToSearch(cleanedSearch, normalized);
@@ -508,6 +546,7 @@ export default function App() {
   );
 
   const accountMenuItems: AccountMenuItem[] = tabs.flatMap((candidate) => {
+    if (impersonating && candidate === "agents") return [];
     const item = MENU_TABS[candidate];
     if (!item) return [];
     const label = candidate === "usage" && !config.billingEnabled ? "Usage" : item.label;
@@ -515,10 +554,12 @@ export default function App() {
   });
   // A new scope is a different graph: drop the old one so nothing stale stays on screen.
   const changeGraphScope = useCallback((next: Scope) => {
+    if (next === graphScope) return;
     setSnapshot(null);
     setGraphScope(next);
-  }, []);
+  }, [graphScope]);
   const changeOverviewScope = useCallback((next: Exclude<Scope, "all">) => {
+    if (next === overviewScope) return;
     setStats(null);
     setOverviewScope(next);
     const params = new URLSearchParams(window.location.search);
@@ -528,10 +569,11 @@ export default function App() {
     const qs = params.toString();
     const target = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
     window.history.replaceState(null, "", target);
-  }, []);
+  }, [overviewScope]);
 
   useEffect(() => {
     const onPopState = () => {
+      setError(null);
       setTab(tabFromPath(window.location.pathname));
       setOverviewScope(overviewScopeFromSearch(window.location.search));
       syncActiveSpaceFromUrl(window.location.search);
@@ -587,21 +629,10 @@ export default function App() {
   return (
     <div className={activeTab === "graph" && dashboardReady ? "flex h-dvh flex-col overflow-hidden" : "flex min-h-screen flex-col"}>
       <header className="sticky top-0 z-20 shrink-0 border-b bg-background/95 backdrop-blur-sm">
-        {/* Three regions, and the outer two carry the centring. The tabs used to
-            take `flex-1` and start at their own left edge, which pinned them
-            against the wordmark and left the whole right half empty. Giving the
-            brand and the controls `flex-1` instead makes them equal, so the
-            nav — sized to its content — sits on the header's true centre
-            whatever the tab count, and still lands right when there is no nav
-            at all (signed out), where two equal siblings simply split the bar.
-
-            Below sm none of that applies: five tabs and the account controls do
-            not fit one 375px line, so the tab row wraps to its own (order-last,
-            full width, bled to the edges so it scrolls past the padding). From
-            sm it sits back inline and absorbs any remaining squeeze by
-            scrolling, so the document never gets a horizontal scrollbar. */}
-        <div className="flex min-h-14 w-full flex-wrap items-center gap-x-6 gap-y-2 px-6 py-2 sm:flex-nowrap sm:py-0">
-          <div className="flex min-w-0 shrink-0 items-center gap-3 sm:flex-1">
+        {/* Keep the wide nav centered between equal columns. At smaller widths
+            the selectors and account controls get the full row to themselves. */}
+        <div className="flex min-h-14 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 sm:px-6 lg:flex-nowrap lg:gap-x-5 lg:py-0">
+          <div className="relative flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:flex-1 sm:flex-nowrap xl:gap-3">
             <a href="/" className="flex shrink-0 items-center gap-2 font-display text-[19px] font-medium tracking-[-0.03em]">
               <img src="/favicon.svg?v=4" alt="" className="size-5" />
               Trove
@@ -624,14 +655,14 @@ export default function App() {
             ) : null}
           </div>
           {dashboardReady && (
-            <nav className="order-last -mx-6 flex w-[calc(100%+3rem)] items-center gap-1 overflow-x-auto px-6 py-1 [scrollbar-width:none] sm:order-none sm:mx-0 sm:w-auto sm:min-w-0 sm:shrink sm:justify-center sm:px-0 [&::-webkit-scrollbar]:hidden">
+            <nav aria-label="Main" className="order-last flex w-full flex-wrap items-center justify-center gap-1 py-1 lg:order-none lg:w-auto lg:shrink-0">
               {navTabs.map((candidate) => (
                 <button
                   key={candidate.id}
                   type="button"
                   onClick={() => selectTab(candidate.id)}
                   aria-current={candidate.active ? "page" : undefined}
-                  className={`relative shrink-0 px-3 py-2 text-[13px] transition-colors ${
+                  className={`relative shrink-0 rounded-sm px-2 py-2 text-[13px] transition-colors sm:px-3 ${
                     candidate.active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -647,7 +678,7 @@ export default function App() {
               ))}
             </nav>
           )}
-          <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3 sm:flex-1 sm:justify-end">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 sm:gap-3 lg:flex-1 lg:flex-nowrap">
             {dashboardReady && (activeTab === "overview" || activeTab === "graph" || activeTab === "usage") && (
               <button
                 type="button"
@@ -707,13 +738,14 @@ export default function App() {
 
       {dashboardReady && !impersonating && hasAccountSettings && config.billingEnabled && (
         <QuotaBanner
+          key={effectiveSpace}
           enabled={true}
-          onOpenUsage={() => selectTab("usage")}
+          onOpenUsage={() => selectTab("usage", "#billing-section")}
           onOpenCleanup={() => selectTab("usage", "#cleanup")}
         />
       )}
 
-      {clerkSettling ? (
+      {clerkSettling || (signedIn && !me && !error) ? (
         <div className="flex flex-1 items-center justify-center">
           <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">Loading…</p>
         </div>
@@ -768,7 +800,6 @@ export default function App() {
                 void refreshMe().then((resolved) => {
                   if (resolved) {
                     setSignedOutView(defaultSignedOutView(clerkEnabled));
-                    void load();
                   } else {
                     window.localStorage.removeItem("trove_token");
                     setHasApiToken(false);
@@ -805,10 +836,10 @@ export default function App() {
         </div>
       ) : error ? (
         <div className="mx-auto mt-16 max-w-md rounded-lg border bg-card p-6 text-center">
-          <p className="text-sm text-muted-foreground">{error}</p>
-          <p className="mt-2 font-mono text-[11px] text-muted-foreground">
-            Is the Trove API running on :8787?
-          </p>
+          <p role="alert" className="text-sm text-muted-foreground">{error}</p>
+          <button type="button" onClick={() => void load()} className="mt-4 rounded-md border px-3 py-2 text-sm">
+            Try again
+          </button>
           {activeSpace ? (
             <button
               type="button"
@@ -822,7 +853,9 @@ export default function App() {
       ) : activeTab === "overview" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
           <Overview
+            key={statsKey}
             stats={stats}
+            statsLoading={statsLoading}
             dark={dark}
             scope={statsScope}
             activeSpace={effectiveSpace}
@@ -836,7 +869,7 @@ export default function App() {
             }}
             onExploreInGraph={exploreInGraph}
             onOpenAgents={() => selectTab("agents")}
-            onOpenUsage={() => selectTab("usage")}
+            onOpenUsage={(hash) => selectTab("usage", hash)}
           />
         </main>
       ) : activeTab === "graph" ? (
@@ -861,7 +894,7 @@ export default function App() {
       ) : activeTab === "agents" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
           <Agents
-            stats={stats}
+            key={statsKey}
             activeSpace={activeSpace}
             pinnedSpaceSlug={pinnedSpaceSlug}
             onOpenKeys={tabs.includes("keys") ? () => selectTab("keys") : undefined}
@@ -871,6 +904,7 @@ export default function App() {
       ) : activeTab === "usage" ? (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
           <UsageActivity
+            key={statsKey}
             stats={stats}
             statsLoading={statsLoading}
             scope={statsScope}

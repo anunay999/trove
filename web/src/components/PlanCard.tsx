@@ -143,7 +143,7 @@ function PlanComparison({ plans, activePlanId }: { plans: PlanSummary[]; activeP
  * quotas separately from monthly-resetting allowances, alongside plan status
  * and Dodo checkout/portal actions.
  */
-export function PlanCard() {
+export function PlanCard({ space }: { space?: string | null }) {
   const [billing, setBilling] = useState<BillingState | null | "loading">("loading");
   const [interval, setInterval] = useState<BillingInterval>("monthly");
   const [busy, setBusy] = useState(false);
@@ -200,7 +200,7 @@ export function PlanCard() {
   if (billing === "loading") {
     return (
       <div className="flex flex-col gap-6">
-        <Skeleton className="h-14 w-72" />
+        <Skeleton className="h-14 w-72 max-w-full" />
         <div className="flex flex-col gap-4 border-t pt-6">
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
@@ -211,7 +211,16 @@ export function PlanCard() {
     );
   }
 
-  if (!billing || !billing.enabled) {
+  if (!billing) {
+    return (
+      <p role="alert" className="text-sm text-muted-foreground">
+        Could not load your plan limits.{" "}
+        <button type="button" className="underline" onClick={refreshBilling}>Retry</button>
+      </p>
+    );
+  }
+
+  if (!billing.enabled) {
     return (
       <div>
         <h2 className="font-display text-xl font-medium tracking-[-0.025em]">Usage &amp; billing</h2>
@@ -379,13 +388,13 @@ export function PlanCard() {
         <section className="mt-8 border-t pt-6">
           <div className="flex items-baseline justify-between gap-4">
             <h3 className="text-sm font-medium">Storage</h3>
-            <span className="font-mono text-[11px] text-muted-foreground">Live in your personal space</span>
+            <span className="wrap-anywhere font-mono text-[11px] text-muted-foreground">{space ? `Graph: ${space}` : "Personal space"}</span>
           </div>
           <div className="mt-4 divide-y">
             {limit !== null ? (
               <UsageRow
                 label="Notes"
-                description="active memories"
+                description="all saved notes except retired ones"
                 usedText={notes.toLocaleString("en-US")}
                 limitText={limit.toLocaleString("en-US")}
                 share={noteShare}

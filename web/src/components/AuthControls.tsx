@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { SignedIn, SignedOut, UserButton, useAuth, useUser } from "@clerk/clerk-react";
 import { clerkDark } from "@/themes/clerk";
 import { setSessionTokenProvider } from "@/lib/api";
@@ -18,7 +18,7 @@ export function AuthControls({ onOpenLogin, onSessionChange, dark, menu = [] }: 
   /** Pages that live under the avatar instead of the tab row. */
   menu?: AccountMenuItem[];
 }) {
-  const { isSignedIn, isLoaded, getToken, orgId } = useAuth();
+  const { isSignedIn, isLoaded, getToken, orgId, userId: sessionUserId } = useAuth();
   const { user } = useUser();
   const identifiedId = useRef<string | null>(null);
 
@@ -43,14 +43,13 @@ export function AuthControls({ onOpenLogin, onSessionChange, dark, menu = [] }: 
     }
   }, [isSignedIn, isLoaded, userId, userEmail, userName]);
 
-  useEffect(() => {
-    if (isSignedIn) {
-      setSessionTokenProvider(() => getToken());
-    } else {
-      setSessionTokenProvider(null);
-    }
+  useLayoutEffect(() => {
+    setSessionTokenProvider(isSignedIn ? () => getToken() : null);
+  }, [isSignedIn, getToken]);
+
+  useLayoutEffect(() => {
     onSessionChange(!!isSignedIn, isLoaded);
-  }, [isSignedIn, isLoaded, getToken, orgId, onSessionChange]);
+  }, [isSignedIn, isLoaded, orgId, sessionUserId, onSessionChange]);
 
   return (
     <>
