@@ -39,7 +39,7 @@ import {
   visibleTiers,
 } from "./toolDefinitions.js";
 import { createWorkspaceSkillsExtension, getSkill } from "./skills.js";
-import { writableTeamId } from "./spaces.js";
+import { refuseTeamPolicyChange, writableTeamId } from "./spaces.js";
 import { SkillCatalog, type SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
 import type { GraduatedSkillStore } from "./graduatedSkills.js";
@@ -627,6 +627,10 @@ export function createTroveMcpServer(
             if (!teamOwner) {
               return jsonToolError({ error: "no_team", message: "You are not in a team." });
             }
+            // Inspecting the team policy stays open to every member.
+            const changes = input.policy !== undefined || input.approveProposalId || input.dismissProposalId;
+            const refusal = changes ? refuseTeamPolicyChange(operationContext) : null;
+            if (refusal) return jsonToolError(refusal);
             policyOwner = normalizePolicyOwnerId(teamOwner);
           } else {
             policyOwner = normalizePolicyOwnerId(operationContext?.ownerId);

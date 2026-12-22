@@ -230,6 +230,8 @@ export type GraphOperationContext = {
   spaceSlug?: string | undefined;
   /** Clerk team organization ID when acting within a Clerk team workspace. */
   teamOrgId?: string | undefined;
+  /** The caller's role in that team. */
+  teamRole?: "admin" | "member" | undefined;
   /** Bypass owner scoping entirely (auth-disabled local/CI, maintenance jobs). */
   superuser?: boolean | undefined;
 };

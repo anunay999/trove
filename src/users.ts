@@ -37,6 +37,8 @@ export type ResolvedApiKey = {
   status: AppUser["status"];
 };
 
+export type TeamRole = "admin" | "member";
+
 export type Spaces = {
   /** Null only if the user has no personal tenant row. */
   tenantId: string | null;
@@ -44,6 +46,8 @@ export type Spaces = {
   clerkOrgId: string | null;
   ownerId: string;
   sharedOwnerIds: string[];
+  /** The user's role in the active team; null in the personal tenant. */
+  teamRole: TeamRole | null;
 };
 
 /** Account moments the lifecycle pings (src/lifecycle.ts) react to. Approval and
@@ -284,7 +288,7 @@ export class UserStore implements CommunicationLedger {
 
     const promise = (async (): Promise<Spaces> => {
       const result = await this.pool.query(
-        `select t.id as tenant_id, t.clerk_org_id, p.id as private_id, s.id as shared_id,
+        `select t.id as tenant_id, t.clerk_org_id, m.role as team_role, p.id as private_id, s.id as shared_id,
                 pt.id as personal_tenant_id
          from app_user u
          left join tenant t on t.id = u.active_tenant_id
@@ -302,12 +306,14 @@ export class UserStore implements CommunicationLedger {
             clerkOrgId: row.clerk_org_id == null ? null : String(row.clerk_org_id),
             ownerId: String(row.private_id),
             sharedOwnerIds: row.shared_id ? [String(row.shared_id)] : [],
+            teamRole: row.clerk_org_id == null ? null : row.team_role === "admin" ? "admin" : "member",
           }
         : {
             tenantId: row?.personal_tenant_id ? String(row.personal_tenant_id) : null,
             clerkOrgId: null,
             ownerId: userId,
             sharedOwnerIds: [],
+            teamRole: null,
           };
     })().finally(() => {
       this.spacesInFlight.delete(userId);
@@ -351,6 +357,15 @@ export class UserStore implements CommunicationLedger {
     } finally {
       client.release();
     }
+  }
+
+  /** Follow a role change made in Clerk; the stored role is what team-admin checks read. */
+  async setTeamRole(userId: string, clerkOrgId: string, role: TeamRole): Promise<void> {
+    await this.pool.query(
+      `update tenant_member m set role = $3 from tenant t
+       where t.id = m.tenant_id and t.clerk_org_id = $2 and m.user_id = $1`,
+      [userId, clerkOrgId, role],
+    );
   }
 
   async usePersonalSpace(userId: string): Promise<void> {

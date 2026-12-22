@@ -12,7 +12,7 @@ import {
   type WorkspacePolicy,
   type WorkspacePolicyStore,
 } from "../workspacePolicy.js";
-import { writableTeamId } from "../spaces.js";
+import { refuseTeamPolicyChange, writableTeamId } from "../spaces.js";
 
 export type PolicyRouteDeps = {
   policyStore: WorkspacePolicyStore;
@@ -53,6 +53,8 @@ function resolvePolicyOwner(auth: AuthContext, scope: string | undefined, access
       { status: 404 },
     );
   }
+  const refusal = access === "write" ? refuseTeamPolicyChange(op) : null;
+  if (refusal) return Response.json(refusal, { status: 403 });
   return normalizePolicyOwnerId(teamSpace);
 }
 

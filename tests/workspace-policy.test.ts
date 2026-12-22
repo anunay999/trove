@@ -848,7 +848,7 @@ describe("workspace policy: HTTP router (/v1/policy)", () => {
 
   it("serves GET /v1/policy, PUT /v1/policy (merge & replace), GET /v1/policy/export, and proposal approve/dismiss", async () => {
     const { app, policyStore, seenScopes } = createTestApp(
-      makeAuth({ ownerId: "space-mine", sharedOwnerIds: ["space-team"] }),
+      makeAuth({ ownerId: "space-mine", sharedOwnerIds: ["space-team"], teamRole: "admin" }),
     );
 
     // 1. Initial GET returns empty policy + default resolved
@@ -980,6 +980,35 @@ describe("workspace policy: HTTP router (/v1/policy)", () => {
     const mineGet = await app.request("/v1/policy");
     const mineBody = (await mineGet.json()) as { policy: WorkspacePolicy };
     assert.equal(mineBody.policy.anchors, undefined);
+  });
+
+  it("lets a member read the team policy but not change it or settle its proposals", async () => {
+    const { app, policyStore } = createTestApp(
+      makeAuth({ ownerId: "space-mine", sharedOwnerIds: ["space-team"], teamRole: "member" }),
+    );
+    await policyStore.setPolicy("space-team", { enforcement: "strict" });
+    await policyStore.addProposals("space-team", [
+      { id: "prop-1", kind: "add_predicate", title: "Add monitors", reason: "Seen 8 times", patch: { predicates: ["monitors"] } },
+    ]);
+    const put = (path: string, body: object) =>
+      app.request(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+    for (const refused of [
+      await put("/v1/policy?scope=team", { mode: "replace", policy: {} }),
+      await put("/v1/policy", { space: "team", policy: { enforcement: "nudge" } }),
+      await app.request("/v1/policy/proposals/prop-1/approve?scope=team", { method: "POST" }),
+      await app.request("/v1/policy/proposals/prop-1/dismiss?scope=team", { method: "POST" }),
+    ]) {
+      assert.equal(refused.status, 403);
+      assert.equal(((await refused.json()) as { error: string }).error, "team_admin_required");
+    }
+
+    const read = await app.request("/v1/policy?scope=team");
+    assert.equal(read.status, 200);
+    const body = (await read.json()) as { policy: WorkspacePolicy; proposals: PolicyProposal[] };
+    assert.deepEqual(body.policy, { enforcement: "strict" });
+    assert.equal(body.proposals.length, 1);
+    assert.equal((await put("/v1/policy", { policy: { enforcement: "strict" } })).status, 200, "a member lost control of their own policy");
   });
 
   it("returns 404 on ?scope=team when caller has no team and passes through auth rejections", async () => {

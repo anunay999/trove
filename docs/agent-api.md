@@ -502,7 +502,7 @@ All isolation checks **fail closed**:
 | Endpoint | Scope | Description |
 |---|---|---|
 | `POST /v1/shareable` | `graph:write` | List private notes eligible to promote to the team workspace (flags `looksLikeCredential` and `closestTeamNote`) |
-| `POST /v1/share` | `graph:write` | Move approved private notes (`nodeIds`/`slugs`) to the team space, or pass `keepPrivate: true` to decline |
+| `POST /v1/share` | `graph:write` | Move approved private notes (`nodeIds`/`slugs`) to the team space, or pass `keepPrivate: true` to decline. A `strict` team policy skips notes that break it; pass `inferred: true` for your own uncited inference |
 | `POST /v1/unshare` | `graph:write` | Move previously shared notes back to the sharer's private space (sharer or admin only) |
 
 ### Living Workspace Policy
@@ -511,7 +511,7 @@ All isolation checks **fail closed**:
 |---|---|---|
 | `GET /v1/policy` · `PUT /v1/policy` | `graph:read` / `graph:write` | Inspect or update workspace policy (`enforcement: "nudge" \| "strict"`, custom `kinds`, allowed `predicates`, `predicateAliases`, `anchors`, `rules`, `retention`, and declarative `strategies`). Pass `GET /v1/policy?effective=true` to inspect the merged policy inherited down a hierarchical namespace chain (child overrides parent). |
 | `GET /v1/policy/export` | `graph:read` | Export the active `trove.policy.json` definition |
-| `POST /v1/policy/proposals/:id/approve` · `dismiss` | `graph:write` | Approve or dismiss policy proposals surfaced from usage |
+| `POST /v1/policy/proposals/:id/approve` · `dismiss` | `graph:write` | Approve or dismiss policy proposals surfaced from usage. With `scope=team`, this and `PUT /v1/policy` need a team admin (403 `team_admin_required`) |
 
 #### Declarative Memory Strategies
 

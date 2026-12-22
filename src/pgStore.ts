@@ -150,6 +150,7 @@ import { createRecallRerankerFromEnv, type Reranker } from "./rerank.js";
 import { createReconcileJudgeFromEnv, type ReconcileJudge } from "./reconcile.js";
 import { slugify } from "./slug.js";
 import { looksLikeCredential, TeamSpaceError, writableTeamId } from "./spaces.js";
+import { normalizePolicyOwnerId, resolveWorkspacePolicy, strictPolicyViolations } from "./workspacePolicy.js";
 
 const { Pool } = pg;
 
@@ -5627,9 +5628,21 @@ export class PgGraphStore implements GraphStore {
   async share(input: ShareInput, context?: GraphOperationContext): Promise<SpaceMoveResult> {
     const { mine, team } = teamSpaces(context);
     if (input.keepPrivate) return this.keepPrivate(input, mine);
+    // Read before the move opens its transaction, so one call never holds two pooled clients.
+    const teamPolicy = resolveWorkspacePolicy(await this.policyStore?.getPolicy(normalizePolicyOwnerId(team)));
     return this.moveNotes(input, context, mine, async (_client, row) => {
       if (looksLikeCredential([row.title, row.summary, row.content, row.cited].filter(Boolean).join("\n"))) {
         return { skip: "it, or a passage it cites, looks like it contains a credential; remove the secret, then share it" };
+      }
+      const violations = strictPolicyViolations(teamPolicy, {
+        kind: typeof row.metadata.kind === "string" ? row.metadata.kind : undefined,
+        type: row.type,
+        contentLength: row.content?.length ?? 0,
+        hasEvidence: row.cited !== null,
+        inferred: input.inferred === true,
+      });
+      if (violations.length > 0) {
+        return { skip: `the team policy is strict: ${violations.map(({ message, hint }) => `${message} ${hint}`).join(" ")}` };
       }
       return { to: team, metadata: { sharedFrom: mine, sharedAt: new Date().toISOString() } };
     });
@@ -5660,7 +5673,7 @@ export class PgGraphStore implements GraphStore {
     fromOwner: string,
     decide: (
       client: pg.PoolClient,
-      row: { id: string; slug: string; title: string; summary: string | null; content: string | null; cited: string | null; metadata: Record<string, unknown> },
+      row: { id: string; type: GraphNode["type"]; slug: string; title: string; summary: string | null; content: string | null; cited: string | null; metadata: Record<string, unknown> },
     ) => Promise<{ skip: string } | { to: string; metadata: Record<string, unknown> | null }>,
   ): Promise<SpaceMoveResult> {
     const nodeIds = input.nodeIds ?? [];
@@ -5671,7 +5684,7 @@ export class PgGraphStore implements GraphStore {
     try {
       await client.query("begin");
       const rows = (await client.query(
-        `select n.id, n.slug, n.title, n.summary, n.metadata, r.content, ${CITED_TEXT_SQL} as cited
+        `select n.id, n.type, n.slug, n.title, n.summary, n.metadata, r.content, ${CITED_TEXT_SQL} as cited
          from node n left join node_revision r on r.id = n.current_revision_id
          where n.owner_id = $1 and n.deleted_at is null and (n.id = any($2::uuid[]) or n.slug = any($3::text[]))
          for update of n`,
