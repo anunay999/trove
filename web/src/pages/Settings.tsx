@@ -1,14 +1,16 @@
-import { ArrowUpRight, Gauge, KeyRound, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Gauge, KeyRound, ShieldCheck } from "lucide-react";
 import { ApiKeys } from "@/pages/ApiKeys";
 import { Admin } from "@/pages/Admin";
+import { DangerZone } from "@/pages/DangerZone";
 import { getRuntimeConfig } from "@/lib/runtimeConfig";
 
-export type SettingsSection = "keys" | "admin";
+export type SettingsSection = "keys" | "danger" | "admin";
 
 type NavItem = {
   id: SettingsSection;
   label: string;
   icon: React.ReactNode;
+  danger?: boolean;
 };
 
 type NavGroup = {
@@ -18,6 +20,7 @@ type NavGroup = {
 
 const SECTION_TITLE: Record<SettingsSection, string> = {
   keys: "API keys",
+  danger: "Danger zone",
   admin: "Admin",
 };
 
@@ -32,8 +35,12 @@ export function Settings({
   onSelectSpace,
   onOpenGraphInSpace,
   selfClerkUserId,
+  selfEmail,
+  hasTeam,
   onOpenAgents,
   onOpenUsage,
+  onMemoryReset,
+  onAccountDeleted,
 }: {
   section: SettingsSection;
   onSectionChange: (next: SettingsSection) => void;
@@ -45,8 +52,12 @@ export function Settings({
   onSelectSpace?: (space: string | null) => void;
   onOpenGraphInSpace?: (space: string) => void;
   selfClerkUserId?: string;
+  selfEmail?: string | null;
+  hasTeam?: boolean;
   onOpenAgents?: () => void;
   onOpenUsage?: () => void;
+  onMemoryReset?: () => void;
+  onAccountDeleted?: () => Promise<void> | void;
 }) {
   const { billingEnabled } = getRuntimeConfig();
 
@@ -66,10 +77,23 @@ export function Settings({
 
   const groups: NavGroup[] = [
     ...(canViewKeys
-      ? [{
-          heading: "Workspace",
-          items: [{ id: "keys" as const, label: "API keys", icon: <KeyRound className="size-4" /> }],
-        }]
+      ? [
+          {
+            heading: "Workspace",
+            items: [{ id: "keys" as const, label: "API keys", icon: <KeyRound className="size-4" /> }],
+          },
+          {
+            heading: "Account",
+            items: [
+              {
+                id: "danger" as const,
+                label: "Danger zone",
+                icon: <AlertTriangle className="size-4" />,
+                danger: true,
+              },
+            ],
+          },
+        ]
       : []),
     ...(canViewAdmin
       ? [{
@@ -103,11 +127,26 @@ export function Settings({
                     aria-current={current ? "page" : undefined}
                     className={`flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
                       current
-                        ? "bg-primary/10 font-medium text-primary"
-                        : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+                        ? item.danger
+                          ? "bg-destructive/10 font-medium text-destructive"
+                          : "bg-primary/10 font-medium text-primary"
+                        : item.danger
+                          ? "text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
                     }`}
                   >
-                    <span className={current ? "text-[var(--cta-bg)]" : "text-muted-foreground"} aria-hidden>
+                    <span
+                      className={
+                        current
+                          ? item.danger
+                            ? "text-destructive"
+                            : "text-[var(--cta-bg)]"
+                          : item.danger
+                            ? "text-destructive/70"
+                            : "text-muted-foreground"
+                      }
+                      aria-hidden
+                    >
                       {item.icon}
                     </span>
                     {item.label}
@@ -144,6 +183,14 @@ export function Settings({
 
         {active === "keys" ? (
           <ApiKeys onOpenAgents={onOpenAgents} />
+        ) : active === "danger" ? (
+          <DangerZone
+            email={selfEmail ?? null}
+            hasTeam={Boolean(hasTeam)}
+            onOpenUsage={onOpenUsage}
+            onMemoryReset={onMemoryReset ?? (() => undefined)}
+            onAccountDeleted={onAccountDeleted ?? (() => undefined)}
+          />
         ) : (
           <Admin
             selfClerkUserId={selfClerkUserId}

@@ -88,6 +88,8 @@ import {
   sha256,
   type CleanupCandidatesResult,
   type DeleteSourcesResult,
+  type PurgeSpaceOptions,
+  type PurgeSpaceResult,
   type GraphEvent,
   type GraphEventFeed,
   type GraphEventStats,
@@ -2562,7 +2564,7 @@ export class InMemoryGraphStore implements GraphStore {
     return { deleted, freedBytes };
   }
 
-  async purgeSpace(spaceId: string): Promise<{ storageUris: string[] }> {
+  async purgeSpace(spaceId: string, _options?: PurgeSpaceOptions): Promise<PurgeSpaceResult> {
     const storageUriSet = new Set<string>();
     const removedSourceIds = new Set<string>();
     for (const [sourceId, source] of this.sourceRows) {
@@ -2600,6 +2602,7 @@ export class InMemoryGraphStore implements GraphStore {
       }
     }
 
+    let deletedEdges = 0;
     for (const [edgeId, edge] of this.edges) {
       if (
         this.edgeOwnerIds.get(edgeId) === spaceId
@@ -2608,6 +2611,7 @@ export class InMemoryGraphStore implements GraphStore {
       ) {
         this.edges.delete(edgeId);
         this.edgeOwnerIds.delete(edgeId);
+        deletedEdges += 1;
       }
     }
 
@@ -2638,18 +2642,24 @@ export class InMemoryGraphStore implements GraphStore {
       this.sourceOwnerIds.delete(sourceId);
     }
 
+    let deletedViews = 0;
     for (const [viewId, view] of this.graphViews) {
       if (this.viewOwnerIds.get(viewId) === spaceId) {
         this.graphViews.delete(viewId);
         this.viewOwnerIds.delete(viewId);
         this.viewSlugIndex.delete(ownerSlugKey(spaceId, view.slug));
+        deletedViews += 1;
+      } else if (view.rootNodeId && removedNodeIds.has(view.rootNodeId)) {
+        this.graphViews.set(viewId, { ...view, rootNodeId: null });
       }
     }
 
+    let deletedEvents = 0;
     const survivingEvents: GraphEvent[] = [];
     for (const event of this.eventLog) {
       if (this.eventOwnerIds.get(event.id) === spaceId) {
         this.eventOwnerIds.delete(event.id);
+        deletedEvents += 1;
       } else {
         survivingEvents.push(event);
       }
@@ -2661,7 +2671,14 @@ export class InMemoryGraphStore implements GraphStore {
       if (job.ownerId === spaceId) this.graphJobs.delete(jobId);
     }
 
-    return { storageUris: [...storageUriSet] };
+    return {
+      storageUris: [...storageUriSet],
+      deletedNodes: removedNodeIds.size,
+      deletedEdges,
+      deletedSources: removedSourceIds.size,
+      deletedViews,
+      deletedEvents,
+    };
   }
 
   health(): { ok: true } {

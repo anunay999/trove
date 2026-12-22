@@ -89,17 +89,51 @@ function toResolvedSpaces(spaces: Spaces): ResolvedSpaces {
   return { tenantId: spaces.tenantId, ownerId: spaces.ownerId, sharedOwnerIds: spaces.sharedOwnerIds, clerkOrgId: spaces.clerkOrgId };
 }
 
+export type AuthCacheInvalidator = {
+  register: (evict: (clerkUserId: string) => void) => void;
+  invalidateUser: (clerkUserId: string) => void;
+};
+
+/** Small registry that lets account deletion immediately drop cached Clerk/OAuth/org state. */
+export function createAuthCacheInvalidator(): AuthCacheInvalidator {
+  const listeners = new Set<(clerkUserId: string) => void>();
+  return {
+    register(evict) {
+      listeners.add(evict);
+    },
+    invalidateUser(clerkUserId) {
+      for (const evict of listeners) {
+        try {
+          evict(clerkUserId);
+        } catch {
+          // Cache eviction is best-effort and must never throw.
+        }
+      }
+    },
+  };
+}
+
 /**
  * Spaces for credentials that carry no organization (API keys, OAuth): they act
  * in the user's active tenant, which the dashboard session sets. Membership is
  * rechecked against Clerk (cached + singleflight), so a removed member drops back to personal.
  */
-export function createSpacesResolver(users: UserStore): (user: { userId: string; clerkUserId: string }) => Promise<ResolvedSpaces> {
+export function createSpacesResolver(
+  users: UserStore,
+  invalidator?: AuthCacheInvalidator,
+): (user: { userId: string; clerkUserId: string }) => Promise<ResolvedSpaces> {
   const secretKey = process.env.CLERK_SECRET_KEY;
   const clerk = secretKey ? createClerkClient({ secretKey }) : null;
   const cache = new Map<string, { value: boolean; expires: number }>();
   const inFlight = new Map<string, Promise<boolean>>();
   const CACHE_TTL_MS = 60_000;
+
+  invalidator?.register((clerkUserId) => {
+    const prefix = `${clerkUserId}|`;
+    for (const key of cache.keys()) {
+      if (key.startsWith(prefix)) cache.delete(key);
+    }
+  });
 
   const isMember = async (clerkUserId: string, clerkOrgId: string): Promise<boolean> => {
     if (!clerk) return true;
@@ -141,7 +175,10 @@ function scopesFor(identity: AuthIdentity): TroveScope[] {
   return identity.role === "admin" ? ADMIN_SCOPES : MEMBER_SCOPES;
 }
 
-export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers["resolveClerkToken"]> | null {
+export function createClerkResolver(
+  users: UserStore,
+  invalidator?: AuthCacheInvalidator,
+): NonNullable<AuthResolvers["resolveClerkToken"]> | null {
   const secretKey = process.env.CLERK_SECRET_KEY;
   if (!secretKey) return null;
 
@@ -159,6 +196,13 @@ export function createClerkResolver(users: UserStore): NonNullable<AuthResolvers
   const cache = new Map<string, { identity: AuthIdentity; spaces: ResolvedSpaces; expires: number }>();
   const inFlight = new Map<string, Promise<{ identity: AuthIdentity; spaces: ResolvedSpaces }>>();
   const CACHE_TTL_MS = 60_000;
+
+  invalidator?.register((clerkUserId) => {
+    const prefix = `${clerkUserId}|`;
+    for (const key of cache.keys()) {
+      if (key.startsWith(prefix)) cache.delete(key);
+    }
+  });
 
   return async (token: string) => {
     let sub: string;
@@ -281,6 +325,7 @@ export function createServiceOwnerResolver(users: UserStore): NonNullable<AuthRe
 export function createOAuthResolver(
   users: UserStore,
   sharedResolveSpaces?: ReturnType<typeof createSpacesResolver>,
+  invalidator?: AuthCacheInvalidator,
 ): NonNullable<AuthResolvers["resolveOAuthToken"]> | null {
   const secretKey = process.env.CLERK_SECRET_KEY;
   if (!secretKey) return null;
@@ -300,7 +345,14 @@ export function createOAuthResolver(
   const identityInFlight = new Map<string, Promise<AuthIdentity>>();
   const TOKEN_TTL_MS = 30_000;
   const CACHE_TTL_MS = 60_000;
-  const resolveSpaces = sharedResolveSpaces ?? createSpacesResolver(users);
+  const resolveSpaces = sharedResolveSpaces ?? createSpacesResolver(users, invalidator);
+
+  invalidator?.register((clerkUserId) => {
+    identityCache.delete(clerkUserId);
+    for (const [tokenHash, entry] of tokenCache) {
+      if (entry.value === clerkUserId) tokenCache.delete(tokenHash);
+    }
+  });
 
   const verifyOAuthSubject = async (token: string): Promise<string | null> => {
     const tokenHash = createHash("sha256").update(token).digest("hex");

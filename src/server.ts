@@ -62,11 +62,13 @@ import {
 } from "./auth.js";
 import {
   createApiKeyResolver,
+  createAuthCacheInvalidator,
   createClerkResolver,
   createOAuthResolver,
   createServiceOwnerResolver,
   createSpacesResolver,
   PRE_APPROVED_METADATA_KEY,
+  type AuthCacheInvalidator,
 } from "./clerkAuth.js";
 import {
   buildProtectedResourceMetadata,
@@ -124,9 +126,11 @@ import {
   assertRoomForRecall,
   assertRoomForStorage,
   billingConfigFromEnv,
+  cancelSubscription,
   createCheckout,
   createPortalLink,
   effectivePlan,
+  hasCancelableSubscription,
   isFoundingFreeActive,
   isFoundingMember,
   nextUtcMonthIso,
@@ -251,6 +255,10 @@ const setUserStatusInputSchema = z.object({
 
 const updateCommunicationsInputSchema = z.object({
   digestOptOut: z.boolean(),
+});
+
+const dangerConfirmInputSchema = z.object({
+  confirmation: z.string().trim().min(1).max(256),
 });
 
 const checkoutInputSchema = z.object({
@@ -378,6 +386,7 @@ export type CreateAppDeps = {
   taskStore?: McpTaskStore | null;
   mcpSkills?: Awaited<ReturnType<typeof loadMcpSkillCatalog>>;
   clerkBackend?: ReturnType<typeof createClerkClient> | null;
+  authCacheInvalidator?: AuthCacheInvalidator;
   rateLimiter?: RateLimiter;
   policyStore?: WorkspacePolicyStore;
   receiptStore?: RecallReceiptStore;
@@ -413,6 +422,7 @@ export function createApp(deps: CreateAppDeps): Hono {
   };
   const taskStore = deps.taskStore ?? null;
   const clerkBackend = deps.clerkBackend ?? null;
+  const authCacheInvalidator = deps.authCacheInvalidator ?? null;
   const rateLimiter = deps.rateLimiter ?? new RateLimiter();
   const getAuthMode = deps.resolveAuthMode ?? (() => resolveAuthMode(process.env, authResolvers));
 
@@ -705,6 +715,37 @@ export function createApp(deps: CreateAppDeps): Hono {
       );
     }
     return identity;
+  }
+
+  function requireHumanSession(auth: AuthContext): Response | NonNullable<AuthContext["identity"]> {
+    const identity = requireIdentity(auth);
+    if (identity instanceof Response) return identity;
+    if (auth.mode !== "clerk") {
+      return new Response(
+        JSON.stringify({ error: "session_required", message: "Sign in to the dashboard to perform this action." }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (auth.impersonating) {
+      return new Response(
+        JSON.stringify({ error: "impersonating", message: "Stop viewing as another account first." }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      );
+    }
+    return identity;
+  }
+
+  async function purgeStorageUris(uris: string[]): Promise<void> {
+    if (!blobConfig || uris.length === 0) return;
+    for (const uri of uris) {
+      const parsed = parseStorageUri(uri);
+      if (!parsed || parsed.bucket !== blobConfig.bucket) continue;
+      try {
+        await deleteObject(blobConfig, parsed.key);
+      } catch (error) {
+        console.warn("[danger-zone] blob cleanup failed:", parsed.key, error instanceof Error ? error.message : error);
+      }
+    }
   }
 
   function requireAdmin(auth: AuthContext): Response | NonNullable<AuthContext["identity"]> {
@@ -2004,6 +2045,142 @@ app.put("/v1/me/communications", async (context) => {
   return context.json({ digestOptOut: input.digestOptOut });
 });
 
+// Danger zone: permanently wipe all memories, sources, links, views, events,
+// policies, receipts, skills, and thread events in the caller's personal space
+// while keeping the account, billing plan, and API keys intact. Ignores
+// X-Trove-Space / X-Trove-Org so an admin's selected org graph is never touched.
+app.post("/v1/me/reset-memory", async (context) => {
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireHumanSession(auth);
+  if (identity instanceof Response) return identity;
+  enforceRateLimit(auth, "danger");
+  if (identity.status !== "active") {
+    return context.json({ error: "waitlisted", message: "Only active accounts can reset memory." }, 403);
+  }
+  const input = await parseJsonOrThrow(context.req.json(), dangerConfirmInputSchema);
+  if (input.confirmation.toLowerCase() !== "reset memory") {
+    return context.json({ error: "confirmation_mismatch", message: 'Type "reset memory" to confirm.' }, 400);
+  }
+  const personal = personalCleanupContext(operationContextFromAuth(auth));
+  const targetOwnerId = personal?.ownerId ?? identity.userId;
+  const result = await store.purgeSpace(targetOwnerId, { preserveBillingUsage: true });
+  await purgeStorageUris(result.storageUris);
+  billingStore?.invalidateUsage(targetOwnerId);
+  publishLiveEvent(targetOwnerId, {
+    type: "forget",
+    actorId: auth.actorId,
+    nodeIds: [],
+    count: result.deletedNodes,
+    title: "Memory reset",
+  });
+  return context.json({
+    reset: true,
+    deletedNodes: result.deletedNodes,
+    deletedEdges: result.deletedEdges,
+    deletedSources: result.deletedSources,
+    deletedViews: result.deletedViews,
+    deletedEvents: result.deletedEvents,
+  });
+});
+
+// Danger zone: cancel any active paid subscription, purge all private-space data
+// and uploaded media, delete the Trove account and API keys, and remove the Clerk user.
+app.post("/v1/me/delete-account", async (context) => {
+  const auth = await authorizeWithoutSpaceTargeting(context.req.raw.headers, []);
+  if (auth instanceof Response) return auth;
+  const identity = requireHumanSession(auth);
+  if (identity instanceof Response) return identity;
+  enforceRateLimit(auth, "danger");
+  const input = await parseJsonOrThrow(context.req.json(), dangerConfirmInputSchema);
+  const expectedConfirmation = identity.email ? identity.email.trim().toLowerCase() : "delete my account";
+  if (input.confirmation.toLowerCase() !== expectedConfirmation) {
+    return context.json(
+      {
+        error: "confirmation_mismatch",
+        message: identity.email
+          ? `Type "${identity.email}" to confirm.`
+          : 'Type "delete my account" to confirm.',
+      },
+      400,
+    );
+  }
+
+  let subscriptionCancelled = false;
+  if (billing && billingStore) {
+    const account = await billingStore.account(identity.userId);
+    if (hasCancelableSubscription(account)) {
+      try {
+        await cancelSubscription(billing, account.providerSubscriptionId);
+        subscriptionCancelled = true;
+      } catch (error) {
+        console.error(
+          "[danger-zone] subscription cancel failed:",
+          error instanceof Error ? error.message : error,
+        );
+        return context.json(
+          {
+            error: "subscription_cancel_failed",
+            message:
+              "We could not cancel your active subscription automatically. Please cancel it in Usage & billing first, then try again.",
+          },
+          502,
+        );
+      }
+    }
+  }
+
+  const spaceIds = await userStore!.privateSpaceIds(identity.userId);
+  let deletedNodes = 0;
+  let deletedEdges = 0;
+  let deletedSources = 0;
+  const storageUris: string[] = [];
+  for (const spaceId of spaceIds) {
+    const wiped = await store.purgeSpace(spaceId);
+    deletedNodes += wiped.deletedNodes;
+    deletedEdges += wiped.deletedEdges;
+    deletedSources += wiped.deletedSources;
+    storageUris.push(...wiped.storageUris);
+  }
+
+  await userStore!.deleteUser(identity.userId);
+  await purgeStorageUris(storageUris);
+
+  for (const spaceId of spaceIds) {
+    billingStore?.invalidateUsage(spaceId);
+  }
+  welcomedUsers.delete(identity.userId);
+  authCacheInvalidator?.invalidateUser(identity.clerkUserId);
+
+  let clerkDeleted = false;
+  if (clerkBackend) {
+    try {
+      await clerkBackend.users.deleteUser(identity.clerkUserId);
+      clerkDeleted = true;
+    } catch (error) {
+      const status = (error as { status?: number })?.status;
+      if (status === 404) {
+        clerkDeleted = true;
+      } else {
+        console.error(
+          "[danger-zone] clerk user deletion failed:",
+          identity.clerkUserId,
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+  }
+
+  return context.json({
+    deleted: true,
+    clerkDeleted,
+    subscriptionCancelled,
+    deletedNodes,
+    deletedEdges,
+    deletedSources,
+  });
+});
+
 app.get("/v1/keys", async (context) => {
   const auth = await authorizeRequest(context.req.raw.headers, []);
   if (auth instanceof Response) return auth;
@@ -2557,13 +2734,14 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
     userCreated: (user) => void lifecycle.userCreated(user),
   });
 
+  const authCacheInvalidator = createAuthCacheInvalidator();
   const authResolvers: AuthResolvers = {};
   if (userStore) {
-    const sharedResolveSpaces = createSpacesResolver(userStore);
+    const sharedResolveSpaces = createSpacesResolver(userStore, authCacheInvalidator);
     authResolvers.resolveApiKey = createApiKeyResolver(userStore, sharedResolveSpaces);
-    const clerkResolver = createClerkResolver(userStore);
+    const clerkResolver = createClerkResolver(userStore, authCacheInvalidator);
     if (clerkResolver) authResolvers.resolveClerkToken = clerkResolver;
-    const oauthResolver = createOAuthResolver(userStore, sharedResolveSpaces);
+    const oauthResolver = createOAuthResolver(userStore, sharedResolveSpaces, authCacheInvalidator);
     if (oauthResolver) authResolvers.resolveOAuthToken = oauthResolver;
     authResolvers.resolveServiceOwnerId = createServiceOwnerResolver(userStore);
   }
@@ -2619,6 +2797,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
     taskStore,
     mcpSkills,
     clerkBackend,
+    authCacheInvalidator,
     policyStore,
     receiptStore,
     graduatedSkillStore,

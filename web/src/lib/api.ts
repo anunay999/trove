@@ -1427,3 +1427,39 @@ export async function uploadSourceFile(
   return response.json() as Promise<UploadSourceResult>;
 }
 
+// ---- Settings Danger Zone (reset memory & delete account) --------------------
+
+export type ResetMemoryResponse = {
+  reset: true;
+  deletedNodes: number;
+  deletedEdges: number;
+  deletedSources: number;
+  deletedViews: number;
+  deletedEvents: number;
+};
+
+export type DeleteAccountResponse = {
+  deleted: true;
+  clerkDeleted: boolean;
+  subscriptionCancelled: boolean;
+  deletedNodes: number;
+  deletedEdges: number;
+  deletedSources: number;
+};
+
+/** Personal space stats ignoring any active admin org/graph selection. */
+export const fetchPersonalStats = (): Promise<Stats> =>
+  getJson<Stats>("/v1/stats", { includeSpace: false });
+
+export const resetMemory = (confirmation: string): Promise<ResetMemoryResponse> =>
+  sendJson<ResetMemoryResponse>("/v1/me/reset-memory", {
+    body: { confirmation },
+    includeSpace: false,
+  });
+
+export const deleteAccount = (confirmation: string): Promise<DeleteAccountResponse> =>
+  sendJson<DeleteAccountResponse>("/v1/me/delete-account", {
+    body: { confirmation },
+    includeSpace: false,
+  });
+

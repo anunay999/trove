@@ -637,6 +637,20 @@ export type DeleteSourcesResult = {
   freedBytes: number;
 };
 
+export type PurgeSpaceOptions = {
+  /** Preserve monthly quota counters (`billing_monthly_usage`) when resetting memory on an active account. */
+  preserveBillingUsage?: boolean;
+};
+
+export type PurgeSpaceResult = {
+  storageUris: string[];
+  deletedNodes: number;
+  deletedEdges: number;
+  deletedSources: number;
+  deletedViews: number;
+  deletedEvents: number;
+};
+
 export type GraphStore = {
   /** Optional persistent cache for compiled Living Topic Briefs (Postgres 042_living_memory.sql). */
   readTopicBriefCache?(input: { ownerId: string; nodeId: string }): MaybePromise<TopicBriefCacheEntry | null>;
@@ -794,10 +808,10 @@ export type GraphStore = {
   /**
    * Transactionally hard-delete every graph row, embedding, policy, receipt,
    * skill, task, and job belonging to `spaceId` before deleting or wiping a
-   * space, preventing ON DELETE SET NULL leaks. Returns any R2/blob
-   * `storageUris` that callers should remove from object storage.
+   * space, preventing ON DELETE SET NULL leaks. Returns deleted counts and any
+   * R2/blob `storageUris` that callers should remove from object storage.
    */
-  purgeSpace(spaceId: string): Promise<{ storageUris: string[] }>;
+  purgeSpace(spaceId: string, options?: PurgeSpaceOptions): Promise<PurgeSpaceResult>;
   health(): MaybePromise<{ ok: true }>;
 };
 
