@@ -193,8 +193,10 @@ export class InMemoryGraduatedSkillStore implements GraduatedSkillStore {
     const existing = this.rows.get(mapKey);
 
     if (existing) {
-      const nextStatus: GraduatedSkillStatus = normalized.explicitStatus
-        ?? (existing.status === "active" || existing.status === "archived" ? existing.status : "candidate");
+      // A redraft never touches a skill a person approved or retired; `setStatus` is the only way to change one.
+      if (existing.status === "active" || existing.status === "archived") {
+        return { ...existing, sourceNodeIds: [...existing.sourceNodeIds] };
+      }
       const updated: GraduatedSkill = {
         ...existing,
         title: normalized.title,
@@ -202,7 +204,7 @@ export class InMemoryGraduatedSkillStore implements GraduatedSkillStore {
         bodyMarkdown: normalized.bodyMarkdown,
         sourceNodeIds: normalized.sourceNodeIds,
         helpedEvidenceCount: Math.max(existing.helpedEvidenceCount, normalized.helpedEvidenceCount),
-        status: nextStatus,
+        status: normalized.explicitStatus ?? "candidate",
         updatedAt: now,
       };
       this.rows.set(mapKey, updated);
@@ -311,11 +313,6 @@ export class PgGraduatedSkillStore implements GraduatedSkillStore {
   async upsertCandidate(ownerId: string | null, draft: GraduatedSkillDraft): Promise<GraduatedSkill> {
     const owner = normalizeOwnerId(ownerId);
     const normalized = normalizeDraft(draft);
-    const insertStatus = normalized.explicitStatus ?? "candidate";
-    const statusConflictSql = normalized.explicitStatus
-      ? "excluded.status"
-      : "case when graduated_skill.status in ('active', 'archived') then graduated_skill.status else excluded.status end";
-
     const result = await this.pool.query<PgGraduatedSkillRow>(
       `insert into graduated_skill (
          owner_id, slug, title, description, body_markdown,
@@ -328,8 +325,9 @@ export class PgGraduatedSkillStore implements GraduatedSkillStore {
          body_markdown = excluded.body_markdown,
          source_node_ids = excluded.source_node_ids,
          helped_evidence_count = greatest(graduated_skill.helped_evidence_count, excluded.helped_evidence_count),
-         status = ${statusConflictSql},
+         status = excluded.status,
          updated_at = now()
+       where graduated_skill.status not in ('active', 'archived')
        returning id, owner_id, slug, title, description, body_markdown, source_node_ids,
                  status, helped_evidence_count, created_at, updated_at`,
       [
@@ -339,11 +337,18 @@ export class PgGraduatedSkillStore implements GraduatedSkillStore {
         normalized.description,
         normalized.bodyMarkdown,
         normalized.sourceNodeIds,
-        insertStatus,
+        normalized.explicitStatus ?? "candidate",
         normalized.helpedEvidenceCount,
       ],
     );
-    const row = result.rows[0];
+    // No returned row means the existing skill is approved or retired and was left as it is.
+    const row = result.rows[0] ?? (await this.pool.query<PgGraduatedSkillRow>(
+      `select id, owner_id, slug, title, description, body_markdown, source_node_ids,
+              status, helped_evidence_count, created_at, updated_at
+         from graduated_skill
+        where owner_id = $1 and slug = $2`,
+      [owner, normalized.slug],
+    )).rows[0];
     if (!row) throw new Error("PgGraduatedSkillStore.upsertCandidate returned no row");
     return mapPgRow(row);
   }

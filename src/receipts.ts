@@ -58,10 +58,14 @@ export const reportOutcomeInputSchema = z.object({
   helped: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
   misled: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
   note: z.string().trim().max(2000).optional(),
+});
+
+/** Store input: the voter is set by the server, so `actorId` is not in the public schema above. */
+const recordOutcomeInputSchema = reportOutcomeInputSchema.extend({
   actorId: z.string().trim().min(1).max(128).optional(),
 });
 
-export type ReportOutcomeInput = z.infer<typeof reportOutcomeInputSchema>;
+export type ReportOutcomeInput = z.infer<typeof recordOutcomeInputSchema>;
 
 export type RecordOutcomeResult = {
   outcome: RecallOutcome;
@@ -293,7 +297,7 @@ export class InMemoryReceiptStore implements RecallReceiptStore {
   }
 
   async recordOutcome(ownerId: string | null, rawInput: ReportOutcomeInput): Promise<RecordOutcomeResult> {
-    const input = reportOutcomeInputSchema.parse(rawInput);
+    const input = recordOutcomeInputSchema.parse(rawInput);
     const receipt = this.receipts.get(input.receiptId);
     if (!receipt || (ownerId !== null && receipt.ownerId !== normalizeOwnerKey(ownerId))) {
       throw new ReceiptNotFoundError(input.receiptId);
@@ -567,7 +571,7 @@ export class PgReceiptStore implements RecallReceiptStore {
   }
 
   async recordOutcome(ownerId: string | null, rawInput: ReportOutcomeInput): Promise<RecordOutcomeResult> {
-    const input = reportOutcomeInputSchema.parse(rawInput);
+    const input = recordOutcomeInputSchema.parse(rawInput);
 
     return withTransaction(this.pool, async (client) => {
       const receiptRes = ownerId !== null

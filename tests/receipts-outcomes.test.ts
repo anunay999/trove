@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type pg from "pg";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { createTroveMcpServer } from "../src/mcpTools.js";
 import { performRecall } from "../src/recall.js";
 import {
   buildRecallReplay,
@@ -410,6 +413,40 @@ describe("report_outcome anti-gaming & Laplace utility ranking", () => {
       }),
       ReceiptNotFoundError,
     );
+  });
+
+  it("counts one vote per authenticated caller however many actorIds it claims", async () => {
+    const store = new InMemoryGraphStore();
+    const receiptStore = new InMemoryReceiptStore();
+    const service = createTroveService(store, createReceiptAndIdempotencyHooks(receiptStore));
+    const auth = makeAuth({ ownerId: "owner-votes", actorId: "agent-1" });
+    const ctx = { ownerId: auth.ownerId, actorId: auth.actorId };
+    const note = await service.remember({ title: "Retry budget", summary: "Retry twice, then page." }, ctx);
+    const { receiptId } = (await service.recall({ query: "retry budget" }, ctx)) as RecallResultWithReceipt;
+    const report = { receiptId: receiptId!, misled: [note.node.id] };
+
+    const server = createTroveMcpServer(store, auth, { receiptStore });
+    const client = new Client({ name: "votes", version: "0.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const viaMcp = await client.callTool({ name: "report_outcome", arguments: { ...report, actorId: "claimed-a" } });
+      assert.notEqual(viaMcp.isError, true);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+
+    const router = createReceiptsRouter({ store, receiptStore, authorizeRequest: async () => auth });
+    const viaHttp = await router.request("/v1/outcomes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...report, actorId: "claimed-b" }),
+    });
+    assert.equal(viaHttp.status, 200);
+
+    const counts = await receiptStore.getUtilityCounts("owner-votes", [note.node.id]);
+    assert.deepEqual(counts.get(note.node.id), { helped: 0, misled: 1 });
   });
 
   it("applies bounded Laplace utility prior to boost helpful notes and demote misleading notes in performRecall", async () => {

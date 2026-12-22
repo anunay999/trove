@@ -909,6 +909,8 @@ export async function performDream(
             sourceNodeIds: candidate.nodeIds,
             helpedEvidenceCount: candidate.totalHelpedCount,
           });
+          // The store leaves approved and retired skills unchanged, so there is no draft to report.
+          if (saved.status !== "candidate") continue;
           result.graduatedSkillDrafts.push({
             id: saved.id,
             slug: saved.slug,
