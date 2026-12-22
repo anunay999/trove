@@ -15,7 +15,7 @@ description: Use when the user shares a source (URL, file path, paste, transcrip
 When **not** to use:
 
 - Conversation-born knowledge with no external source → `trove-remember`.
-- The source is a vault page — the importer handles those (`npm run import:vault`).
+- A whole folder of markdown notes → use the importer (`npm run import:vault -- <folder>` in a Trove checkout), not one `ingest` per page.
 
 ## Process
 
@@ -26,10 +26,11 @@ Fetch/read the source. For URLs, extract the readable text.
 ### Step 2 — store the evidence
 
 ```
-ingest { kind, title, uri, contentText, metadata }
+ingest { kind, title, uri, contentText, metadata, occurredAt? }
 ```
 
 - `kind`: `url` | `file` | `paste` | `transcript` | `email` | `slack`.
+- `occurredAt`: when an older source is from, such as the meeting date. Set `eventTime` to match on the notes you remember from it.
 - Identical content dedupes by hash — re-ingesting is safe.
 - Returns the `source` and its addressable `textUnits`.
 

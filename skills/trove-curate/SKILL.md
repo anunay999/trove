@@ -21,6 +21,7 @@ description: Use to clean up and maintain a Trove memory graph from inside an ag
 3. **Two tiers of autonomy.**
    - *Apply without asking:* a `supersedes` edge between two atoms that state the same fact with different values and you are confident which is newer; a `connect` from an orphan to a hub **after reading the orphan**; a regenerated `summary` on a node whose summary no longer matches its content.
    - *Propose, then apply only what the user picks:* merging two nodes; `forget` on anything; invalidating a belief as stale; any change touching more than 5 nodes at once.
+   - *No person present (a scheduled run):* apply only the first tier. Leave everything else unchanged and list it as proposed in the report.
 4. **Every action carries a reason.** Say why in the `summary` or the edge, so the event log explains itself later.
 5. **Stability.** Two recalls a minute apart must return the same answer. Do not reshuffle what is not broken.
 

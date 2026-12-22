@@ -27,6 +27,8 @@ When **not** to use:
 
 Collect candidates: decisions ("we'll do X because Y"), facts (values, IDs, paths, ports stated as authoritative), gotchas ("this fails if…"), preferences ("always…", "never…"). Present a short numbered checklist; the user picks. Be conservative — 5 high-quality atoms beat 30 noisy ones. For a single explicit correction ("port is 5433"), skip the proposal and just do it.
 
+No person present: save only what was stated or decided, with its source. List the rest in your report instead of saving it.
+
 ### Step 2 — remember
 
 In a team, every call names a `space`, and the refusal you get without one states the rule. If `similar` lists a team note with the same fact, revise that note instead of saving a copy; keep only the person's own angle in `mine`, linked to it.
@@ -40,6 +42,8 @@ remember { title, type, summary, content?, evidence, links }
 - `remember` searches for an exact title/slug match itself: match → new revision of that node; no match → new node. No baseRevisionId to manage.
 - **Check the response.** `action` tells you what happened; `similar` lists near-matches it did NOT merge into. If one of those is the node you meant, re-call with `slug: <that-slug>` to force the revision.
 - Evidence: cite `sourceId`/`textUnitId` when the fact came from a document; otherwise say "agent inference from session <date>" in the summary.
+- History loaded after the fact: set `eventTime` to when it happened. Without it, an old fact counts as new today.
+- Metadata: tag the scope you will filter on later, e.g. `{ "project": "billing" }`. Reuse the exact values already in use.
 - Links: connect to the relevant project/domain nodes via `links: [{toSlug, predicate}]`.
 
 ### Step 3 — supersede relationships (only when a belief between nodes changed)
@@ -53,11 +57,7 @@ remember { title, type, summary, content?, evidence, links }
 
 `neighborhood { nodeId, depth: 1 }` on changed nodes — adjacent summaries restating the old fact get their own `remember` (slug-targeted) or get flagged to the user.
 
-### Step 5 — mirror
-
-If the fact belongs on a human-readable vault page, run the matching `/scribe-*` flow. Note that vault import is one-way (vault → graph); graph edits don't write back to the vault automatically.
-
-### Step 6 — confirm
+### Step 5 — confirm
 
 One sentence: how many atoms landed (created vs revised), with slugs.
 

@@ -6,7 +6,7 @@ description: Use when a question should be answered from the Trove memory graph 
 # trove-recall
 
 > Good answers don't disappear into chat history — they become graph atoms.
-> Match Scribe depth: exact lookup and full-page read first; `recall` is for open questions.
+> Exact lookup and full-page read first; `recall` is for open questions.
 
 ## When to use
 
@@ -27,11 +27,13 @@ When **not** to use:
 |---|---|---|
 | **Exact string** — ticket id, product code, error text, config key, email | `grep { pattern }` | Prefer over `recall`. Example: `INV-1042`, `ECONNRESET`. Then `read` if you need the full note. |
 | **Known note** — you have the name (`billing-pricing-rules`, `onboarding-checklist`) | `read { slug }` | Full body. Do not rely on a short pack alone. |
-| **Open question** — "how do we handle refunds?", "what's the plan for mobile?" | `recall { query, tokenBudget }` | Default budget **8000**. Phrase as a real question. |
+| **Open question** — "how do we handle refunds?", "what's the plan for mobile?" | `recall { query, metadata? }` | Default `tokenBudget` **8000**. Phrase as a real question. |
 
 - The `recall` pack is a **brief**, not always the whole note.
 - If the top hit is right but thin → **`read` that slug**.
 - Never use `recall` for a lone ticket id or error string.
+- **Known scope → filter.** Pass `metadata`, e.g. `{ "project": "billing" }`. It matches exact values, so use a tag the notes really carry; it does not match path prefixes or similar words.
+- **`weakMatch: true` → probably no note answers this.** If you used a filter, retry without it: the filter may have hidden the answer. Still true: check the top note. A wordy question can be marked weak even when the right note came back. If no note plainly answers, say there is no prior record. Do not stretch a lead into an answer.
 
 ### Step 2 — drill down (only if needed)
 
@@ -52,7 +54,18 @@ When **not** to use:
 - Synthesis across several atoms → `remember { type: "claim" | "decision" | "pattern", title, summary, evidence, links }` citing the atoms it drew from.
 - Plain fact lookup → nothing to file.
 
-### Step 5 — confirm
+### Step 5 — report the outcome
+
+Once you have acted on the answer and know how it went:
+
+```
+report_outcome { receiptId, helped: [slug], misled: [slug] }
+```
+
+- `receiptId` comes from the `recall`. Only notes in that recall are accepted. Leave out notes that made no difference.
+- A `misled` report only lowers ranking a little. If the note is wrong, correct it with `trove-remember` too.
+
+### Step 6 — confirm
 
 One-sentence recap; note anything remembered back.
 
@@ -61,5 +74,6 @@ One-sentence recap; note anything remembered back.
 - **Don't** call `recall` for an exact identifier — use `grep`.
 - **Don't** answer a known runbook from a thin pack — `read` the slug for the full body.
 - **Don't** chain grep→read→read→neighborhood when one well-chosen `recall` already answers an open question.
+- **Don't** report `helped` for a note just because it was returned.
 - **Don't** dump the raw context pack on the user. Synthesize.
 - **Don't** remember trivial lookups back into the graph.
