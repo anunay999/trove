@@ -363,9 +363,14 @@ export class BillingProviderError extends Error {
   }
 }
 
-async function providerRequest(config: BillingConfig, path: string, body: unknown): Promise<Record<string, unknown>> {
+async function providerRequest(
+  config: BillingConfig,
+  path: string,
+  body: unknown,
+  method: "POST" | "PATCH" = "POST",
+): Promise<Record<string, unknown>> {
   const response = await fetch(`${config.baseUrl}${path}`, {
-    method: "POST",
+    method,
     headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
     signal: AbortSignal.timeout(15_000),
@@ -423,6 +428,38 @@ export async function createPortalLink(config: BillingConfig, customerId: string
   const link = str(result.link);
   if (!link) throw new BillingProviderError("payment provider returned no portal link", 502);
   return link;
+}
+
+const TERMINAL_SUBSCRIPTION_STATUSES = new Set(["none", "cancelled", "expired", "failed", "founding"]);
+
+/** Whether a billing account holds a live recurring provider subscription that should be cancelled on account deletion. */
+export function hasCancelableSubscription(
+  account: BillingAccount | null,
+): account is BillingAccount & { providerSubscriptionId: string } {
+  if (!account || !account.providerSubscriptionId) return false;
+  return !TERMINAL_SUBSCRIPTION_STATUSES.has(account.status);
+}
+
+/**
+ * Immediately cancel a recurring Dodo Payments subscription (used during
+ * permanent account deletion so no future billing cycle can fire).
+ * Treats 404 as already gone.
+ */
+export async function cancelSubscription(config: BillingConfig, subscriptionId: string): Promise<void> {
+  try {
+    await providerRequest(
+      config,
+      `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+      {
+        status: "cancelled",
+        cancel_at_next_billing_date: false,
+      },
+      "PATCH",
+    );
+  } catch (error) {
+    if (error instanceof BillingProviderError && error.status === 404) return;
+    throw error;
+  }
 }
 
 // ---- quota gates -------------------------------------------------------------

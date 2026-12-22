@@ -7,7 +7,7 @@
  * enforcement without storing per-request timestamps.
  */
 
-export type RateLimitBucket = "graph_chat" | "recall" | "ingest" | "write" | "billing" | "keys" | "webhook" | "waitlist";
+export type RateLimitBucket = "graph_chat" | "recall" | "ingest" | "write" | "billing" | "keys" | "webhook" | "waitlist" | "danger";
 
 export type RateLimitRule = {
   /** Maximum requests allowed per window. */
@@ -31,6 +31,8 @@ export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   webhook: { limit: 120, windowMs: 60_000 },
   // Public landing form: a person joins once; a burst is a script.
   waitlist: { limit: 5, windowMs: 60_000 },
+  // Destructive account actions (memory reset, account deletion).
+  danger: { limit: 5, windowMs: 60_000 },
 };
 
 export type RateLimitResult = {

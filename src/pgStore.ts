@@ -64,6 +64,8 @@ import {
   UnknownEvidenceReferenceError,
   type CleanupCandidatesResult,
   type DeleteSourcesResult,
+  type PurgeSpaceOptions,
+  type PurgeSpaceResult,
   type ReconcileFlag,
   type ReconcileFlagCode,
   type GraphEvent,
@@ -4405,9 +4407,16 @@ export class PgGraphStore implements GraphStore {
     }
   }
 
-  async purgeSpace(spaceId: string): Promise<{ storageUris: string[] }> {
+  async purgeSpace(spaceId: string, options: PurgeSpaceOptions = {}): Promise<PurgeSpaceResult> {
     if (!UUID_PATTERN.test(spaceId)) {
-      return { storageUris: [] };
+      return {
+        storageUris: [],
+        deletedNodes: 0,
+        deletedEdges: 0,
+        deletedSources: 0,
+        deletedViews: 0,
+        deletedEvents: 0,
+      };
     }
     await this.flushActivation();
 
@@ -4454,20 +4463,34 @@ export class PgGraphStore implements GraphStore {
         [spaceId],
       );
 
-      // Strict FK deletion order across all graph and auxiliary tables.
+      // Remove legacy polymorphic embeddings whose tenant_id may be null before deleting owners.
       await client.query(
-        `delete from annotation
-         where owner_id = $1::uuid
-            or node_id in (select id from node where owner_id = $1::uuid)
-            or source_id in (select id from source where owner_id = $1::uuid)
-            or text_unit_id in (
-              select id from text_unit
-              where owner_id = $1::uuid
-                 or source_id in (select id from source where owner_id = $1::uuid)
-            )`,
+        "delete from embedding where owner_table = 'node' and owner_id in (select id from node where owner_id = $1::uuid)",
         [spaceId],
       );
       await client.query(
+        "delete from embedding where owner_table = 'source' and owner_id in (select id from source where owner_id = $1::uuid)",
+        [spaceId],
+      );
+
+      // Strict FK deletion order across all graph and auxiliary tables.
+      await client.query(
+        `with doomed as (
+           delete from annotation
+           where owner_id = $1::uuid
+              or node_id in (select id from node where owner_id = $1::uuid)
+              or source_id in (select id from source where owner_id = $1::uuid)
+              or text_unit_id in (
+                select id from text_unit
+                where owner_id = $1::uuid
+                   or source_id in (select id from source where owner_id = $1::uuid)
+              )
+           returning id
+         )
+         delete from embedding where owner_table = 'annotation' and owner_id in (select id from doomed)`,
+        [spaceId],
+      );
+      const deletedEdges = await client.query(
         `delete from edge
          where owner_id = $1::uuid
             or from_node_id in (select id from node where owner_id = $1::uuid)
@@ -4487,7 +4510,7 @@ export class PgGraphStore implements GraphStore {
             or node_id in (select id from node where owner_id = $1::uuid)`,
         [spaceId],
       );
-      await client.query("delete from graph_view where owner_id = $1::uuid", [spaceId]);
+      const deletedViews = await client.query("delete from graph_view where owner_id = $1::uuid", [spaceId]);
       await client.query(
         "delete from node_revision where node_id in (select id from node where owner_id = $1::uuid)",
         [spaceId],
@@ -4504,13 +4527,15 @@ export class PgGraphStore implements GraphStore {
             or source_id in (select id from source where owner_id = $1::uuid)`,
         [spaceId],
       );
-      await client.query("delete from node where owner_id = $1::uuid", [spaceId]);
-      await client.query("delete from source where owner_id = $1::uuid", [spaceId]);
-      await client.query("delete from graph_event where owner_id = $1::uuid", [spaceId]);
+      const deletedNodes = await client.query("delete from node where owner_id = $1::uuid", [spaceId]);
+      const deletedSources = await client.query("delete from source where owner_id = $1::uuid", [spaceId]);
+      const deletedEvents = await client.query("delete from graph_event where owner_id = $1::uuid", [spaceId]);
       await client.query("delete from graph_job where owner_id = $1::uuid", [spaceId]);
       await client.query("delete from embedding where tenant_id = $1::uuid", [spaceId]);
       await client.query("delete from mcp_task where owner_id = $1::uuid", [spaceId]);
-      await client.query("delete from billing_monthly_usage where owner_id = $1::uuid", [spaceId]);
+      if (!options.preserveBillingUsage) {
+        await client.query("delete from billing_monthly_usage where owner_id = $1::uuid", [spaceId]);
+      }
       await client.query("delete from space_policy where owner_id = $1::text", [spaceId]);
       await client.query("delete from recall_outcome where owner_id = $1::text", [spaceId]);
       await client.query("delete from recall_receipt where owner_id = $1::text", [spaceId]);
@@ -4520,7 +4545,14 @@ export class PgGraphStore implements GraphStore {
       await client.query("delete from strategy_watermark where owner_id = $1::text", [spaceId]);
 
       await client.query("commit");
-      return { storageUris };
+      return {
+        storageUris,
+        deletedNodes: deletedNodes.rowCount ?? 0,
+        deletedEdges: deletedEdges.rowCount ?? 0,
+        deletedSources: deletedSources.rowCount ?? 0,
+        deletedViews: deletedViews.rowCount ?? 0,
+        deletedEvents: deletedEvents.rowCount ?? 0,
+      };
     } catch (error) {
       await client.query("rollback");
       throw error;

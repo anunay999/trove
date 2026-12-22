@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
-import { SignedIn, SignedOut, UserButton, useAuth, useUser } from "@clerk/clerk-react";
+import { useEffect, useLayoutEffect, useRef, type MutableRefObject, type ReactNode } from "react";
+import { SignedIn, SignedOut, UserButton, useAuth, useClerk, useUser } from "@clerk/clerk-react";
 import { clerkDark } from "@/themes/clerk";
 import { setSessionTokenProvider } from "@/lib/api";
 import { posthog } from "@/lib/posthog";
@@ -11,16 +11,29 @@ export type AccountMenuItem = { label: string; icon: ReactNode; onSelect: () => 
  * while signed in, every fetch carries a fresh session JWT. Switching team
  * counts as a session change, so the dashboard reloads in the new team.
  */
-export function AuthControls({ onOpenLogin, onSessionChange, dark, menu = [] }: {
+export function AuthControls({ onOpenLogin, onSessionChange, dark, menu = [], signOutRef }: {
   onOpenLogin: () => void;
   onSessionChange: (signedIn: boolean, loaded: boolean) => void;
   dark: boolean;
   /** Pages that live under the avatar instead of the tab row. */
   menu?: AccountMenuItem[];
+  /** Exposes Clerk signOut so account deletion can cleanly terminate the client session. */
+  signOutRef?: MutableRefObject<(() => Promise<void>) | null>;
 }) {
   const { isSignedIn, isLoaded, getToken, orgId, userId: sessionUserId } = useAuth();
+  const { signOut } = useClerk();
   const { user } = useUser();
   const identifiedId = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!signOutRef) return;
+    signOutRef.current = async () => {
+      await signOut({ redirectUrl: "/" });
+    };
+    return () => {
+      signOutRef.current = null;
+    };
+  }, [signOut, signOutRef]);
 
   // Identify with Clerk's stable user id (PII goes on the person, not events);
   // reset only on the transition out of an identified session.

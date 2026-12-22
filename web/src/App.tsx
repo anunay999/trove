@@ -54,8 +54,14 @@ function isSettingsTab(candidate: Tab): boolean {
   return SETTINGS_TABS.has(candidate);
 }
 
-function settingsSectionFor(candidate: Tab): SettingsSection {
+function settingsSectionFromSearch(search: string): SettingsSection | null {
+  const raw = new URLSearchParams(search).get("section")?.trim().toLowerCase();
+  return raw === "danger" ? "danger" : null;
+}
+
+function settingsSectionFor(candidate: Tab, search = ""): SettingsSection {
   if (candidate === "admin") return "admin";
+  if (candidate === "settings" && settingsSectionFromSearch(search) === "danger") return "danger";
   return "keys";
 }
 
@@ -86,6 +92,7 @@ function searchWithoutOverviewParams(search: string): string {
   params.delete("scope");
   params.delete("brief");
   params.delete("node");
+  params.delete("section");
   const next = params.toString();
   return next ? `?${next}` : "";
 }
@@ -109,6 +116,10 @@ export default function App() {
   const config = getRuntimeConfig();
   const clerkEnabled = !!config.clerkPublishableKey;
   const [tab, setTab] = useState<Tab>(() => tabFromPath(window.location.pathname));
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() =>
+    settingsSectionFor(tabFromPath(window.location.pathname), window.location.search),
+  );
+  const signOutRef = useRef<(() => Promise<void>) | null>(null);
   // The app is dark only; components still take `dark` so their palettes stay explicit.
   const dark = true;
   const [statsResult, setStats] = useState<{ key: string; data: Stats } | null>(null);
@@ -472,6 +483,8 @@ export default function App() {
       }
       setError(null);
       setTab(next);
+      if (next === "admin") setSettingsSection("admin");
+      else if (next === "keys") setSettingsSection("keys");
       if (next === "graph") {
         graphFocusNodeIdRef.current = null;
         setGraphFocusNodeId(null);
@@ -494,6 +507,54 @@ export default function App() {
       }
     },
     [overviewScope, showTeamScope, canManageOrgs, activeSpace, error, tab, load],
+  );
+
+  const handleMemoryReset = useCallback(() => {
+    clearLayout();
+    setStats(null);
+    setSnapshot(null);
+  }, []);
+
+  const handleAccountDeleted = useCallback(async () => {
+    window.localStorage.removeItem("trove_token");
+    setHasApiToken(false);
+    clearLayout();
+    setImpersonation(null);
+    setActiveSpace(null, { syncUrl: true });
+    setTokenDashboard(false);
+    setMe(null);
+    setStats(null);
+    setSnapshot(null);
+    setSignedIn(false);
+    setError(null);
+    if (signOutRef.current) {
+      try {
+        await signOutRef.current();
+        return;
+      } catch {
+        // Fall back to hard redirect if the Clerk user was already deleted server-side.
+      }
+    }
+    window.location.assign("/");
+  }, []);
+
+  const selectSettingsSection = useCallback(
+    (next: SettingsSection) => {
+      setSettingsSection(next);
+      if (next === "danger") {
+        setError(null);
+        setTab("settings");
+        const baseSearch = "?section=danger";
+        const nextSearch = writeSpaceToSearch(baseSearch, canManageOrgs ? activeSpace : null);
+        const nextUrl = `/settings${nextSearch}`;
+        if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+          window.history.pushState(null, "", nextUrl);
+        }
+        return;
+      }
+      selectTab(next);
+    },
+    [selectTab, canManageOrgs, activeSpace],
   );
 
   const handleSelectSpace = useCallback((next: string | null) => {
@@ -574,7 +635,9 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       setError(null);
-      setTab(tabFromPath(window.location.pathname));
+      const nextTab = tabFromPath(window.location.pathname);
+      setTab(nextTab);
+      setSettingsSection(settingsSectionFor(nextTab, window.location.search));
       setOverviewScope(overviewScopeFromSearch(window.location.search));
       syncActiveSpaceFromUrl(window.location.search);
       const nextNode = nodeIdFromSearch(window.location.search);
@@ -712,7 +775,15 @@ export default function App() {
             {showClerkAdmin && identity && dashboardReady && (
               <UserSwitcher self={identity} impersonating={impersonating} />
             )}
-            {clerkEnabled && <AuthControls onOpenLogin={openLogin} onSessionChange={onSessionChange} dark={dark} menu={accountMenu ? accountMenuItems : []} />}
+            {clerkEnabled && (
+              <AuthControls
+                onOpenLogin={openLogin}
+                onSessionChange={onSessionChange}
+                dark={dark}
+                menu={accountMenu ? accountMenuItems : []}
+                signOutRef={signOutRef}
+              />
+            )}
           </div>
         </div>
       </header>
@@ -917,8 +988,8 @@ export default function App() {
       ) : (
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
           <Settings
-            section={settingsSectionFor(activeTab)}
-            onSectionChange={(section) => selectTab(section)}
+            section={activeTab === "admin" ? "admin" : activeTab === "settings" ? settingsSection : "keys"}
+            onSectionChange={selectSettingsSection}
             canViewKeys={tabs.includes("keys")}
             canViewAdmin={tabs.includes("admin")}
             canManageOrgs={canManageOrgs}
@@ -927,8 +998,12 @@ export default function App() {
             onSelectSpace={handleSelectSpace}
             onOpenGraphInSpace={handleOpenGraphInSpace}
             selfClerkUserId={identity?.clerkUserId}
+            selfEmail={identity?.email ?? null}
+            hasTeam={hasTeam}
             onOpenAgents={() => selectTab("agents")}
             onOpenUsage={() => selectTab("usage")}
+            onMemoryReset={handleMemoryReset}
+            onAccountDeleted={handleAccountDeleted}
           />
         </main>
       )}

@@ -541,6 +541,84 @@ export class UserStore implements CommunicationLedger {
     return resolved;
   }
 
+  /**
+   * All private space IDs belonging to this user (personal space, any child
+   * spaces inside their personal tenant, and any per-team private spaces).
+   */
+  async privateSpaceIds(userId: string): Promise<string[]> {
+    const result = await this.pool.query(
+      `select id from space
+       where (user_id = $1 and kind = 'private')
+          or tenant_id in (select id from tenant where personal_user_id = $1)`,
+      [userId],
+    );
+    const ids = new Set<string>(result.rows.map((row) => String(row.id)));
+    ids.add(userId);
+    return [...ids];
+  }
+
+  /**
+   * Permanently delete a Trove user account and all account-level metadata
+   * (API keys, billing account, monthly usage, communication ledger, team
+   * memberships, personal tenant, and private spaces). Graph rows in the
+   * user's private spaces should be purged via `store.purgeSpace()` beforehand.
+   */
+  async deleteUser(userId: string): Promise<{ deleted: boolean; deletedSpaceIds: string[] }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const found = await client.query(
+        "select id, clerk_user_id from app_user where id = $1 for update",
+        [userId],
+      );
+      if (found.rowCount === 0) {
+        await client.query("rollback");
+        return { deleted: false, deletedSpaceIds: [] };
+      }
+      const clerkUserId = String(found.rows[0].clerk_user_id);
+
+      const spaceRows = await client.query(
+        `select id from space
+         where (user_id = $1 and kind = 'private')
+            or tenant_id in (select id from tenant where personal_user_id = $1)`,
+        [userId],
+      );
+      const deletedSpaceIds = [...new Set<string>([userId, ...spaceRows.rows.map((row) => String(row.id))])];
+
+      // 1. Remove per-space monthly billing counters and any remaining MCP tasks
+      await client.query("delete from billing_monthly_usage where owner_id = any($1::uuid[])", [deletedSpaceIds]);
+      await client.query(
+        "delete from mcp_task where owner_id = any($1::uuid[]) or actor_id = $2",
+        [deletedSpaceIds, clerkUserId],
+      );
+
+      // 2. Detach self-referencing admin approvals so deleting an admin never trips app_user_approved_by_fkey
+      await client.query("update app_user set approved_by = null where approved_by = $1", [userId]);
+
+      // 3. Scrub PII from the actor row (kept if shared team rows still reference created_by)
+      await client.query(
+        "update actor set display_name = 'Deleted user' where handle = $1",
+        [clerkUserId],
+      );
+
+      // 4. Delete the user's private spaces and personal tenant (team shared spaces stay untouched)
+      await client.query("delete from space where user_id = $1 and kind = 'private'", [userId]);
+      await client.query("delete from tenant where personal_user_id = $1", [userId]);
+
+      // 5. Delete app_user (cascades user_api_key, billing_account, user_communication, tenant_member)
+      const deleted = await client.query("delete from app_user where id = $1", [userId]);
+
+      await client.query("commit");
+      this.invalidateApiKeysForUser(userId);
+      return { deleted: (deleted.rowCount ?? 0) > 0, deletedSpaceIds };
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   /** Remove smoke users (and their keys via cascade) created by test suites. */
   async cleanupSmoke(clerkIdPrefix: string): Promise<void> {
     if (!clerkIdPrefix) return;
