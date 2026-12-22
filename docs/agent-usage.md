@@ -85,10 +85,10 @@ Choose the retrieval tool based on the shape of your question:
 ### Practical Tips for Reading
 
 - **Ask `recall` in plain language** (`"How do we handle refunds for annual plans?"`), not stripped keyword soup (`"refund annual plan"`).
-- **Filter with `metadata` only to cut noise.** Recall without a filter first: a filter silently hides every note that lacks the tag. Both `recall` and `grep` accept a `metadata` filter (e.g. `{ "project": "billing" }` or `{ "filename": "q3-plan.pdf" }`) that matches against both `node.metadata` and linked `source.metadata`.
+- **Filter with `metadata` only to cut noise.** Recall without a filter first: a filter silently hides every note without the tag on itself or its source. Both `recall` and `grep` accept a `metadata` filter (e.g. `{ "project": "billing" }` or `{ "filename": "q3-plan.pdf" }`) that matches against both `node.metadata` and linked `source.metadata`.
 - **Use inline `sources` provenance.** `recall` and `read` automatically return a hydrated `sources` map (`title`, `uri`, `kind`, `metadata`, etc.) and render source titles/URIs directly in the `recall` context pack — no extra lookup calls needed.
 - **Present belief vs. history:** `recall` always answers from **present belief** (it rejects `asOf`). For historical snapshots, call `read` or `neighborhood` with `asOf`.
-- **Act on `weakMatch`.** `weakMatch: true` means recall found no note that covers the question. A `metadata` filter hides everything outside it, so retry without the filter first. If it is still true and no returned note plainly answers, say there is no prior record.
+- **Act on `weakMatch`.** `weakMatch: true` means probably no note covers the question. If you used a `metadata` filter, retry without it, because the filter may have hidden the answer. If no returned note plainly answers, say there is no prior record.
 - **Report the outcome.** `recall` returns a `receiptId` when receipts are enabled. After acting, pass it to `report_outcome` with the notes that helped or misled. This nudges future ranking; it never hides a note.
 
 ---
@@ -188,8 +188,8 @@ See [docs/workspaces.md](workspaces.md) for the full team workspace model.
 3. `connect` each note to its project/topic hub
 
 ### Answering an open question
-1. `recall("What is our plan for mobile onboarding?")` (optionally with `metadata` filter)
-2. If `weakMatch` is true, retry without the filter; if it is still true and no returned note plainly answers, say there is no prior record
+1. `recall("What is our plan for mobile onboarding?")`
+2. If `weakMatch` is true and no returned note plainly answers, say there is no prior record
 3. If the top hit is truncated (`contentTruncated: true`), call `read` on its slug
 4. Answer with note names and source citations
 5. After acting, call `report_outcome` with the `receiptId`

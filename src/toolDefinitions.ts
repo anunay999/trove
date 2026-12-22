@@ -92,7 +92,7 @@ export const TROVE_AGENT_DOCTRINE = `Trove is a working memory graph, not an end
 
 SESSION LOOP
 1) No Live Workspace Primer loaded? Call orient.
-2) Load what is already known before the work. Recall without a metadata filter first: a filter hides every note that lacks the tag. Filter only to cut noise.
+2) Load what is already known before the work. Recall without a metadata filter first: a filter hides every note without the tag. Filter only to cut noise.
 3) weakMatch: true, and no returned note plainly answers → say recall found no prior record. Never stretch a lead.
 4) Work. Save, link and correct notes as you go.
 5) After acting → report_outcome with recall's receiptId: which notes helped, which misled. Put note names in answers so the next agent can open them.

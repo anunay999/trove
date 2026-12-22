@@ -91,7 +91,7 @@ export type TroveMcpServerOptions = {
   /** Skills extension catalog (SEP-2640), loaded once by the entry point. */
   skills?: SkillsExtension | null;
   /**
-   * Optional precomputed Live Workspace Primer appended to TROVE_AGENT_DOCTRINE
+   * Optional precomputed Live Workspace Primer placed before TROVE_AGENT_DOCTRINE
    * in MCP server `instructions` so every client gets the evolving workspace
    * map on connect without reinstalling skills.
    */
