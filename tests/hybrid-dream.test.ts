@@ -321,6 +321,17 @@ describe("hybrid dream v2 (2-stage sieve -> optional budgeted LLM) & graduated s
     const extension = createWorkspaceSkillsExtension({ dynamicSkills });
     assert.ok(extension);
 
+    // A later run redrafts the same slug: the approved skill is not reported as drafted again.
+    const rerun = await performDream(store, {
+      ownerId,
+      dreamModel: mockModel,
+      llmBudget: 15,
+      graduatedSkillStore: skillStore,
+      helpedCounts: { [runbookPattern.node.id]: 4 },
+    });
+    assert.ok(mockCalls.filter((call) => call.startsWith("draftSkill:")).length > 1);
+    assert.deepEqual(rerun.graduatedSkillDrafts, []);
+
     // Archive removes it from active MCP skills
     const archiveRes = await router.request(`http://localhost/v1/graduated-skills/${draft.id}/archive`, {
       method: "POST",
@@ -450,6 +461,39 @@ describe("hybrid dream v2 (2-stage sieve -> optional budgeted LLM) & graduated s
     });
     assert.equal(n2, null);
     assert.equal(rawCalls, 2);
+  });
+
+  it("keeps approved and archived skill text through a redraft while candidates still update", async () => {
+    const skills = new InMemoryGraduatedSkillStore();
+    const first = { slug: "deploy", title: "Deploy", description: "Approved steps.", bodyMarkdown: "# Approved", sourceNodeIds: ["a"] };
+    const redraft = { slug: "deploy", title: "Deploy v2", description: "New steps.", bodyMarkdown: "# Redraft", sourceNodeIds: ["b"], helpedEvidenceCount: 9 };
+
+    const candidate = await skills.upsertCandidate("o", first);
+    assert.equal((await skills.upsertCandidate("o", redraft)).bodyMarkdown, "# Redraft");
+    await skills.upsertCandidate("o", first);
+
+    for (const status of ["active", "archived"] as const) {
+      const reviewed = await skills.setStatus("o", candidate.id, status);
+      assert.deepEqual(await skills.upsertCandidate("o", redraft), reviewed);
+      assert.deepEqual(await skills.upsertCandidate("o", { ...redraft, status: "candidate" }), reviewed);
+      assert.deepEqual(await skills.list("o"), [reviewed]);
+    }
+
+    // Postgres: the conflict update skips reviewed rows, then the stored row is read back.
+    const queries: string[] = [];
+    const pgStore = new PgGraduatedSkillStore({
+      query: (async (sql: string) => {
+        queries.push(sql);
+        return {
+          rows: /^\s*insert/i.test(sql)
+            ? []
+            : [{ id: "1", owner_id: "o", slug: "deploy", title: "Deploy", body_markdown: "# Approved", status: "active" }],
+        };
+      }) as unknown as import("pg").Pool["query"],
+    });
+    assert.equal((await pgStore.upsertCandidate("o", redraft)).bodyMarkdown, "# Approved");
+    assert.match(queries[0]!, /do update set[\s\S]+where graduated_skill\.status not in \('active', 'archived'\)\s+returning/i);
+    assert.match(queries[1]!, /where owner_id = \$1 and slug = \$2/i);
   });
 
   it("normalizes skill slugs, renders YAML-safe SKILL.md, and PgGraduatedSkillStore executes expected SQL", async () => {

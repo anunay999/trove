@@ -88,7 +88,7 @@ export function createReceiptsRouter(deps: ReceiptsRouteDeps): Hono {
     try {
       const result = await receiptStore.recordOutcome(ownerId, {
         ...input,
-        actorId: input.actorId ?? auth.actorId,
+        actorId: auth.actorId,
       });
       return context.json(result, 200);
     } catch (error) {

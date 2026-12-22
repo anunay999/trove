@@ -537,7 +537,7 @@ describe("Wave 2 end-to-end integration (HTTP + MCP)", () => {
       const badOutcomeJson = parseToolJson<{ error: string }>(badOutcome);
       assert.equal(badOutcomeJson.error, "INVALID_OUTCOME_ATOMS");
 
-      // Mark the initially second-ranked note as helped and the first-ranked note as misled across two actors.
+      // Mark the initially second-ranked note as helped and the first-ranked note as misled with one report.
       const mcpOutcome = await client.request({
         method: "tools/call",
         params: {
@@ -554,15 +554,14 @@ describe("Wave 2 end-to-end integration (HTTP + MCP)", () => {
       const mcpOutcomeJson = parseToolJson<{ outcomeStatus: string }>(mcpOutcome);
       assert.equal(mcpOutcomeJson.outcomeStatus, "mixed");
 
-      // Additional HTTP outcome from a second actor reinforces the utility prior cleanly.
+      // A second receipt is a second vote; reusing recall1 would only replace the first one.
       const httpOutcome = await app.request("/v1/outcomes", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          receiptId: recall1.receiptId,
+          receiptId: mcpRecall.receiptId,
           helped: [initiallySecond.node.id],
           misled: [initiallyFirst.node.id],
-          actorId: "actor:reviewer-2",
         }),
       });
       assert.equal(httpOutcome.status, 200);

@@ -443,7 +443,7 @@ export function createTroveMcpServer(
         try {
           const result = await receiptStore.recordOutcome(ownerId, {
             ...input,
-            actorId: input.actorId ?? authContext?.actorId,
+            actorId: authContext?.actorId,
           });
           return jsonToolResult(result);
         } catch (error) {
