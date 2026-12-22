@@ -33,8 +33,8 @@ Trove (MCP server `trove`) holds the knowledge base as an evidence graph: typed 
 **Session loop (not end-of-day only):**
 
 1. `orient` if no primer was loaded.
-2. `recall` before the work, with a `metadata` filter when the task has a known scope.
-3. If `weakMatch` is true, retry without the filter. Still true, and no returned note plainly answers: say there is no prior record.
+2. `recall` before the work, without a `metadata` filter first. A filter hides every note that lacks the tag.
+3. If `weakMatch` is true and no returned note plainly answers, say recall found no prior record.
 4. Work. `remember` each decision, fact or gotcha as it lands, `connect` it to a hub, and correct what turned out wrong. Never one mega "session summary" node.
 5. `report_outcome` with the `receiptId`, for the notes that helped or misled.
 

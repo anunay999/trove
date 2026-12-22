@@ -32,7 +32,7 @@ When **not** to use:
 - The `recall` pack is a **brief**, not always the whole note.
 - If the top hit is right but thin → **`read` that slug**.
 - Never use `recall` for a lone ticket id or error string.
-- **Known scope → filter.** Pass `metadata`, e.g. `{ "project": "billing" }`. It matches exact values, so use a tag the notes really carry; it does not match path prefixes or similar words.
+- **Recall without a filter first.** A `metadata` filter, e.g. `{ "project": "billing" }`, silently hides every note that lacks that exact tag, even the one that decides the question. Filter only to cut noise, or when you know every note carries the tag. It does not match path prefixes or similar words.
 - **`weakMatch: true` → probably no note answers this.** If you used a filter, retry without it: the filter may have hidden the answer. Still true: check the top note. A wordy question can be marked weak even when the right note came back. If no note plainly answers, say there is no prior record. Do not stretch a lead into an answer.
 
 ### Step 2 — drill down (only if needed)

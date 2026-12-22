@@ -92,10 +92,10 @@ export const TROVE_AGENT_DOCTRINE = `Trove is a working memory graph, not an end
 
 SESSION LOOP
 1) No Live Workspace Primer loaded? Call orient.
-2) Load what is already known before the work. Known scope? Narrow recall with a metadata filter: { "project": "billing" }.
-3) weakMatch: true → retry without the filter. Still true, and no returned note plainly answers → say there is no prior record. Never stretch a lead.
+2) Load what is already known before the work. Recall without a metadata filter first: a filter hides every note that lacks the tag. Filter only to cut noise.
+3) weakMatch: true, and no returned note plainly answers → say recall found no prior record. Never stretch a lead.
 4) Work. Save, link and correct notes as you go.
-5) After acting → report_outcome with recall's receiptId: which notes helped, which misled.
+5) After acting → report_outcome with recall's receiptId: which notes helped, which misled. Put note names in answers so the next agent can open them.
 Saving history after the fact? Set eventTime to when it happened.
 No person present? Where this guide says to propose to or tell the person, leave it as is and record or report it.
 
@@ -135,7 +135,7 @@ MENTAL MODEL
 - Full notes (read): the complete note.
 
 INVARIANTS
-Cite a source or say it's your inference. Put note names in answers so the next agent can open them.`;
+Cite a source or say it's your inference.`;
 
 export const troveTools = [
   // ---- core ----------------------------------------------------------------
@@ -157,7 +157,7 @@ export const troveTools = [
     name: "recall",
     tier: "core",
     description:
-      "Open questions only — e.g. 'how do we handle refunds?' — returns a short ranked brief with citations plus an immutable `receiptId` and `replayUrl` when receipts are enabled (pass `receiptId` to `report_outcome` afterward to improve future ranking). Not for exact ids or error strings (use grep) or when you already know the note name (use read). Default tokenBudget 8000 covers the whole response. Read context: it holds every packed body once. Atoms name the notes (id, slug, title) with score, hops (true graph distance from the match) and contentTruncated (body was cut; read the slug for all of it); pass bodies: true to also get bodies inside atoms. Evidence is relevance-ranked to the query. weakMatch true means no note here really answers the question: say so instead of answering from the leads. An atom marked SUPERSEDED has been replaced by a newer note (named in the header) — prefer the successor, cite the superseded one only for history. The brief is a digest; if the right note is on top but incomplete, follow with read on that slug. Always answers from present belief — there is no asOf here; for what a fact said or which links were believed at a past time use read or neighborhood with asOf. Time words in the question are read from the query itself — ask 'what did the deploy process look like in January' or 'which database do we use currently' and the ranking prefers facts that were true then; when a window is understood the pack reports it as temporalScope, so say 'as of January' when you answer.",
+      "Open questions only — e.g. 'how do we handle refunds?' — returns a short ranked brief with citations plus an immutable `receiptId` and `replayUrl` when receipts are enabled (pass `receiptId` to `report_outcome` afterward to improve future ranking). Not for exact ids or error strings (use grep) or when you already know the note name (use read). Default tokenBudget 8000 covers the whole response. Read context: it holds every packed body once. Atoms name the notes (id, slug, title) with score, hops (true graph distance from the match) and contentTruncated (body was cut; read the slug for all of it); pass bodies: true to also get bodies inside atoms. Evidence is relevance-ranked to the query. weakMatch true means probably no note here answers the question: if none plainly does, say so instead of answering from the leads. An atom marked SUPERSEDED has been replaced by a newer note (named in the header) — prefer the successor, cite the superseded one only for history. The brief is a digest; if the right note is on top but incomplete, follow with read on that slug. Always answers from present belief — there is no asOf here; for what a fact said or which links were believed at a past time use read or neighborhood with asOf. Time words in the question are read from the query itself — ask 'what did the deploy process look like in January' or 'which database do we use currently' and the ranking prefers facts that were true then; when a window is understood the pack reports it as temporalScope, so say 'as of January' when you answer.",
     inputSchema: recallInputSchema,
   },
   {

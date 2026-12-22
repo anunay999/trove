@@ -96,7 +96,9 @@ Then call `remember`, quoting that text:
 
 ### 4. Recall before reviewing
 
-First turn the changed files into an area. A `metadata` filter matches exact values, not paths or prefixes, so keep the map in your own code:
+First recall without a filter, so a deciding note that nobody tagged can still turn up. Add a filter only if that brings back too much from other areas. This recipe can use one because its own code tags every note.
+
+To filter, turn the changed files into an area. A `metadata` filter matches exact values, not paths or prefixes, so keep the map in your own code:
 
 ```json
 {

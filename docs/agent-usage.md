@@ -85,7 +85,7 @@ Choose the retrieval tool based on the shape of your question:
 ### Practical Tips for Reading
 
 - **Ask `recall` in plain language** (`"How do we handle refunds for annual plans?"`), not stripped keyword soup (`"refund annual plan"`).
-- **Filter with `metadata` when scoping to a domain or file.** Both `recall` and `grep` accept a `metadata` filter (e.g. `{ "project": "billing" }` or `{ "filename": "q3-plan.pdf" }`) that matches against both `node.metadata` and linked `source.metadata`.
+- **Filter with `metadata` only to cut noise.** Recall without a filter first: a filter silently hides every note that lacks the tag. Both `recall` and `grep` accept a `metadata` filter (e.g. `{ "project": "billing" }` or `{ "filename": "q3-plan.pdf" }`) that matches against both `node.metadata` and linked `source.metadata`.
 - **Use inline `sources` provenance.** `recall` and `read` automatically return a hydrated `sources` map (`title`, `uri`, `kind`, `metadata`, etc.) and render source titles/URIs directly in the `recall` context pack — no extra lookup calls needed.
 - **Present belief vs. history:** `recall` always answers from **present belief** (it rejects `asOf`). For historical snapshots, call `read` or `neighborhood` with `asOf`.
 - **Act on `weakMatch`.** `weakMatch: true` means recall found no note that covers the question. A `metadata` filter hides everything outside it, so retry without the filter first. If it is still true and no returned note plainly answers, say there is no prior record.
