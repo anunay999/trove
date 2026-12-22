@@ -74,6 +74,12 @@ export type SpaceWriteContext = GraphOperationContext & {
   teamOrgId?: string | undefined;
 };
 
+/** The team space this caller may write to; a hierarchical namespace's `sharedOwnerIds` are read-only ancestors, not a team. */
+export function writableTeamId(context: SpaceWriteContext | undefined): string | undefined {
+  const isHierarchicalNamespace = Boolean((context?.namespacePath || context?.spaceSlug) && !context?.teamOrgId);
+  return isHierarchicalNamespace ? undefined : context?.sharedOwnerIds?.[0];
+}
+
 /**
  * The context a write runs in. A team member must name the space, since a note in
  * the wrong one cannot be unseen. A team write runs as the team's shared space, so any
@@ -90,8 +96,7 @@ export function contextForSpace(
   context: SpaceWriteContext | undefined,
   text: string,
 ): GraphOperationContext | undefined {
-  const team = context?.sharedOwnerIds?.[0];
-  const isHierarchicalNamespace = Boolean((context?.namespacePath || context?.spaceSlug) && !context?.teamOrgId);
+  const team = writableTeamId(context);
   // A secret is refused in every space, private included: notes are recalled
   // into other sessions, exported and shared, and a leak cannot be undone.
   const secrets = findSecrets(text);
@@ -101,11 +106,11 @@ export function contextForSpace(
       `Not saved: this contains what looks like a secret (${describeSecrets(secrets)}). Remove it and save again; keep secrets in a password manager or an environment variable, never in Trove.`,
     );
   }
-  if (!space && team && !isHierarchicalNamespace) {
+  if (!space && team) {
     throw new TeamSpaceError("space_required", `Choose where this goes and call again with space. ${SPACE_RULES}`);
   }
   if ((space ?? "mine") === "mine") return context;
-  if (!team || isHierarchicalNamespace) {
+  if (!team) {
     throw new TeamSpaceError("no_team", 'No team is active, so there is no team space to write to. Switch to a team in the dashboard, or write with space: "mine".');
   }
   return { ...context, ownerId: team, sharedOwnerIds: undefined };

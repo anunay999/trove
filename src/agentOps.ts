@@ -24,7 +24,7 @@ import {
   type TextQuoteMatch,
 } from "./graphCore.js";
 import { slugify } from "./slug.js";
-import { contextForSpace } from "./spaces.js";
+import { contextForSpace, writableTeamId } from "./spaces.js";
 import {
   type ConnectGuardrailsInput,
   countIncidentActiveEdges,
@@ -788,7 +788,7 @@ export async function forget(
 
   // A team member reads both spaces but each row is written by its own space,
   // so every write below runs as the space that owns the row.
-  const team = teamContext(context);
+  const team = writableTeamId(context) ? teamContext(context) : null;
   const invalidate = async (edgeId: string, validUntil?: string) =>
     (await store.invalidateEdge({ edgeId, validUntil }, context))
     ?? (team ? await store.invalidateEdge({ edgeId, validUntil }, team) : null);
@@ -850,7 +850,7 @@ export async function forget(
 /** Undo forget for whole notes, in whichever space the caller can write them. */
 async function restore(store: GraphStore, ids: string[], context?: GraphOperationContext): Promise<ForgetResult> {
   const mine = await store.restoreNodes(ids, context);
-  const team = teamContext(context);
+  const team = writableTeamId(context) ? teamContext(context) : null;
   const left = ids.filter((id) => !mine.restored.includes(id));
   const shared = team && left.length > 0 ? await store.restoreNodes(left, team) : { restored: [], edgeIds: [] };
   const done = new Set([...mine.restored, ...shared.restored]);

@@ -39,6 +39,7 @@ import {
   visibleTiers,
 } from "./toolDefinitions.js";
 import { createWorkspaceSkillsExtension, getSkill } from "./skills.js";
+import { writableTeamId } from "./spaces.js";
 import { SkillCatalog, type SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { buildObsidianVaultExport } from "./obsidianExport.js";
 import type { GraduatedSkillStore } from "./graduatedSkills.js";
@@ -613,7 +614,7 @@ export function createTroveMcpServer(
           }
           let policyOwner: string;
           if (input.space === "team") {
-            const teamOwner = operationContext?.sharedOwnerIds?.[0];
+            const teamOwner = writableTeamId(operationContext);
             if (!teamOwner) {
               return jsonToolError({ error: "no_team", message: "You are not in a team." });
             }

@@ -17,7 +17,7 @@ import {
 } from "./documentExtract.js";
 import type { GraphOperationContext } from "./graphCore.js";
 import { defaultUtilityModel, llmFetch, resolveLlmProvider, type LlmProvider } from "./llmProvider.js";
-import { describeSecrets, findSecrets, TeamSpaceError } from "./spaces.js";
+import { describeSecrets, findSecrets, TeamSpaceError, writableTeamId } from "./spaces.js";
 
 const VISION_TIMEOUT_MS = 20_000;
 const MAX_EXTRACTED_CHARS = 32_000;
@@ -121,7 +121,7 @@ export function resolveUploadOwnerId(
   context: GraphOperationContext | undefined,
   space: "mine" | "team" | undefined,
 ): string {
-  const team = context?.sharedOwnerIds?.[0];
+  const team = writableTeamId(context);
   if (!space && team) {
     throw new TeamSpaceError("space_required", `Choose where this goes and call again with space. ${SPACE_RULES}`);
   }
