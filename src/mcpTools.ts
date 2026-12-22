@@ -117,13 +117,13 @@ export type TroveMcpServerOptions = {
   service?: TroveService | null;
 };
 
-/** Compose MCP server instructions from the static doctrine plus an optional live primer. */
+/** Live primer first, then the static doctrine: some clients cut long instructions, and only the primer is unique to this workspace. */
 export function composeMcpInstructions(workspacePrimer?: WorkspacePrimer | string | null): string {
   const primerText = typeof workspacePrimer === "string"
     ? workspacePrimer.trim()
     : workspacePrimer?.primer.trim() ?? "";
   if (!primerText) return TROVE_AGENT_DOCTRINE;
-  return `${TROVE_AGENT_DOCTRINE}\n\n---\n\n${primerText}`;
+  return `${primerText}\n\n---\n\n${TROVE_AGENT_DOCTRINE}`;
 }
 
 async function loadWorkspacePolicyForPrimer(

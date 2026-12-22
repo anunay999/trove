@@ -83,6 +83,9 @@ export type ToolTier = "core" | "curator" | "operator";
  * Tool parameter names (slug, tokenBudget, supersedesEdgeId) stay exact so
  * agents can call tools correctly.
  *
+ * Claude Code cuts server instructions at 4,096 characters (seen in 2.1.355), so rules
+ * the tool descriptions do not repeat come first.
+ *
  * Human-readable long form: docs/agent-usage.md
  */
 export const TROVE_AGENT_DOCTRINE = `Trove is a working memory graph, not an end-of-day diary.
@@ -96,12 +99,12 @@ SESSION LOOP
 Saving history after the fact? Set eventTime to when it happened.
 No person present? Where this guide says to propose to or tell the person, leave it as is and record or report it.
 
-MENTAL MODEL
-- Sources (ingest): raw long material — meeting notes, a design doc. Split into citable spans. Not ranked as beliefs.
-- Atoms (remember): short distilled notes — "support owns the help inbox", a how-to. These are what recall finds.
-- Edges (connect/forget): links between notes (this decision is for that project).
-- Packs (recall): a short brief for one open question — not always the whole note.
-- Full notes (read): the complete note.
+TEAMS
+- In a team, remember and ingest must name a space. ${SPACE_RULES}
+- One fact, one home. If remember's similar lists a team note with the same fact, revise that note (its slug, space: "team"). Save only this person's own angle in mine and link it to the team note. Never keep a copy in both.
+- Private notes from before the team stay private. To move some over: shareable lists them, propose a list to the person, share only what they approve, share with keepPrivate for what they decline, unshare to take one back.
+- If shareable gives a note a closestTeamNote that states the same fact, propose retiring the private note: connect from the team note to it with predicate supersedes. Only this person sees that link.
+- Recall marks each note TEAM or MINE. When they disagree, tell the person instead of picking one.
 
 READ (before reinventing something already known)
 1) Exact string — a ticket id, product code, error text, setting name, email → grep, then read if you need the full note.
@@ -124,12 +127,12 @@ CORRECTIONS
 - Wrong link between notes → connect with supersedesEdgeId.
 - No longer true → forget (query mode previews first): edgeIds expire links, nodeIds/slugs retire whole notes out of recall/grep/read. Never delete — history stays queryable via neighborhood includeExpired/asOf.
 
-TEAMS
-- In a team, remember and ingest must name a space. ${SPACE_RULES}
-- One fact, one home. If remember's similar lists a team note with the same fact, revise that note (its slug, space: "team"). Save only this person's own angle in mine and link it to the team note. Never keep a copy in both.
-- Private notes from before the team stay private. To move some over: shareable lists them, propose a list to the person, share only what they approve, share with keepPrivate for what they decline, unshare to take one back.
-- If shareable gives a note a closestTeamNote that states the same fact, propose retiring the private note: connect from the team note to it with predicate supersedes. Only this person sees that link.
-- Recall marks each note TEAM or MINE. When they disagree, tell the person instead of picking one.
+MENTAL MODEL
+- Sources (ingest): raw long material — meeting notes, a design doc. Split into citable spans. Not ranked as beliefs.
+- Atoms (remember): short distilled notes — "support owns the help inbox", a how-to. These are what recall finds.
+- Edges (connect/forget): links between notes (this decision is for that project).
+- Packs (recall): a short brief for one open question — not always the whole note.
+- Full notes (read): the complete note.
 
 INVARIANTS
 Cite a source or say it's your inference. Put note names in answers so the next agent can open them.`;

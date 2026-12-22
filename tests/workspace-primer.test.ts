@@ -289,6 +289,15 @@ describe("workspace primer: MCP tool, resources, dynamic skill & instructions", 
     return { project, infra, domain, pattern };
   }
 
+  it("keeps the live primer, session loop and team rules inside the 4,096 characters some clients keep", () => {
+    const primer = `## Live Workspace Primer\n${"x".repeat(PRIMER_MAX_CHARS)}`.slice(0, PRIMER_MAX_CHARS - 1) + "$";
+    const kept = composeMcpInstructions(primer).slice(0, 4096);
+    assert.ok(kept.includes(primer));
+    const section = (name: string) => TROVE_AGENT_DOCTRINE.split("\n\n").find((part) => part.startsWith(name))!;
+    assert.ok(kept.includes(section("SESSION LOOP")));
+    assert.ok(kept.includes(section("TEAMS")));
+  });
+
   it("exposes orient tool, trove://workspace-guide, dynamic skill://trove-workspace-guide, and dynamic instructions", async () => {
     const store = createTenantTestStore();
     const ownerA = "owner-alpha";
