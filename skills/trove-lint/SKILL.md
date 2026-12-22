@@ -29,16 +29,11 @@ description: Use to health-check the Trove memory graph - orphan nodes, missing 
 
 ### Step 3 — propose, then apply
 
-Present findings grouped with proposed fixes as a checklist; apply what the user picks. Bulk linking passes are fine once approved.
+Present findings grouped with proposed fixes as a checklist; apply what the user picks. Bulk linking passes are fine once approved. No person present: change nothing and leave the checklist in your report.
 
 ### Step 4 — confirm
 
 Summary counts before/after; what remains open.
-
-## Notes
-
-- Smoke-test debris (actors ending `-smoke`) is cleaned with `npm run db:clean:smoke -- --apply` in the repo, not by hand.
-- Jobs pending/failed counts come with the lint report on the dashboard's health card.
 
 ## Anti-patterns
 

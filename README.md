@@ -120,6 +120,7 @@ For deep internals (bi-temporal data model, 4-layer memory pipeline, declarative
 - **[docs/quickstart.md](docs/quickstart.md)** — 60-second Docker setup, storing & querying your first memories with metadata and citations, connecting MCP and the Web UI
 - **[docs/deployment.md](docs/deployment.md)** — self-hosting & production guide: company admin, hierarchical namespaces, auth modes, env vars, AI/embedding recipes, migrations, dead-letter job redrive, backups, Docker Compose & Railway
 - **[docs/agent-usage.md](docs/agent-usage.md)** — how agents should use Trove effectively as working memory
+- **[docs/recipes.md](docs/recipes.md)** — worked examples to copy and edit, starting with an agent that reviews changes and learns from the result
 - **[docs/agent-api.md](docs/agent-api.md)** — HTTP REST API reference: async thread & OTel GenAI trace ingestion, declarative memory strategies, bi-temporal facts & TTL, direct document uploads, hierarchical namespaces, metadata filtering, and job redrive
 - **[docs/mcp.md](docs/mcp.md)** — MCP client setup, hierarchical namespace targeting (`?space=` & `readScope=ancestors`), pinned keys, tool cheat sheet, scopes, prompts, and resources
 - **[docs/cli.md](docs/cli.md)** — command-line interface reference

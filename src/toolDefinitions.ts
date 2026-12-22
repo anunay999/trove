@@ -34,7 +34,7 @@ export const configurePolicyInputSchema = z.object({
     .describe("How to apply `policy`: merge (default) layers onto existing workspace rules; replace overwrites."),
   policy: workspacePolicySchema
     .optional()
-    .describe("Living workspace policy patch or full object (`enforcement`, `kinds`, `predicates`, `predicateAliases`, `anchors`, `rules`, `retention`)."),
+    .describe("Living workspace policy patch or full object (`enforcement`, `kinds`, `predicates`, `predicateAliases`, `anchors`, `rules`, `retention`, `strategies`)."),
   approveProposalId: z
     .string()
     .trim()
@@ -83,40 +83,21 @@ export type ToolTier = "core" | "curator" | "operator";
  * Tool parameter names (slug, tokenBudget, supersedesEdgeId) stay exact so
  * agents can call tools correctly.
  *
+ * Claude Code cuts server instructions at 4,096 characters (seen in 2.1.355), so rules
+ * the tool descriptions do not repeat come first.
+ *
  * Human-readable long form: docs/agent-usage.md
  */
 export const TROVE_AGENT_DOCTRINE = `Trove is a working memory graph, not an end-of-day diary.
 
-MENTAL MODEL
-- Sources (ingest): raw long material — meeting notes, a design doc, an email paste. Split into citable spans. Not ranked as beliefs.
-- Atoms (remember): short distilled notes — "we bill monthly, not annually", "support owns the help inbox", a how-to. These are what recall finds.
-- Edges (connect/forget): links between notes (this decision is for that project). Supersede or retire; never delete history.
-- Packs (recall): a short brief for one open question — not always the whole note.
-- Full notes (read): the complete note when you already know its name.
-
-READ (before reinventing something already known)
-1) Exact string — a ticket id, product code, error text, setting name, email → grep, then read if you need the full note.
-   Example: grep "INV-1042" or "payment failed" or "FEATURE_DARK_MODE".
-2) You know the note's name — "billing-pricing-rules", "onboarding-checklist" → read it.
-3) Open question — "how do we handle refunds?" or "what's the plan for mobile?" → recall (tokenBudget ~8000).
-   If the top hit is right but the brief is thin → read that note.
-Ask recall in plain language: "How do we handle refunds for annual plans?" — not "refund annual plan keywords".
-
-WRITE (when something becomes true — during the session, not only at the end)
-- Long material (notes, doc, paste) → ingest first, then remember 3–7 short notes that cite those spans, then connect each to a project or topic.
-  Example: ingest the pricing call notes → remember "annual plans are not refundable after 14 days" → connect to billing.
-- One fact or decision → remember with a clear title + summary + links.
-  Example: "No production deploys after Friday noon" or "Customer success owns churn emails".
-- Prefer several small linked notes over one giant "notes from today" blob.
-- remember updates an existing note when the title/slug matches exactly. ALWAYS check the returned "similar" list (scored by title similarity); if it almost matched the right note, call again with that slug.
-
-CORRECTIONS
-- Wrong note text → remember with the same slug (new revision).
-- Wrong link between notes → connect with supersedesEdgeId.
-- No longer true → forget (query mode previews first): edgeIds expire links, nodeIds/slugs retire whole notes out of recall/grep/read. Never delete — history stays queryable via neighborhood includeExpired/asOf.
-
 SESSION LOOP
-Start: load what you already know → do the work → save truths as they land → link them → fix outdated beliefs → finish with a handful of solid notes, not one mega dump.
+1) No Live Workspace Primer loaded? Call orient.
+2) Load what is already known before the work. Recall without a metadata filter first: a filter hides every note without the tag. Filter only to cut noise.
+3) weakMatch: true, and no returned note plainly answers → say recall found no prior record. Never stretch a lead.
+4) Work. Save, link and correct notes as you go.
+5) After acting → report_outcome with recall's receiptId: which notes helped, which misled. Put note names in answers so the next agent can open them.
+Saving history after the fact? Set eventTime to when it happened.
+No person present? Where this guide says to propose to or tell the person, leave it as is and record or report it.
 
 TEAMS
 - In a team, remember and ingest must name a space. ${SPACE_RULES}
@@ -125,8 +106,36 @@ TEAMS
 - If shareable gives a note a closestTeamNote that states the same fact, propose retiring the private note: connect from the team note to it with predicate supersedes. Only this person sees that link.
 - Recall marks each note TEAM or MINE. When they disagree, tell the person instead of picking one.
 
+READ (before reinventing something already known)
+1) Exact string — a ticket id, product code, error text, setting name, email → grep, then read if you need the full note.
+   Example: grep "INV-1042" or "payment failed".
+2) You know the note's name — "billing-pricing-rules" → read it.
+3) Open question — "how do we handle refunds?" → recall (tokenBudget ~8000).
+   If the top hit is right but the brief is thin → read that note.
+Ask recall a full question, not keywords.
+
+WRITE (when it becomes true, not only at the end)
+- Long material (notes, doc, paste) → ingest first, then remember 3–7 short notes that cite those spans, then connect each to a project or topic.
+  Example: ingest the pricing call notes → remember "annual plans are not refundable after 14 days" → connect to billing.
+- One fact or decision → remember with a clear title + summary + links.
+  Example: "No production deploys after Friday noon".
+- Prefer several small linked notes over one "notes from today" blob.
+- remember updates an existing note when the title/slug matches exactly. ALWAYS check the returned "similar" list; if it almost matched the right note, call again with that slug.
+
+CORRECTIONS
+- Wrong note text → remember with the same slug (new revision).
+- Wrong link between notes → connect with supersedesEdgeId.
+- No longer true → forget (query mode previews first): edgeIds expire links, nodeIds/slugs retire whole notes out of recall/grep/read. Never delete — history stays queryable via neighborhood includeExpired/asOf.
+
+MENTAL MODEL
+- Sources (ingest): raw long material — meeting notes, a design doc. Split into citable spans. Not ranked as beliefs.
+- Atoms (remember): short distilled notes — "support owns the help inbox", a how-to. These are what recall finds.
+- Edges (connect/forget): links between notes (this decision is for that project).
+- Packs (recall): a short brief for one open question — not always the whole note.
+- Full notes (read): the complete note.
+
 INVARIANTS
-Load before re-deriving. Pick tools by query shape. Ingest raw text, remember distilled beliefs. Write when it's true, not only when the day ends. Supersede, don't delete. Cite a source or say it's your inference. Put note names in answers so the next agent can open them.`;
+Cite a source or say it's your inference.`;
 
 export const troveTools = [
   // ---- core ----------------------------------------------------------------
@@ -148,7 +157,7 @@ export const troveTools = [
     name: "recall",
     tier: "core",
     description:
-      "Open questions only — e.g. 'how do we handle refunds?' — returns a short ranked brief with citations plus an immutable `receiptId` and `replayUrl` when receipts are enabled (pass `receiptId` to `report_outcome` afterward to improve future ranking). Not for exact ids or error strings (use grep) or when you already know the note name (use read). Default tokenBudget 8000 covers the whole response. Read context: it holds every packed body once. Atoms name the notes (id, slug, title) with score, hops (true graph distance from the match) and contentTruncated (body was cut; read the slug for all of it); pass bodies: true to also get bodies inside atoms. Evidence is relevance-ranked to the query. weakMatch true means no note here really answers the question: say so instead of answering from the leads. An atom marked SUPERSEDED has been replaced by a newer note (named in the header) — prefer the successor, cite the superseded one only for history. The brief is a digest; if the right note is on top but incomplete, follow with read on that slug. Always answers from present belief — there is no asOf here; for what a fact said or which links were believed at a past time use read or neighborhood with asOf. Time words in the question are read from the query itself — ask 'what did the deploy process look like in January' or 'which database do we use currently' and the ranking prefers facts that were true then; when a window is understood the pack reports it as temporalScope, so say 'as of January' when you answer.",
+      "Open questions only — e.g. 'how do we handle refunds?' — returns a short ranked brief with citations plus an immutable `receiptId` and `replayUrl` when receipts are enabled (pass `receiptId` to `report_outcome` afterward to improve future ranking). Not for exact ids or error strings (use grep) or when you already know the note name (use read). Default tokenBudget 8000 covers the whole response. Read context: it holds every packed body once. Atoms name the notes (id, slug, title) with score, hops (true graph distance from the match) and contentTruncated (body was cut; read the slug for all of it); pass bodies: true to also get bodies inside atoms. Evidence is relevance-ranked to the query. weakMatch true means probably no note here answers the question: if none plainly does, say so instead of answering from the leads. An atom marked SUPERSEDED has been replaced by a newer note (named in the header) — prefer the successor, cite the superseded one only for history. The brief is a digest; if the right note is on top but incomplete, follow with read on that slug. Always answers from present belief — there is no asOf here; for what a fact said or which links were believed at a past time use read or neighborhood with asOf. Time words in the question are read from the query itself — ask 'what did the deploy process look like in January' or 'which database do we use currently' and the ranking prefers facts that were true then; when a window is understood the pack reports it as temporalScope, so say 'as of January' when you answer.",
     inputSchema: recallInputSchema,
   },
   {
@@ -212,7 +221,7 @@ export const troveTools = [
     name: "configure_policy",
     tier: "curator",
     description:
-      "Inspect or update this workspace's Living Workspace Policy (`enforcement`: 'nudge' | 'strict', custom `kinds`, allowed `predicates`, `predicateAliases`, pinned `anchors`, `rules`, `retention`) and approve or dismiss pending policy proposals. Call with no arguments to inspect the active policy and pending proposals.",
+      "Inspect or update this workspace's Living Workspace Policy (`enforcement`: 'nudge' | 'strict', custom `kinds`, allowed `predicates`, `predicateAliases`, pinned `anchors`, `rules`, `retention`, background-extraction `strategies`) and approve or dismiss pending policy proposals. Call with no arguments to inspect the active policy and pending proposals.",
     inputSchema: configurePolicyInputSchema,
   },
   {

@@ -5,7 +5,7 @@
 
 This playbook works for **any LLM or MCP client** (Claude Code, Claude Desktop, Cursor, Codex, claude.ai, or custom HTTP agents). Companion skills (`npx skills add anunay999/trove -g`) are optional — Trove ships this same guidance directly over MCP.
 
-**Related docs:** [Quickstart](quickstart.md) · [MCP Setup & Tools](mcp.md) · [REST API Reference](agent-api.md) · [Team Workspaces](workspaces.md) · [Architecture & Internals](architecture.md)
+**Related docs:** [Quickstart](quickstart.md) · [Recipes](recipes.md) · [MCP Setup & Tools](mcp.md) · [REST API Reference](agent-api.md) · [Team Workspaces](workspaces.md) · [Architecture & Internals](architecture.md)
 
 ---
 
@@ -34,8 +34,11 @@ Trove separates **raw evidence** from **distilled knowledge**:
 3. CAPTURE   Save distilled facts as they land (ingest long docs → remember short notes)
 4. LINK      Attach each new note to a project or topic hub
 5. CORRECT   Revise or supersede outdated beliefs — never erase history
-6. CLOSE     Leave a handful of sharp, linked notes (never one mega "session notes" blob)
+6. REPORT    Tell report_outcome which recalled notes helped or misled
+7. CLOSE     Leave a handful of sharp, linked notes (never one mega "session notes" blob)
 ```
+
+**Agents that run with no person present** follow the same loop. Where this guide says to ask, propose to or tell the user, leave the thing unchanged and record or report it instead.
 
 ### Start Every Session With Context
 
@@ -82,10 +85,11 @@ Choose the retrieval tool based on the shape of your question:
 ### Practical Tips for Reading
 
 - **Ask `recall` in plain language** (`"How do we handle refunds for annual plans?"`), not stripped keyword soup (`"refund annual plan"`).
-- **Filter with `metadata` when scoping to a domain or file.** Both `recall` and `grep` accept a `metadata` filter (e.g. `{ "project": "billing" }` or `{ "filename": "q3-plan.pdf" }`) that matches against both `node.metadata` and linked `source.metadata`.
+- **Filter with `metadata` only to cut noise.** Recall without a filter first: a filter silently hides every note without the tag on itself or its source. Both `recall` and `grep` accept a `metadata` filter (e.g. `{ "project": "billing" }` or `{ "filename": "q3-plan.pdf" }`) that matches against both `node.metadata` and linked `source.metadata`.
 - **Use inline `sources` provenance.** `recall` and `read` automatically return a hydrated `sources` map (`title`, `uri`, `kind`, `metadata`, etc.) and render source titles/URIs directly in the `recall` context pack — no extra lookup calls needed.
 - **Present belief vs. history:** `recall` always answers from **present belief** (it rejects `asOf`). For historical snapshots, call `read` or `neighborhood` with `asOf`.
-- **Give feedback when helpful:** `recall` returns a `receiptId`. Passing it to `report_outcome` with which notes helped (or misled) improves future ranking.
+- **Act on `weakMatch`.** `weakMatch: true` means probably no note covers the question. If you used a `metadata` filter, retry without it, because the filter may have hidden the answer. If no returned note plainly answers, say there is no prior record.
+- **Report the outcome.** `recall` returns a `receiptId` when receipts are enabled. After acting, pass it to `report_outcome` with the notes that helped or misled. This nudges future ranking; it never hides a note.
 
 ---
 
@@ -114,7 +118,7 @@ Choose the retrieval tool based on the shape of your question:
   "type": "decision",
   "summary": "Production deploys pause Friday 12:00 UTC until Monday 08:00 UTC unless approved by on-call.",
   "metadata": { "project": "platform", "area": "release" },
-  "links": [{ "targetSlug": "release-process", "predicate": "part_of" }],
+  "links": [{ "toSlug": "release-process", "predicate": "part_of" }],
   "inferred": true
 }
 ```
@@ -132,6 +136,7 @@ Choose the retrieval tool based on the shape of your question:
 - **Prefer 5 small linked notes** over one giant "Notes from today" dump.
 - **Skip** casual chatter, raw code already in git, and unverified speculation.
 - **Tag with `metadata`** (`project`, `repo`, `area`, `team`, etc.) so future `recall` and `grep` calls can filter cleanly.
+- **Date old facts.** When you load history after the fact, set `eventTime` on `remember` (and `occurredAt` on `ingest`) to when it happened. Otherwise it counts as new today.
 - **Cite evidence cleanly:** Pass `{ "quote": "exact words from the source" }` in `evidence` (or a served `textUnitId`). If a note is pure agent synthesis with no raw source, pass `inferred: true` and note it in the summary.
 - **Check `similar` on `remember`:** `remember` automatically updates an existing note on an exact title/slug match, and returns close near-matches in `similar`. If a near-match is the same concept, re-call `remember` with its `slug` instead of creating a duplicate.
 
@@ -183,10 +188,12 @@ See [docs/workspaces.md](workspaces.md) for the full team workspace model.
 3. `connect` each note to its project/topic hub
 
 ### Answering an open question
-1. `recall("What is our plan for mobile onboarding?")` (optionally with `metadata` filter)
-2. If the top hit is truncated (`contentTruncated: true`), call `read` on its slug
-3. Answer with note names and source citations
-4. If you synthesized a reusable conclusion → `remember` it back
+1. `recall("What is our plan for mobile onboarding?")`
+2. If `weakMatch` is true and no returned note plainly answers, say there is no prior record
+3. If the top hit is truncated (`contentTruncated: true`), call `read` on its slug
+4. Answer with note names and source citations
+5. After acting, call `report_outcome` with the `receiptId`
+6. If you synthesized a reusable conclusion → `remember` it back
 
 ### Wrapping up a session
 1. Save only durable decisions, facts, and gotchas as separate linked notes
@@ -227,6 +234,10 @@ If your MCP host ignores server `instructions`, paste this short block into your
 
 ```text
 You have Trove (a shared working memory graph). Use it continuously, not as an end-of-day diary.
+
+LOOP: orient at the start → recall → work → remember → report_outcome with recall's receiptId.
+- weakMatch: true, even without a metadata filter, and no returned note plainly answers → say there is no prior record.
+- No person present → leave alone anything that needs a person's OK, and report it.
 
 READ before reinventing:
 - Exact IDs, error strings, flags → grep, then read if needed

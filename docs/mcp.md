@@ -169,10 +169,10 @@ TROVE_SERVICE_TOKENS='read-token|reader|graph:read;agent-token|agent|graph:read,
 
 | Scope | What it unlocks |
 |---|---|
-| `graph:read` | `orient`, `recall`, `report_outcome`, `grep`, `read`, `neighborhood`, `project`, read-only resources |
+| `graph:read` | `orient`, `recall`, `grep`, `read`, `neighborhood`, `project`, read-only resources |
 | `graph:write` | All write tools (`remember`, `connect`, `forget`, `ingest`, `annotate`, `share*`, `configure_policy`, views) |
-| `graph:write:capture` | `remember` (create path) |
-| `graph:write:update` | `remember` (revise path), `annotate`, views |
+| `graph:write:capture` | `remember`, `share`, `unshare`, `report_outcome` |
+| `graph:write:update` | `annotate`, `configure_policy`, views |
 | `graph:write:link` | `connect`, `forget` |
 | `graph:write:ingest` | `ingest` |
 | `graph:export` | `export_obsidian` |

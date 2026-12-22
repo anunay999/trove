@@ -568,7 +568,7 @@ Configure up to 32 declarative `strategies` inside `trove.policy.json` or via `P
 | Endpoint | Scope | Description |
 |---|---|---|
 | `GET /v1/receipts` · `GET /v1/receipts/:id` | `graph:read` | Inspect immutable recall receipts (what was queried, retrieved, and packed) |
-| `POST /v1/outcomes` | `graph:read` | Report which recalled atom IDs/slugs from a `receiptId` helped or misled a task to improve future ranking |
+| `POST /v1/outcomes` | `graph:write:capture` | Report which recalled atom IDs/slugs from a `receiptId` helped or misled a task to improve future ranking |
 
 ### Graph Explorer, Views, Sync & Admin Maintenance
 
