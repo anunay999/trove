@@ -106,6 +106,7 @@ export type WorkspacePrimerOptions = {
   policy?: ResolvedWorkspacePolicy | undefined;
   /** Optional pending policy proposals surfaced by dream/discovery passes. */
   pendingProposals?: PolicyProposal[] | undefined;
+  teamPolicy?: { policy: ResolvedWorkspacePolicy; pendingProposals: PolicyProposal[] };
 };
 
 export type WorkspacePrimer = {
@@ -266,6 +267,41 @@ function enforceCharBudget(lines: string[], maxChars: number): string {
   const joined = out.join("\n").trim();
   if (joined.length <= maxChars) return joined;
   return `${joined.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+function renderTeamPolicy(teamPolicy: WorkspacePrimerOptions["teamPolicy"]): string {
+  if (!teamPolicy) return "";
+  const { policy, pendingProposals } = teamPolicy;
+  const pendingCount = pendingProposals.filter(({ status }) => status === "pending").length;
+  const hasVisibleContent = policy.enforcement === "strict" || pendingCount > 0 || policy.rules.length > 0 || policy.anchors.length > 0 ||
+    policy.customPredicates.length > 0 || Object.keys(policy.kinds).length > 0 || Object.keys(policy.predicateAliases).length > 0;
+  if (!hasVisibleContent) return "";
+
+  const lines = [
+    '### Team Policy (writes with `space: "team"` only)',
+    `Enforcement: ${policy.enforcement}.`,
+    ...policy.rules.slice(0, 4).map((rule) => `- ${cleanInline(rule, 84)}`),
+  ];
+  if (pendingCount > 0) {
+    lines.push(`${pendingCount} pending policy proposal${pendingCount === 1 ? "" : "s"} awaiting approval.`);
+  }
+  const kinds = Object.entries(policy.kinds).slice(0, 5);
+  for (const [name, spec] of kinds) {
+    const hub = spec.defaultHub ? ` → hub \`${cleanInline(spec.defaultHub, 54)}\`` : "";
+    const cited = spec.requireCitation ? " [cited]" : "";
+    lines.push(`- Kind \`${cleanInline(name, 48)}\` (${spec.baseType}${cited})${hub}`);
+  }
+  const details = [
+    ["Anchors", policy.anchors.slice(0, 6)],
+    ["Predicates", policy.customPredicates.slice(0, 7)],
+    ["Aliases", Object.entries(policy.predicateAliases).slice(0, 4).map(([from, to]) => `${from}→${to}`)],
+  ] as const;
+  for (const [label, values] of details) {
+    if (values.length > 0) {
+      lines.push(`${label}: ${values.map((value) => `\`${cleanInline(value, 54)}\``).join(", ")}`);
+    }
+  }
+  return enforceCharBudget(lines, 600);
 }
 
 /**
@@ -432,17 +468,25 @@ export function renderWorkspacePrimer(
   const aliasEntries = policy ? Object.entries(policy.predicateAliases) : [];
   const pinnedAnchors = policy ? policy.anchors : [];
   const workspaceRules = policy ? policy.rules : [];
+  const teamPolicyBlock = renderTeamPolicy(options.teamPolicy);
+  const privateLabel = teamPolicyBlock ? "Private " : "";
+  const ruleLines = workspaceRules.length > 0
+    ? ["", `### ${privateLabel}Workspace Rules`, ...workspaceRules.slice(0, 4).map((rule) => `- ${cleanInline(rule, 84)}`)]
+    : [];
   const hasPolicyContent =
     policy?.enforcement === "strict" ||
     kindEntries.length > 0 ||
     pinnedAnchors.length > 0 ||
     workspaceRules.length > 0 ||
     aliasEntries.length > 0 ||
-    pendingProposals.length > 0;
+    pendingProposals.length > 0 ||
+    teamPolicyBlock.length > 0;
 
   const buildLines = (hubCap: number, patternCap: number): string[] => {
     const lines: string[] = ["## Live Workspace Primer"];
-    const policyTag = policy?.enforcement === "strict" ? " Policy: strict." : "";
+    const policyTag = teamPolicyBlock && policy
+      ? ` Private policy: ${policy.enforcement}.`
+      : policy?.enforcement === "strict" ? " Policy: strict." : "";
 
     if (isEmpty) {
       lines.push(`Graph: empty (0 notes, 0 links). Bootstrap hubs before saving standalone notes.${policyTag}`);
@@ -452,8 +496,10 @@ export function renderWorkspacePrimer(
       );
     }
 
+    if (teamPolicyBlock) lines.push("", teamPolicyBlock, ...ruleLines);
+
     if (pinnedAnchors.length > 0) {
-      lines.push("", "### Pinned Anchors", pinnedAnchors.slice(0, 6).map((slug) => `\`${slug}\``).join(", "));
+      lines.push("", `### ${privateLabel}Pinned Anchors`, pinnedAnchors.slice(0, 6).map((slug) => `\`${slug}\``).join(", "));
     }
 
     if (hubs.length > 0) {
@@ -465,7 +511,7 @@ export function renderWorkspacePrimer(
     }
 
     if (kindEntries.length > 0) {
-      lines.push("", "### Kinds");
+      lines.push("", `### ${privateLabel}Kinds`);
       for (const [kindName, spec] of kindEntries.slice(0, 5)) {
         const hubNote = spec.defaultHub ? ` → hub \`${spec.defaultHub}\`` : "";
         const citedNote = spec.requireCitation ? " [cited]" : "";
@@ -473,12 +519,7 @@ export function renderWorkspacePrimer(
       }
     }
 
-    if (workspaceRules.length > 0) {
-      lines.push("", "### Workspace Rules");
-      for (const rule of workspaceRules.slice(0, 4)) {
-        lines.push(`- ${cleanInline(rule, 84)}`);
-      }
-    }
+    if (!teamPolicyBlock) lines.push(...ruleLines);
 
     if (topPatterns.length > 0 && patternCap > 0) {
       lines.push("", "### Active Rules & Patterns");
@@ -498,7 +539,7 @@ export function renderWorkspacePrimer(
     );
     if (aliasEntries.length > 0) {
       lines.push(
-        `Aliases: ${aliasEntries.slice(0, 4).map(([from, to]) => `\`${from}\`→\`${to}\``).join(", ")}`,
+        `${privateLabel}Aliases: ${aliasEntries.slice(0, 4).map(([from, to]) => `\`${from}\`→\`${to}\``).join(", ")}`,
       );
     }
 
@@ -506,7 +547,7 @@ export function renderWorkspacePrimer(
       lines.push("", "### Graph Health");
       const proposalNote =
         pendingProposals.length > 0
-          ? ` ${pendingProposals.length} pending policy proposal${pendingProposals.length === 1 ? "" : "s"}.`
+          ? ` ${pendingProposals.length} pending ${privateLabel.toLowerCase()}policy proposal${pendingProposals.length === 1 ? "" : "s"}.`
           : "";
       if (attentionCount === 0) {
         lines.push(`Clean — 0 orphans, 0 review items.${proposalNote}`);
@@ -521,7 +562,7 @@ export function renderWorkspacePrimer(
     } else if (pendingProposals.length > 0) {
       lines.push(
         "",
-        "### Policy Proposals",
+        `### ${privateLabel}Policy Proposals`,
         `${pendingProposals.length} pending policy proposal${pendingProposals.length === 1 ? "" : "s"} awaiting approval.`,
       );
     }

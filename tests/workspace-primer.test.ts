@@ -11,11 +11,12 @@ import {
   composeMcpInstructions,
   createTroveMcpServer,
   createTroveMcpServerWithPrimer,
+  safeBuildWorkspacePrimer,
 } from "../src/mcpTools.js";
 import { listSkills, loadMcpSkillCatalog, skillsIndexMarkdown } from "../src/skills.js";
 import { InMemoryGraphStore } from "../src/store.js";
 import { TROVE_AGENT_DOCTRINE } from "../src/toolDefinitions.js";
-import { InMemoryPolicyStore } from "../src/workspacePolicy.js";
+import { InMemoryPolicyStore, resolveWorkspacePolicy } from "../src/workspacePolicy.js";
 import {
   buildWorkspacePrimer,
   CANONICAL_PREDICATES,
@@ -416,6 +417,86 @@ describe("workspace primer: MCP tool, resources, dynamic skill & instructions", 
       // 6. Public HTTP /skills.md & listSkills() stay strictly static (no private workspace guide).
       assert.ok(!listSkills().some((s) => s.name === WORKSPACE_GUIDE_SKILL_NAME));
       assert.doesNotMatch(skillsIndexMarkdown("https://mytrove.in"), /trove-workspace-guide/);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("shows team write rules on connect and in the live guide while orient mine shows only private rules", async () => {
+    const store = createTenantTestStore();
+    const policyStore = new InMemoryPolicyStore();
+    const privateRule = "Use short titles for private notes.";
+    const teamRule = "Link incident reports to the incident hub.";
+    const privatePolicy = { enforcement: "nudge" as const, rules: [privateRule] };
+    await policyStore.setPolicy("mine", privatePolicy);
+    const privatePrimer = renderWorkspacePrimer({ nodes: [], edges: [] }, [], {
+      policy: resolveWorkspacePolicy(privatePolicy),
+      pendingProposals: [],
+    }).primer;
+    assert.equal((await safeBuildWorkspacePrimer(store, authFor("mine"), policyStore))?.primer, privatePrimer);
+    assert.equal((await safeBuildWorkspacePrimer(store, authFor("mine", ["team"]), policyStore))?.primer, privatePrimer);
+
+    await policyStore.setPolicy("team", { enforcement: "strict", rules: [teamRule] });
+    await policyStore.addProposals("team", [{
+      id: "team-proposal",
+      kind: "add_rule",
+      title: "Cite the incident ticket",
+      reason: "Incident reports should cite their source.",
+      patch: { rules: ["Cite the incident ticket."] },
+      evidenceCount: 1,
+    }]);
+    const server = await createTroveMcpServerWithPrimer(store, authFor("mine", ["team"]), { policyStore });
+    const client = new Client({ name: "workspace-primer-team-policy-client", version: "0.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const teamBlock = [
+        '### Team Policy (writes with `space: "team"` only)',
+        "Enforcement: strict.",
+        `- ${teamRule}`,
+        "1 pending policy proposal awaiting approval.",
+      ].join("\n");
+      const instructions = client.getInstructions() ?? "";
+      assert.ok(instructions.includes(teamBlock), `expected a team-only policy block in connect instructions\n${instructions.split("## Live Workspace Primer").at(-1)}`);
+      assert.match(instructions, /Private policy: nudge\./);
+      assert.ok(instructions.includes(privateRule));
+
+      const orient = async (scope?: "mine" | "team" | "all") => {
+        const result = await client.request({
+          method: "tools/call",
+          params: { name: "orient", arguments: scope ? { scope } : {} },
+        });
+        assert.notEqual(result.isError, true);
+        return JSON.parse((result.content[0] as { text: string }).text) as {
+          primer: string;
+          enforcement: string;
+          pendingProposalCount: number;
+        };
+      };
+      const mine = await orient("mine");
+      assert.ok(mine.primer.includes(privateRule));
+      assert.ok(!mine.primer.includes(teamRule));
+      assert.equal(mine.enforcement, "nudge");
+      assert.equal(mine.pendingProposalCount, 0);
+      const team = await orient("team");
+      assert.ok(team.primer.includes(teamRule));
+      assert.ok(!team.primer.includes(privateRule));
+      assert.equal(team.enforcement, "strict");
+      assert.equal(team.pendingProposalCount, 1);
+      const both = await orient();
+      assert.deepEqual(await orient("all"), both);
+      assert.equal(both.pendingProposalCount, 0);
+      assert.ok(both.primer.includes(teamBlock));
+      assert.ok(both.primer.includes(privateRule));
+      assert.ok(both.primer.length <= PRIMER_MAX_CHARS);
+      assert.doesNotMatch(both.primer, /\d{4}-\d{2}-\d{2}T\d{2}:/);
+
+      const resource = await client.request({ method: "resources/read", params: { uri: WORKSPACE_GUIDE_RESOURCE_URI } });
+      assert.equal((resource.contents[0] as { text: string }).text, both.primer);
+      const skill = await client.request({ method: "resources/read", params: { uri: WORKSPACE_GUIDE_SKILL_URI } });
+      assert.ok((skill.contents[0] as { text: string }).text.includes(both.primer));
     } finally {
       await client.close();
       await server.close();

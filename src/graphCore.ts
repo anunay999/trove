@@ -565,6 +565,7 @@ export type RecallTrace = (event: RecallTraceEvent) => void;
 
 export type RecallCallOptions = {
   onTrace?: RecallTrace;
+  reservedResponseChars?: number;
   utilityCounts?: Map<string, { helped: number; misled: number }> | null;
   loadUtilityCounts?: (
     nodeIds: string[],

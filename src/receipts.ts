@@ -824,6 +824,11 @@ export function createReceiptAndIdempotencyHooks(
   receiptStore: RecallReceiptStore,
   options?: CreateReceiptHooksOptions,
 ): TroveServiceHooks {
+  const receiptFields = () => {
+    const receiptId = options?.generateReceiptId?.() ?? generateReceiptId();
+    const base = options?.replayBaseUrl?.replace(/\/$/, "") ?? "";
+    return { receiptId, replayUrl: `${base}/graph?receipt=${encodeURIComponent(receiptId)}` };
+  };
   return {
     async beforeWrite(ctx) {
       const key = extractIdempotencyKey(ctx, options);
@@ -844,10 +849,17 @@ export function createReceiptAndIdempotencyHooks(
       await receiptStore.saveIdempotentResult(meta.ownerId, ctx.operation, meta.key, ctx.result);
     },
 
+    beforeRecall(ctx) {
+      const fields = receiptFields();
+      ctx.meta.receiptFields = fields;
+      // Reserve the serialized receipt fields and their leading comma.
+      ctx.meta.reservedResponseChars = JSON.stringify(fields).length - 1;
+    },
+
     async afterRecall(ctx) {
       const nowDate = options?.now ? options.now() : new Date();
       const asOf = nowDate.toISOString();
-      const id = options?.generateReceiptId ? options.generateReceiptId() : generateReceiptId();
+      const { receiptId: id, replayUrl } = (ctx.meta.receiptFields as ReturnType<typeof receiptFields> | undefined) ?? receiptFields();
       const ownerId = normalizeOwnerKey(ctx.ownerId ?? ctx.context?.ownerId);
 
       const atomIds: string[] = [];
@@ -886,11 +898,10 @@ export function createReceiptAndIdempotencyHooks(
 
       await receiptStore.saveReceipt(receipt);
 
-      const base = options?.replayBaseUrl ? options.replayBaseUrl.replace(/\/$/, "") : "";
-      const replayUrl = `${base}/graph?receipt=${encodeURIComponent(id)}`;
       const augmented = ctx.result as RecallResultWithReceipt;
       augmented.receiptId = id;
       augmented.replayUrl = replayUrl;
+      augmented.spentTokens = Math.ceil(JSON.stringify(augmented).length / 4);
     },
   };
 }

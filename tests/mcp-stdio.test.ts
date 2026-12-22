@@ -154,4 +154,48 @@ describe("mcp stdio server", () => {
     const file = await skills.read(curate);
     assert.equal("text" in file ? file.text : undefined, readFileSync("skills/trove-curate/SKILL.md", "utf8"));
   });
+
+  it("enforces a policy configured over stdio and accepts an outcome for a stdio recall receipt", async () => {
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.request({ method: "tools/call", params: { name, arguments: args } });
+      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+      return { result, text };
+    };
+    const previous = await call("configure_policy", {});
+    assert.notEqual(previous.result.isError, true, previous.text);
+    const { policy } = JSON.parse(previous.text) as { policy: Record<string, unknown> };
+    try {
+      const configured = await call("configure_policy", { mode: "replace", policy: { enforcement: "strict" } });
+      assert.notEqual(configured.result.isError, true, configured.text);
+      assert.match(client.getInstructions() ?? "", /## Live Workspace Primer/);
+      const claim = {
+        title: `Hydraulic valve calibration ${Date.now()}`,
+        type: "claim",
+        summary: "The valve requires calibration after every service.",
+      };
+      const rejected = await call("remember", claim);
+      assert.equal(rejected.result.isError, true, rejected.text);
+      const rejection = JSON.parse(rejected.text) as { error: string; violations: Array<{ check: string }> };
+      assert.equal(rejection.error, "POLICY_VIOLATION");
+      assert.ok(rejection.violations.some((violation) => violation.check === "uncited_claim"));
+
+      const accepted = await call("remember", { ...claim, inferred: true });
+      assert.notEqual(accepted.result.isError, true, accepted.text);
+      const { node } = JSON.parse(accepted.text) as { node: { id: string } };
+      const recall = await call("recall", { query: claim.title });
+      assert.notEqual(recall.result.isError, true, recall.text);
+      const { receiptId, atoms } = JSON.parse(recall.text) as {
+        receiptId?: string;
+        atoms: Array<{ node: { id: string } }>;
+      };
+      assert.ok(receiptId?.startsWith("rcpt_"), recall.text);
+      assert.ok(atoms.some((atom) => atom.node.id === node.id));
+      const outcome = await call("report_outcome", { receiptId, helped: [node.id] });
+      assert.notEqual(outcome.result.isError, true, outcome.text);
+      assert.equal(JSON.parse(outcome.text).outcomeStatus, "helped");
+    } finally {
+      const restored = await call("configure_policy", { mode: "replace", policy });
+      assert.notEqual(restored.result.isError, true, restored.text);
+    }
+  });
 });
