@@ -63,6 +63,7 @@ Private notes created before joining a team stay private by default. When you wa
 1. **`shareable`** (`POST /v1/shareable`) — Lists your private notes (newest first) so you can review which ones belong in the team space. It automatically flags any `closestTeamNote` that may already state the same fact, marks notes that look like credentials, and hides notes you already declined.
 2. **`share`** (`POST /v1/share`) — Moves approved private notes (`nodeIds` or `slugs`) into `team`.
    - Passages cited by a shared note become visible to teammates so they can verify evidence, while your personal links stay private.
+   - If the team policy is `strict`, notes that break it are skipped with the reason. Pass `inferred: true` when the notes cite no source and are your own inference.
    - Pass `keepPrivate: true` for notes you want to keep private so `shareable` stops proposing them.
    - If the team already has a note with the same fact, keep the team note and retire your private duplicate by linking the team note to it with `predicate: "supersedes"` (visible only to you).
 3. **`unshare`** (`POST /v1/unshare`) — Moves a shared team note back to your private space. Allowed for the original sharer or a team admin.
@@ -73,6 +74,7 @@ Private notes created before joining a team stay private by default. When you wa
 
 - **Automatic secret-leak protection:** Any write (`remember`, `ingest`) or `share` targeting `team` is blocked if it looks like a credential (API keys, tokens, or connection strings with passwords). Blocking happens before anything is written to the shared space; private (`mine`) writes are unaffected.
 - **Collaborative editing, protected deletion:** Any team member can revise a shared team note (full revision history is preserved), while only the **original sharer** or a **team admin** can delete, forget, or unshare it.
+- **Team policy is admin-only:** Every member can read the team policy, but only a **team admin** can change it or approve and dismiss its proposals. The role comes from your Clerk organization.
 - **Strict isolation:** A private note never appears to another member — not in `recall`, `grep`, `read`, graph exploration, or across links from a shared note. Another organization can never read your data, even with a guessed node ID or slug.
 - **When a member leaves:** Everything they wrote to `team` stays with the team. Their private space inside that organization is frozen — team admins cannot read it, only delete it.
 

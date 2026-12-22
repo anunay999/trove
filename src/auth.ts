@@ -38,6 +38,8 @@ export type AuthContext = {
   tenantId?: string | undefined;
   /** Clerk organization of the active tenant; null for a personal one. */
   teamOrgId?: string | undefined;
+  /** The caller's role in the active team; unset outside one. */
+  teamRole?: "admin" | "member" | undefined;
   /** Space id when authenticated via a space-pinned API key (`trove_*`). */
   pinnedSpaceId?: string | undefined;
   /** Org slug when authenticated via a space-pinned API key. */
@@ -75,7 +77,7 @@ export const READ_SCOPE_HEADER = "x-trove-read-scope";
  * `resolveOAuthToken` handles Clerk `oat_*` OAuth access tokens from browser
  * MCP connectors. Any may return null to signal "not mine / not valid".
  */
-export type ResolvedSpaces = { tenantId: string | null; ownerId: string; sharedOwnerIds: string[]; clerkOrgId?: string | null };
+export type ResolvedSpaces = { tenantId: string | null; ownerId: string; sharedOwnerIds: string[]; clerkOrgId?: string | null; teamRole?: "admin" | "member" | null };
 
 export type AuthResolvers = {
   resolveApiKey?: (secret: string) => Promise<{ actorId: string; scopes: TroveScope[]; ownerId?: string; identity?: AuthIdentity; spaces?: ResolvedSpaces } | null>;
@@ -328,7 +330,7 @@ function withSpaces(
 ): AuthContext {
   const { spaces, ...context } = resolved;
   if (!spaces) return { ...context, ownerId: userId };
-  return { ...context, ownerId: spaces.ownerId, sharedOwnerIds: spaces.sharedOwnerIds, tenantId: spaces.tenantId ?? undefined, teamOrgId: spaces.clerkOrgId ?? undefined };
+  return { ...context, ownerId: spaces.ownerId, sharedOwnerIds: spaces.sharedOwnerIds, tenantId: spaces.tenantId ?? undefined, teamOrgId: spaces.clerkOrgId ?? undefined, teamRole: spaces.teamRole ?? undefined };
 }
 
 /** True for active Clerk admins, service tokens carrying `graph:admin`, or local-dev superusers. */
@@ -537,6 +539,7 @@ export async function applySpaceTargeting(
     sharedOwnerIds: effectiveReadScope === "ancestors" ? [...resolved.ancestorSpaceIds] : [],
     tenantId: resolved.tenantId,
     teamOrgId: undefined,
+    teamRole: undefined,
     spaceSlug: `${resolved.orgSlug}/${resolved.graphSlug}`,
     namespacePath: resolved.namespacePath,
     ancestorSpaceIds: [...resolved.ancestorSpaceIds],
@@ -590,6 +593,7 @@ export async function applyImpersonation(
     sharedOwnerIds: undefined,
     tenantId: undefined,
     teamOrgId: undefined,
+    teamRole: undefined,
     spaceSlug: undefined,
     namespacePath: undefined,
     ancestorSpaceIds: undefined,
@@ -622,6 +626,7 @@ export function operationContextFromAuth(context: AuthContext) {
     ...(context.namespacePath ? { namespacePath: context.namespacePath } : {}),
     ...(context.spaceSlug ? { spaceSlug: context.spaceSlug } : {}),
     ...(context.teamOrgId ? { teamOrgId: context.teamOrgId } : {}),
+    ...(context.teamRole ? { teamRole: context.teamRole } : {}),
   };
 }
 

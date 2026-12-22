@@ -10,7 +10,7 @@ For the ideas behind the calls, read [How Agents Use Trove](agent-usage.md).
 
 The agent looks up past decisions and lessons before it reviews a change. When the result of the review is known, it reports which notes helped and saves what it learned.
 
-Connect the agent over HTTP with a token that has `graph:read` and `graph:write` (see [MCP setup](mcp.md)). In a team, add `"space": "team"` to `configure_policy`, `ingest` and `remember` if teammates should share the notes.
+Connect the agent over HTTP with a token that has `graph:read` and `graph:write` (see [MCP setup](mcp.md)). In a team, add `"space": "team"` to `configure_policy`, `ingest` and `remember` if teammates should share the notes. Only a team admin can change the team policy.
 
 ### 1. Set the workspace policy once
 

@@ -890,6 +890,52 @@ function ownerForWriteHook(ctx: WriteHookContext): string {
   return normalizePolicyOwnerId(ctx.context?.ownerId);
 }
 
+/** What strict enforcement refuses about one note; empty in `nudge` mode. Shared by `remember` and `share`. */
+export function strictPolicyViolations(
+  resolved: ResolvedWorkspacePolicy,
+  note: { kind: string | undefined; type: NodeType | undefined; contentLength: number; hasEvidence: boolean; inferred: boolean },
+): PolicyViolation[] {
+  if (resolved.enforcement !== "strict") return [];
+  const { kind } = note;
+  const kindSpec = kind ? resolved.kinds[kind] : undefined;
+  const registeredKinds = Object.keys(resolved.kinds);
+  const effectiveType: NodeType = note.type ?? kindSpec?.baseType ?? "claim";
+  const violations: PolicyViolation[] = [];
+
+  if (kind && !kindSpec && registeredKinds.length > 0) {
+    violations.push({
+      check: "unknown_kind",
+      message: `Unknown kind "${kind}". Registered kinds: ${registeredKinds.join(", ")}.`,
+      hint: `Use a registered kind (${registeredKinds.join(", ")}) or register "${kind}" in workspace policy.`,
+    });
+  }
+  if (kindSpec && effectiveType !== kindSpec.baseType) {
+    violations.push({
+      check: "kind_base_type",
+      message: `Kind "${kind}" requires baseType "${kindSpec.baseType}", got "${effectiveType}".`,
+      hint: `Pass type: "${kindSpec.baseType}" (or omit type so Trove aligns it automatically from kind "${kind}").`,
+    });
+  }
+  if (note.contentLength > GIANT_CONTENT_CHARS) {
+    violations.push({
+      check: "oversized_atom",
+      message: `Note content is ${note.contentLength} chars, exceeding the strict limit of ${GIANT_CONTENT_CHARS} chars.`,
+      hint: "Ingest raw material with ingest() and remember 3–5 atomic notes citing its spans instead.",
+    });
+  }
+  const requiresCitation = kindSpec?.requireCitation ?? CITED_FACT_TYPES.has(effectiveType);
+  if (requiresCitation && !note.hasEvidence && !note.inferred) {
+    violations.push({
+      check: "uncited_claim",
+      message: `Strict workspace policy requires citation evidence (or inferred: true) for ${
+        kind ? `kind "${kind}" (${effectiveType})` : `type "${effectiveType}"`
+      }.`,
+      hint: UNCITED_CLAIM_HINT,
+    });
+  }
+  return violations;
+}
+
 /**
  * Composable `TroveServiceHooks` enforcing Living Workspace Policy on writes:
  * - `beforeWrite` (`remember`): tracks `kind` for `metadata.kind`, auto-aligns
@@ -946,35 +992,17 @@ export function createPolicyHooks(policyStore: WorkspacePolicyStore): TroveServi
       }
 
       const kindSpec = kind ? resolved.kinds[kind] : undefined;
-      const registeredKinds = Object.keys(resolved.kinds);
-      const violations: PolicyViolation[] = [];
 
-      // 1. Validate / auto-align `kind` against registered `policy.kinds`.
-      if (kind && !kindSpec && registeredKinds.length > 0 && resolved.enforcement === "strict") {
-        violations.push({
-          check: "unknown_kind",
-          message: `Unknown kind "${kind}". Registered kinds: ${registeredKinds.join(", ")}.`,
-          hint: `Use a registered kind (${registeredKinds.join(", ")}) or register "${kind}" in workspace policy.`,
-        });
-      }
-
+      // 1. Auto-align `type` to the registered kind; strict mode refuses an explicit mismatch below.
       if (kindSpec) {
         if (nextInput.type === undefined || nextInput.type === "claim") {
           if (nextInput.type !== kindSpec.baseType) {
             nextInput.type = kindSpec.baseType;
             changed = true;
           }
-        } else if (nextInput.type !== kindSpec.baseType) {
-          if (resolved.enforcement === "strict") {
-            violations.push({
-              check: "kind_base_type",
-              message: `Kind "${kind}" requires baseType "${kindSpec.baseType}", got "${nextInput.type}".`,
-              hint: `Pass type: "${kindSpec.baseType}" (or omit type so Trove aligns it automatically from kind "${kind}").`,
-            });
-          } else {
-            nextInput.type = kindSpec.baseType;
-            changed = true;
-          }
+        } else if (nextInput.type !== kindSpec.baseType && resolved.enforcement !== "strict") {
+          nextInput.type = kindSpec.baseType;
+          changed = true;
         }
       }
 
@@ -996,37 +1024,15 @@ export function createPolicyHooks(policyStore: WorkspacePolicyStore): TroveServi
         }
       }
 
-      // 3. Strict enforcement checks (non-blocking in default `nudge` mode).
-      if (resolved.enforcement === "strict") {
-        const effectiveType: NodeType = nextInput.type ?? kindSpec?.baseType ?? "claim";
-        const contentLen = nextInput.content?.length ?? 0;
-        if (contentLen > GIANT_CONTENT_CHARS) {
-          violations.push({
-            check: "oversized_atom",
-            message: `Note content is ${contentLen} chars, exceeding the strict limit of ${GIANT_CONTENT_CHARS} chars.`,
-            hint: "Ingest raw material with ingest() and remember 3–5 atomic notes citing its spans instead.",
-          });
-        }
-
-        const requiresCitation =
-          kindSpec?.requireCitation !== undefined
-            ? kindSpec.requireCitation
-            : CITED_FACT_TYPES.has(effectiveType);
-        const hasEvidence = (nextInput.evidence?.length ?? 0) > 0;
-        if (requiresCitation && !hasEvidence && nextInput.inferred !== true) {
-          violations.push({
-            check: "uncited_claim",
-            message: `Strict workspace policy requires citation evidence (or inferred: true) for ${
-              kind ? `kind "${kind}" (${effectiveType})` : `type "${effectiveType}"`
-            }.`,
-            hint: UNCITED_CLAIM_HINT,
-          });
-        }
-
-        if (violations.length > 0) {
-          throw new PolicyViolationError(violations);
-        }
-      }
+      // 3. Strict enforcement checks (none in default `nudge` mode).
+      const violations = strictPolicyViolations(resolved, {
+        kind,
+        type: nextInput.type,
+        contentLength: nextInput.content?.length ?? 0,
+        hasEvidence: (nextInput.evidence?.length ?? 0) > 0,
+        inferred: nextInput.inferred === true,
+      });
+      if (violations.length > 0) throw new PolicyViolationError(violations);
 
       return changed ? { input: nextInput } : undefined;
     },

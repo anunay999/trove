@@ -431,6 +431,58 @@ describe("team personas over HTTP and MCP", { skip: databaseUrl ? false : "requi
     assert.ok(!JSON.stringify(alices.json).includes(mine.json.node.id), "bob's private note reached alice through the link");
   });
 
+  it("over MCP, a member inspects the team policy and only a team admin changes it", async () => {
+    const configure = async (persona: string, args: Record<string, unknown>) => {
+      const client = new Client({ name: "persona-mcp-policy", version: "0.1.0" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${keys[persona]}` } },
+      }));
+      try {
+        const result = await client.request({ method: "tools/call", params: { name: "configure_policy", arguments: { space: "team", ...args } } });
+        return JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+      } finally {
+        await client.close();
+      }
+    };
+    assert.equal((await configure("alice", { policy: { rules: ["Ship behind a flag."] } })).error, undefined);
+    assert.equal((await configure("bob", { policy: { enforcement: "nudge" }, mode: "replace" })).error, "team_admin_required");
+    assert.equal((await configure("bob", { dismissProposalId: "any" })).error, "team_admin_required");
+    assert.deepEqual((await configure("bob", {})).policy, { rules: ["Ship behind a flag."] });
+  });
+
+  it("sharing follows a strict team policy, and a nudge policy lets the same note through", async () => {
+    const setPolicy = async (policy: object) => {
+      const response = await fetch(`${baseUrl}/v1/policy?scope=team`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${keys.alice}`, "content-type": "application/json" },
+        body: JSON.stringify({ mode: "replace", policy }),
+      });
+      assert.equal(response.status, 200);
+    };
+    const save = async (title: string, extra: object = {}) =>
+      (await call("bob", "/v1/remember", { title: `${title} ${MARK}`, summary: `${title} is the rule ${MARK}.`, space: "mine", ...extra })).json.node.slug as string;
+    const share = async (slug: string, extra: object = {}) => (await call("bob", "/v1/share", { slugs: [slug], ...extra })).json;
+
+    const passage = `Refunds close after thirty days ${MARK}`;
+    await call("bob", "/v1/ingest", { kind: "paste", title: `Refund doc ${MARK}`, contentText: `${passage}.`, space: "mine" });
+    const uncited = await save("Uncited refund window");
+    const cited = await save("Cited refund window", { evidence: [{ quote: passage }] });
+    const oddKind = await save("Odd kind refund window", { kind: "scribble", inferred: true });
+
+    await setPolicy({ enforcement: "strict", kinds: { lesson: { baseType: "pattern" } } });
+    try {
+      const refused = await share(uncited);
+      assert.equal(refused.moved.length, 0, "an uncited note got past the strict team policy");
+      assert.match(refused.skipped[0].reason, /team policy is strict.*inferred: true/);
+      assert.match((await share(oddKind, { inferred: true })).skipped[0].reason, /Unknown kind "scribble"/);
+      assert.equal((await share(cited)).moved.length, 1);
+      assert.equal((await share(uncited, { inferred: true })).moved.length, 1);
+    } finally {
+      await setPolicy({ enforcement: "nudge" });
+    }
+    assert.equal((await share(oddKind)).moved.length, 1);
+  });
+
   it("recall says which space each note is in, only while a team is active", async () => {
     const summary = `Staging resets every Sunday night ${MARK}.`;
     const team = await remember("alice", `Staging reset ${MARK}`, summary, "team");

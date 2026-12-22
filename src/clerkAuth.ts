@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createClerkClient, verifyToken } from "@clerk/backend";
 import type { AuthIdentity, AuthResolvers, ResolvedSpaces, TroveScope } from "./auth.js";
-import type { Spaces, UserStore } from "./users.js";
+import type { Spaces, TeamRole, UserStore } from "./users.js";
 /**
  * Whether new accounts start active. Open by default for both hosted and
  * self-hosted Clerk deployments, unless TROVE_WAITLIST=1 holds every new
@@ -73,7 +73,12 @@ function cacheIdentity<T extends { identity: AuthIdentity }>(
   }
 }
 
-export type ActiveOrg = { clerkOrgId: string; slug: string | null; role: "admin" | "member" };
+export type ActiveOrg = { clerkOrgId: string; slug: string | null; role: TeamRole };
+
+/** Clerk reports an org admin as `admin` in v2 tokens and `org:admin` elsewhere. */
+function teamRoleFromClerk(role: string | undefined): TeamRole {
+  return role === "admin" || role === "org:admin" ? "admin" : "member";
+}
 
 /** The organization a Clerk session token says is active (v2 `o` claim, or v1 `org_*`); null on a personal session. */
 export function activeOrgFromClaims(payload: Record<string, unknown>): ActiveOrg | null {
@@ -82,11 +87,11 @@ export function activeOrgFromClaims(payload: Record<string, unknown>): ActiveOrg
   if (!id) return null;
   const role = o ? o.rol : (payload.org_role as string | undefined);
   const slug = o ? o.slg : (payload.org_slug as string | undefined);
-  return { clerkOrgId: id, slug: slug ?? null, role: role === "admin" || role === "org:admin" ? "admin" : "member" };
+  return { clerkOrgId: id, slug: slug ?? null, role: teamRoleFromClerk(role) };
 }
 
 function toResolvedSpaces(spaces: Spaces): ResolvedSpaces {
-  return { tenantId: spaces.tenantId, ownerId: spaces.ownerId, sharedOwnerIds: spaces.sharedOwnerIds, clerkOrgId: spaces.clerkOrgId };
+  return { tenantId: spaces.tenantId, ownerId: spaces.ownerId, sharedOwnerIds: spaces.sharedOwnerIds, clerkOrgId: spaces.clerkOrgId, teamRole: spaces.teamRole };
 }
 
 export type AuthCacheInvalidator = {
@@ -116,7 +121,8 @@ export function createAuthCacheInvalidator(): AuthCacheInvalidator {
 /**
  * Spaces for credentials that carry no organization (API keys, OAuth): they act
  * in the user's active tenant, which the dashboard session sets. Membership is
- * rechecked against Clerk (cached + singleflight), so a removed member drops back to personal.
+ * rechecked against Clerk (cached + singleflight), so a removed member drops back to personal
+ * and a role change reaches the team-admin checks.
  */
 export function createSpacesResolver(
   users: UserStore,
@@ -124,8 +130,8 @@ export function createSpacesResolver(
 ): (user: { userId: string; clerkUserId: string }) => Promise<ResolvedSpaces> {
   const secretKey = process.env.CLERK_SECRET_KEY;
   const clerk = secretKey ? createClerkClient({ secretKey }) : null;
-  const cache = new Map<string, { value: boolean; expires: number }>();
-  const inFlight = new Map<string, Promise<boolean>>();
+  const cache = new Map<string, { value: TeamRole | null; expires: number }>();
+  const inFlight = new Map<string, Promise<TeamRole | null | undefined>>();
   const CACHE_TTL_MS = 60_000;
 
   invalidator?.register((clerkUserId) => {
@@ -135,8 +141,9 @@ export function createSpacesResolver(
     }
   });
 
-  const isMember = async (clerkUserId: string, clerkOrgId: string): Promise<boolean> => {
-    if (!clerk) return true;
+  /** The user's role in the organization, null when not a member, undefined when Clerk cannot say. */
+  const clerkRole = async (clerkUserId: string, clerkOrgId: string): Promise<TeamRole | null | undefined> => {
+    if (!clerk) return undefined;
     const key = `${clerkUserId}|${clerkOrgId}`;
     const cached = cache.get(key);
     if (cached && cached.expires > Date.now()) return cached.value;
@@ -146,12 +153,13 @@ export function createSpacesResolver(
     const promise = (async () => {
       try {
         const list = await clerk.users.getOrganizationMembershipList({ userId: clerkUserId, limit: 100 });
-        const ok = list.data.some((membership) => membership.organization.id === clerkOrgId);
-        setBoundedEntry(cache, key, ok, CACHE_TTL_MS);
-        return ok;
+        const membership = list.data.find((entry) => entry.organization.id === clerkOrgId);
+        const role = membership ? teamRoleFromClerk(membership.role) : null;
+        setBoundedEntry(cache, key, role, CACHE_TTL_MS);
+        return role;
       } catch {
         // Clerk unreachable: trust the stored membership rather than move writes to the personal space.
-        return true;
+        return undefined;
       }
     })().finally(() => {
       inFlight.delete(key);
@@ -162,9 +170,15 @@ export function createSpacesResolver(
 
   return async ({ userId, clerkUserId }) => {
     const spaces = await users.spacesFor(userId);
-    if (spaces.clerkOrgId && !(await isMember(clerkUserId, spaces.clerkOrgId))) {
+    if (!spaces.clerkOrgId) return toResolvedSpaces(spaces);
+    const role = await clerkRole(clerkUserId, spaces.clerkOrgId);
+    if (role === null) {
       await users.removeMembership(userId, spaces.clerkOrgId);
       return toResolvedSpaces(await users.spacesFor(userId));
+    }
+    if (role && role !== spaces.teamRole) {
+      await users.setTeamRole(userId, spaces.clerkOrgId, role);
+      return toResolvedSpaces({ ...spaces, teamRole: role });
     }
     return toResolvedSpaces(spaces);
   };
@@ -257,9 +271,9 @@ export function createClerkResolver(
           role: user.role,
           status: user.status,
         };
-        // Avoid running the 6-query joinOrg write transaction when the user is already in this org.
+        // Avoid running the 6-query joinOrg write transaction when the user is already in this org with this role.
         let currentSpaces = await users.spacesFor(user.id);
-        if (org && currentSpaces.clerkOrgId !== org.clerkOrgId) {
+        if (org && (currentSpaces.clerkOrgId !== org.clerkOrgId || currentSpaces.teamRole !== org.role)) {
           await users.joinOrg(user.id, { clerkOrgId: org.clerkOrgId, name: org.slug ?? org.clerkOrgId, role: org.role });
           currentSpaces = await users.spacesFor(user.id);
         }

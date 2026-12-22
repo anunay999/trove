@@ -164,7 +164,7 @@ describe("teams from Clerk organizations", { skip: databaseUrl ? false : "requir
     const before = await users.spacesFor(aliceId);
     await users.joinOrg(aliceId, org);
     const after = await users.spacesFor(aliceId);
-    assert.deepEqual(after, before);
+    assert.deepEqual(after, { ...before, teamRole: "member" });
     const role = await pool.query(
       `select m.role from tenant_member m join tenant t on t.id = m.tenant_id where t.clerk_org_id = $1 and m.user_id = $2`,
       [org.clerkOrgId, aliceId],

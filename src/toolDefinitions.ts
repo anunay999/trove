@@ -206,7 +206,7 @@ export const troveTools = [
     name: "share",
     tier: "curator",
     description:
-      "Move your private notes (nodeIds or slugs) into the team space, where every teammate's agents can recall and read them. Only after the person approved the list. Notes that look like they contain a credential, or whose slug the team already has, are skipped with a reason. The passages a note cites go with it so teammates can check them; its links stay private. Pass keepPrivate: true for notes the person declined, so shareable stops proposing them.",
+      "Move your private notes (nodeIds or slugs) into the team space, where every teammate's agents can recall and read them. Only after the person approved the list. Notes that look like they contain a credential, whose slug the team already has, or that break a strict team policy, are skipped with a reason. Under a strict policy, facts that cite no source need inferred: true. The passages a note cites go with it so teammates can check them; its links stay private. Pass keepPrivate: true for notes the person declined, so shareable stops proposing them.",
     inputSchema: shareInputSchema,
   },
   {
@@ -221,7 +221,7 @@ export const troveTools = [
     name: "configure_policy",
     tier: "curator",
     description:
-      "Inspect or update this workspace's Living Workspace Policy (`enforcement`: 'nudge' | 'strict', custom `kinds`, allowed `predicates`, `predicateAliases`, pinned `anchors`, `rules`, `retention`, background-extraction `strategies`) and approve or dismiss pending policy proposals. Call with no arguments to inspect the active policy and pending proposals.",
+      "Inspect or update this workspace's Living Workspace Policy (`enforcement`: 'nudge' | 'strict', custom `kinds`, allowed `predicates`, `predicateAliases`, pinned `anchors`, `rules`, `retention`, background-extraction `strategies`) and approve or dismiss pending policy proposals. Call with no arguments to inspect the active policy and pending proposals. Any member can inspect the team policy (`space: \"team\"`); only a team admin can change it.",
     inputSchema: configurePolicyInputSchema,
   },
   {

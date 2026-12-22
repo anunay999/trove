@@ -72,12 +72,22 @@ export type SpaceWriteContext = GraphOperationContext & {
   namespacePath?: string | undefined;
   spaceSlug?: string | undefined;
   teamOrgId?: string | undefined;
+  teamRole?: "admin" | "member" | undefined;
 };
 
 /** The team space this caller may write to; a hierarchical namespace's `sharedOwnerIds` are read-only ancestors, not a team. */
 export function writableTeamId(context: SpaceWriteContext | undefined): string | undefined {
   const isHierarchicalNamespace = Boolean((context?.namespacePath || context?.spaceSlug) && !context?.teamOrgId);
   return isHierarchicalNamespace ? undefined : context?.sharedOwnerIds?.[0];
+}
+
+/** Refusal body when a caller who is not a team admin tries to change the team policy; null when they may. */
+export function refuseTeamPolicyChange(context: SpaceWriteContext | undefined): { error: "team_admin_required"; message: string } | null {
+  if (context?.teamRole === "admin") return null;
+  return {
+    error: "team_admin_required",
+    message: "Only a team admin can change the team policy or settle its proposals. Nothing was changed; ask a team admin to do it.",
+  };
 }
 
 /**

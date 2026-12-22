@@ -381,6 +381,7 @@ export const shareInputSchema = z.object({
   nodeIds: z.array(z.string().uuid()).optional(),
   slugs: z.array(z.string().min(1)).optional(),
   keepPrivate: z.boolean().optional(),
+  inferred: z.boolean().optional().describe("Set true when the listed notes cite no source and are the agent's or person's own inference. A team with a strict policy skips uncited facts without it."),
 }).refine((value) => (value.nodeIds?.length ?? 0) + (value.slugs?.length ?? 0) > 0, {
   message: "Provide nodeIds or slugs.",
 });
