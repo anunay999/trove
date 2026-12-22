@@ -568,6 +568,33 @@ describe("hierarchical namespaces: schema validation, 3/4-level CRUD, readScope 
         404,
       );
 
+      const ancestorPolicyWrite = await reqJson<{ error: string }>(app, "PUT", "/v1/policy", {
+        token: ancKey,
+        body: { space: "team", policy: { enforcement: "strict" } },
+      });
+      assert.equal(ancestorPolicyWrite.status, 404, "a leaf key must not change an ancestor's policy");
+      assert.equal(ancestorPolicyWrite.json.error, "no_team");
+
+      const parentNode = (
+        await reqJson<{ node: { id: string; slug: string } }>(app, "POST", "/v1/capture", {
+          token: ADMIN_TOKEN,
+          headers: { "x-trove-space": parentPath },
+          body: { title: `ParentNote_${stamp}`, type: "claim", summary: "Parent fact" },
+        })
+      ).json.node;
+      await reqJson(app, "POST", "/v1/forget", { token: ancKey, body: { nodeIds: [parentNode.id] } });
+      assert.equal(
+        (await reqJson(app, "POST", "/v1/read", { token: ancKey, body: { slug: parentNode.slug } })).status,
+        200,
+        "a leaf key must not retire an ancestor's note",
+      );
+      await reqJson(app, "POST", "/v1/share", { token: ancKey, body: { nodeIds: [leafNode.id] } });
+      assert.equal(
+        (await reqJson(app, "POST", "/v1/read", { token: exactKey, body: { slug: leafNode.slug } })).status,
+        200,
+        "a leaf key must not move its notes into an ancestor",
+      );
+
       // Suspending grandparent space (/keyOrg/tenant-gp/) fails closed (403 space_suspended) for leaf key & header!
       const suspendGp = await reqJson(app, "PATCH", `/v1/admin/orgs/${keyOrg}/graphs/tenant-gp`, {
         token: ADMIN_TOKEN,

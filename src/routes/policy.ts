@@ -12,6 +12,7 @@ import {
   type WorkspacePolicy,
   type WorkspacePolicyStore,
 } from "../workspacePolicy.js";
+import { writableTeamId } from "../spaces.js";
 
 export type PolicyRouteDeps = {
   policyStore: WorkspacePolicyStore;
@@ -33,7 +34,7 @@ const flatPolicyUpdateSchema = workspacePolicySchema.extend({
   space: policySpaceSchema.optional(),
 });
 
-function resolvePolicyOwner(auth: AuthContext, scope: string | undefined): string | Response {
+function resolvePolicyOwner(auth: AuthContext, scope: string | undefined, access: "read" | "write" = "read"): string | Response {
   const choice = scope ?? "mine";
   if (choice !== "mine" && choice !== "team") {
     return Response.json(
@@ -45,7 +46,7 @@ function resolvePolicyOwner(auth: AuthContext, scope: string | undefined): strin
   if (choice === "mine") {
     return normalizePolicyOwnerId(op.ownerId);
   }
-  const teamSpace = auth.sharedOwnerIds?.[0];
+  const teamSpace = access === "write" ? writableTeamId(op) : auth.sharedOwnerIds?.[0];
   if (!teamSpace) {
     return Response.json(
       { error: "no_team", message: "You are not in a team." },
@@ -150,7 +151,7 @@ export function createPolicyRouter(deps: PolicyRouteDeps): Hono {
 
     const rawBody = await context.req.json();
     const { mode, policy: incoming, space } = parsePolicyUpdateBody(rawBody, context.req.query("mode"));
-    const owner = resolvePolicyOwner(auth, space ?? context.req.query("scope"));
+    const owner = resolvePolicyOwner(auth, space ?? context.req.query("scope"), "write");
     if (owner instanceof Response) return owner;
 
     const updated =
@@ -181,7 +182,7 @@ export function createPolicyRouter(deps: PolicyRouteDeps): Hono {
   router.post("/v1/policy/proposals/:id/approve", async (context) => {
     const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:update"]);
     if (auth instanceof Response) return auth;
-    const owner = resolvePolicyOwner(auth, context.req.query("scope"));
+    const owner = resolvePolicyOwner(auth, context.req.query("scope"), "write");
     if (owner instanceof Response) return owner;
 
     const id = context.req.param("id");
@@ -196,7 +197,7 @@ export function createPolicyRouter(deps: PolicyRouteDeps): Hono {
   router.post("/v1/policy/proposals/:id/dismiss", async (context) => {
     const auth = await authorizeRequest(context.req.raw.headers, ["graph:write:update"]);
     if (auth instanceof Response) return auth;
-    const owner = resolvePolicyOwner(auth, context.req.query("scope"));
+    const owner = resolvePolicyOwner(auth, context.req.query("scope"), "write");
     if (owner instanceof Response) return owner;
 
     const id = context.req.param("id");

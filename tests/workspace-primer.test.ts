@@ -15,6 +15,7 @@ import {
 import { listSkills, loadMcpSkillCatalog, skillsIndexMarkdown } from "../src/skills.js";
 import { InMemoryGraphStore } from "../src/store.js";
 import { TROVE_AGENT_DOCTRINE } from "../src/toolDefinitions.js";
+import { InMemoryPolicyStore } from "../src/workspacePolicy.js";
 import {
   buildWorkspacePrimer,
   CANONICAL_PREDICATES,
@@ -406,6 +407,30 @@ describe("workspace primer: MCP tool, resources, dynamic skill & instructions", 
       // 6. Public HTTP /skills.md & listSkills() stay strictly static (no private workspace guide).
       assert.ok(!listSkills().some((s) => s.name === WORKSPACE_GUIDE_SKILL_NAME));
       assert.doesNotMatch(skillsIndexMarkdown("https://mytrove.in"), /trove-workspace-guide/);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("does not present a read-only ancestor as a team, or let its reader change the ancestor's policy", async () => {
+    const store = createTenantTestStore();
+    const policyStore = new InMemoryPolicyStore();
+    const parentPolicy = { enforcement: "strict" as const, rules: ["Parent space rule."] };
+    await policyStore.setPolicy("parent", parentPolicy);
+    const auth: AuthContext = { ...authFor("leaf", ["parent"]), scopes: ["graph:read", "graph:write"], namespacePath: "/acme/leaf/" };
+    const server = await createTroveMcpServerWithPrimer(store, auth, { policyStore });
+    const client = new Client({ name: "ancestor-reader", version: "0.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      assert.ok(!client.getInstructions()?.includes("Team Policy"));
+      const changed = await client.request({
+        method: "tools/call",
+        params: { name: "configure_policy", arguments: { space: "team", policy: { enforcement: "nudge" } } },
+      });
+      assert.match((changed.content[0] as { text: string }).text, /no_team/);
+      assert.equal((await policyStore.getPolicy("parent"))?.enforcement, "strict");
     } finally {
       await client.close();
       await server.close();

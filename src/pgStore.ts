@@ -147,7 +147,7 @@ import { createLlmDreamModelFromEnv } from "./dreamModel.js";
 import { createRecallRerankerFromEnv, type Reranker } from "./rerank.js";
 import { createReconcileJudgeFromEnv, type ReconcileJudge } from "./reconcile.js";
 import { slugify } from "./slug.js";
-import { looksLikeCredential, TeamSpaceError } from "./spaces.js";
+import { looksLikeCredential, TeamSpaceError, writableTeamId } from "./spaces.js";
 
 const { Pool } = pg;
 
@@ -6234,7 +6234,7 @@ function toIso(value: unknown): string {
 
 function teamSpaces(context: GraphOperationContext | undefined): { mine: string; team: string } {
   const mine = context?.ownerId;
-  const team = context?.sharedOwnerIds?.[0];
+  const team = writableTeamId(context);
   if (!mine || !team || context?.superuser) {
     throw new TeamSpaceError("no_team", "Sharing needs an active team. Switch to a team in the dashboard first.");
   }
