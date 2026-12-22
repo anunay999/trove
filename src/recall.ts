@@ -11,6 +11,7 @@ import {
   type GraphOperationContext,
   type GraphStore,
   type RecallAtom,
+  type RecallCallOptions,
   type RecallEvidence,
   type RecallNode,
   type RecallCitation,
@@ -319,7 +320,7 @@ function resolveMetadataFilter(
 
 export type RecallUtilityCounts = Map<string, UtilityCounts>;
 
-export type RecallOptions = {
+export type RecallOptions = Pick<RecallCallOptions, "reservedResponseChars"> & {
   reranker?: Reranker | null;
   rerankTimeoutMs?: number;
   temporalScope?: boolean;
@@ -712,7 +713,7 @@ async function performRecallInner(
   // fields share one budget and nothing is counted twice or left out. Before
   // 2026-11 bodies travelled in context AND atoms[], spend counted one copy,
   // and the MCP layer pretty-printed on top: 1.5-1.7x the budget on the wire.
-  const budgetChars = input.tokenBudget * 4;
+  const budgetChars = input.tokenBudget * 4 - (options.reservedResponseChars ?? 0);
   const jsonChars = (value: unknown): number => JSON.stringify(value).length;
   /** A context part joined with "\n", inside the context string. */
   const partChars = (block: string): number => jsonChars(`\n${block}`) - 2;

@@ -63,7 +63,6 @@ import {
   resolveWorkspacePolicy,
   serializeResolvedPolicy,
   type PolicyProposal,
-  type ResolvedWorkspacePolicy,
   type WorkspacePolicyStore,
 } from "./workspacePolicy.js";
 import {
@@ -73,6 +72,7 @@ import {
   WORKSPACE_GUIDE_RESOURCE_URI,
   WORKSPACE_GUIDE_SKILL_NAME,
   type WorkspacePrimer,
+  type WorkspacePrimerOptions,
 } from "./workspacePrimer.js";
 
 /**
@@ -130,19 +130,25 @@ async function loadWorkspacePolicyForPrimer(
   policyStore: WorkspacePolicyStore | null | undefined,
   operationContext: GraphOperationContext | undefined,
   scope?: "mine" | "team" | "all",
-): Promise<{ policy?: ResolvedWorkspacePolicy; pendingProposals?: PolicyProposal[] }> {
+): Promise<Pick<WorkspacePrimerOptions, "policy" | "pendingProposals" | "teamPolicy">> {
   if (!policyStore) return {};
-  const policyOwner =
-    scope === "team" && operationContext?.sharedOwnerIds?.[0]
-      ? normalizePolicyOwnerId(operationContext.sharedOwnerIds[0])
-      : normalizePolicyOwnerId(operationContext?.ownerId);
-  const [rawPolicy, pendingProposals] = await Promise.all([
-    policyStore.getPolicy(policyOwner),
-    policyStore.listProposals(policyOwner, "pending"),
+  const readTeamOwner = operationContext?.sharedOwnerIds?.[0];
+  const teamOwner = writableTeamId(operationContext);
+  const loadPolicy = async (ownerId?: string) => {
+    const owner = normalizePolicyOwnerId(ownerId);
+    const [rawPolicy, pendingProposals] = await Promise.all([
+      policyStore.getPolicy(owner),
+      policyStore.listProposals(owner, "pending"),
+    ]);
+    return { policy: resolveWorkspacePolicy(rawPolicy), pendingProposals };
+  };
+  const [primary, teamPolicy] = await Promise.all([
+    loadPolicy(scope === "team" && readTeamOwner ? readTeamOwner : operationContext?.ownerId),
+    teamOwner && scope !== "mine" && scope !== "team" ? loadPolicy(teamOwner) : undefined,
   ]);
   return {
-    policy: resolveWorkspacePolicy(rawPolicy),
-    pendingProposals,
+    ...primary,
+    ...(teamPolicy ? { teamPolicy } : {}),
   };
 }
 

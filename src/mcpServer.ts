@@ -1,9 +1,11 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { AuthContext } from "./auth.js";
 import { createGraphStore } from "./createStore.js";
-import { createTroveMcpServer } from "./mcpTools.js";
+import { createTroveMcpServerWithPrimer } from "./mcpTools.js";
 import { PgGraphStore } from "./pgStore.js";
+import { InMemoryReceiptStore, PgReceiptStore } from "./receipts.js";
 import { loadMcpSkillCatalog } from "./skills.js";
+import { InMemoryPolicyStore, PgPolicyStore } from "./workspacePolicy.js";
 
 const STDIO_ACTOR_ID = "local-stdio-agent";
 const STDIO_REQUEST_ID = "stdio-session";
@@ -33,9 +35,13 @@ async function main(): Promise<void> {
   // not advertised here because its methods are dispatched at the HTTP seam
   // only (see src/mcpTasks.ts).
   const skills = await loadMcpSkillCatalog();
-  const handle = serveStdio(() => createTroveMcpServer(store, localStdioAuthContext, { skills }), {
-    onerror: (error) => console.error("[mcp-stdio]", error),
-  });
+  const pgPool = store instanceof PgGraphStore ? store.getPool() : undefined;
+  const policyStore = pgPool ? new PgPolicyStore(pgPool) : new InMemoryPolicyStore();
+  const receiptStore = pgPool ? new PgReceiptStore(pgPool) : new InMemoryReceiptStore();
+  const handle = serveStdio(
+    () => createTroveMcpServerWithPrimer(store, localStdioAuthContext, { skills, policyStore, receiptStore }),
+    { onerror: (error) => console.error("[mcp-stdio]", error) },
+  );
   let closing: Promise<void> | null = null;
   const shutdown = (): void => {
     if (closing) return;

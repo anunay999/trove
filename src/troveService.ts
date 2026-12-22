@@ -393,11 +393,15 @@ export function createTroveService(
       const hookLoadUtilityCounts = typeof meta.loadUtilityCounts === "function"
         ? (meta.loadUtilityCounts as RecallCallOptions["loadUtilityCounts"])
         : undefined;
+      const reservedResponseChars = typeof meta.reservedResponseChars === "number"
+        ? meta.reservedResponseChars
+        : undefined;
       const recallOptions: RecallCallOptions | undefined =
-        options || hookLoadUtilityCounts
+        options || hookLoadUtilityCounts || reservedResponseChars !== undefined
           ? {
               ...(hookLoadUtilityCounts ? { loadUtilityCounts: hookLoadUtilityCounts } : {}),
               ...options,
+              ...(reservedResponseChars !== undefined ? { reservedResponseChars } : {}),
             }
           : undefined;
       const result = await store.recall(input, context, recallOptions);
