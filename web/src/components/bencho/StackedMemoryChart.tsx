@@ -1,5 +1,6 @@
 import { type CSSProperties, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { animate, motion, useMotionValue } from "motion/react";
+import { computeStackedBarLayout } from "@/lib/stackedBarLayout";
 import { playTick } from "./sounds";
 import "./charts.css";
 
@@ -228,26 +229,14 @@ export function StackedMemoryChart({
   const bw = Math.max(4, (plotW - g * Math.max(0, n - 1)) / Math.max(1, n));
   const r = Math.min(3, bw / 2);
 
-  const maxT = Math.max(1, ...totals);
-
   const layout = useMemo(() => {
     const activeCount = hasActivitySeries ? 3 : 2;
     const usableH = CH - LIFT - 6;
-    return data.map((b) => {
-      const nonZero = b.vals.slice(0, activeCount).filter((v) => v > 0).length;
-      const gapTotal = Math.max(0, nonZero - 1) * SEG_GAP;
-      const scale = Math.max(0.1, (usableH - gapTotal) / maxT);
-      let y = 0;
-      const segs = b.vals.slice(0, activeCount).map((v) => {
-        if (v <= 0) return { bottom: y, h: 0 };
-        const h = Math.max(3, v * scale);
-        const seg = { bottom: y, h };
-        y += h + SEG_GAP;
-        return seg;
-      });
-      return { segs, top: nonZero > 0 ? y - SEG_GAP : 0 };
-    });
-  }, [data, hasActivitySeries, maxT]);
+    return computeStackedBarLayout(
+      data.map((b) => b.vals.slice(0, activeCount)),
+      { usableH, segGap: SEG_GAP, minSegH: 3 },
+    );
+  }, [data, hasActivitySeries]);
 
   const ringX = useMotionValue(0);
   const ringY = useMotionValue(0);
