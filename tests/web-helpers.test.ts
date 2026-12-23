@@ -543,49 +543,54 @@ describe("stacked bar chart layout", () => {
       [500, 0, 3200], // > 1,240 units where the old 0.1px/unit clamp overflowed the chart
     ];
     const layout = computeStackedBarLayout(rows, { usableH, segGap, minSegH: 3 });
+    const [col0, col1, col2, col3] = layout;
+    assert.ok(col0 && col1 && col2 && col3);
 
-    assert.equal(layout[0].top, 0);
-    assert.deepEqual(layout[0].segs.map((s) => s.h), [0, 0, 0]);
+    assert.equal(col0.top, 0);
+    assert.deepEqual(col0.segs.map((s) => s.h), [0, 0, 0]);
 
     for (const col of layout) {
       assert.ok(col.top <= usableH + 1e-9, `expected top ${col.top} <= ${usableH}`);
-      for (let i = 0; i < col.segs.length; i++) {
-        if (col.segs[i].h > 0) {
-          assert.ok(col.segs[i].h >= 3 - 1e-9, `expected positive segment >= 3px, got ${col.segs[i].h}`);
-          assert.ok(col.segs[i].bottom + col.segs[i].h <= usableH + 1e-9);
+      for (const seg of col.segs) {
+        if (seg.h > 0) {
+          assert.ok(seg.h >= 3 - 1e-9, `expected positive segment >= 3px, got ${seg.h}`);
+          assert.ok(seg.bottom + seg.h <= usableH + 1e-9);
         }
       }
     }
 
     // Tallest bar fills usableH cleanly and shorter bars remain proportionally shorter.
-    assert.ok(Math.abs(layout[3].top - usableH) < 1e-9);
-    assert.ok(layout[1].top < layout[2].top && layout[2].top < layout[3].top);
+    assert.ok(Math.abs(col3.top - usableH) < 1e-9);
+    assert.ok(col1.top < col2.top && col2.top < col3.top);
   });
 
   it("preserves min segment height without overflowing when one segment dominates", () => {
     const usableH = 124;
     const segGap = 2;
-    const layout = computeStackedBarLayout(
+    const [dominated, balanced] = computeStackedBarLayout(
       [
         [1, 1, 10_000],
         [5_000, 0, 5_000],
       ],
       { usableH, segGap, minSegH: 3 },
     );
+    assert.ok(dominated && balanced);
 
-    const dominated = layout[0];
+    const [dom0, dom1, dom2] = dominated.segs;
+    assert.ok(dom0 && dom1 && dom2);
     assert.ok(Math.abs(dominated.top - usableH) < 1e-9);
-    assert.equal(dominated.segs[0].h, 3);
-    assert.equal(dominated.segs[1].h, 3);
+    assert.equal(dom0.h, 3);
+    assert.equal(dom1.h, 3);
     // 124 - 2*2 (gaps) - 3 - 3 = 114
-    assert.ok(Math.abs(dominated.segs[2].h - 114) < 1e-9);
-    assert.equal(dominated.segs[0].bottom, 0);
-    assert.equal(dominated.segs[1].bottom, 5);
-    assert.equal(dominated.segs[2].bottom, 10);
-    assert.ok(Math.abs(dominated.segs[2].bottom + dominated.segs[2].h - usableH) < 1e-9);
+    assert.ok(Math.abs(dom2.h - 114) < 1e-9);
+    assert.equal(dom0.bottom, 0);
+    assert.equal(dom1.bottom, 5);
+    assert.equal(dom2.bottom, 10);
+    assert.ok(Math.abs(dom2.bottom + dom2.h - usableH) < 1e-9);
 
-    const balanced = layout[1];
-    assert.ok(Math.abs(balanced.segs[0].h - balanced.segs[2].h) < 1e-9);
+    const [bal0, , bal2] = balanced.segs;
+    assert.ok(bal0 && bal2);
+    assert.ok(Math.abs(bal0.h - bal2.h) < 1e-9);
     assert.ok(balanced.top <= usableH + 1e-9);
   });
 });

@@ -39,20 +39,20 @@ export function computeStackedBarLayout(
   const maxT = Math.max(1, ...totals);
 
   return cleaned.map((vals, rowIdx) => {
-    const total = totals[rowIdx];
-    const positiveIndices: number[] = [];
-    for (let i = 0; i < vals.length; i++) {
-      if (vals[i] > 0) positiveIndices.push(i);
+    const total = totals[rowIdx] ?? 0;
+    const positiveEntries: Array<{ idx: number; val: number }> = [];
+    for (const [idx, val] of vals.entries()) {
+      if (val > 0) positiveEntries.push({ idx, val });
     }
 
-    if (positiveIndices.length === 0 || total <= 0) {
+    if (positiveEntries.length === 0 || total <= 0) {
       return {
         segs: vals.map(() => ({ bottom: 0, h: 0 })),
         top: 0,
       };
     }
 
-    const k = positiveIndices.length;
+    const k = positiveEntries.length;
     const gapTotal = Math.max(0, k - 1) * segGap;
     const effectiveMinSegH = Math.min(minSegH, Math.max(0, (usableH - gapTotal) / k));
     const minBarH = k * effectiveMinSegH + gapTotal;
@@ -61,8 +61,8 @@ export function computeStackedBarLayout(
 
     // Water-filling allocation: lock any segment whose proportional share falls below
     // effectiveMinSegH, then redistribute the remaining budget across the remaining segments.
-    const heights = new Array<number>(vals.length).fill(0);
-    let remaining = positiveIndices.slice();
+    const heights = new Map<number, number>();
+    let remaining = positiveEntries;
     let remBudget = avail;
     let remVal = total;
 
@@ -70,23 +70,23 @@ export function computeStackedBarLayout(
       const passBudget = remBudget;
       const passVal = remVal;
       let lockedAny = false;
-      const nextRemaining: number[] = [];
+      const nextRemaining: Array<{ idx: number; val: number }> = [];
 
-      for (const idx of remaining) {
-        const share = passVal > 0 ? (vals[idx] / passVal) * passBudget : 0;
+      for (const entry of remaining) {
+        const share = passVal > 0 ? (entry.val / passVal) * passBudget : 0;
         if (share < effectiveMinSegH) {
-          heights[idx] = effectiveMinSegH;
+          heights.set(entry.idx, effectiveMinSegH);
           remBudget = Math.max(0, remBudget - effectiveMinSegH);
-          remVal -= vals[idx];
+          remVal -= entry.val;
           lockedAny = true;
         } else {
-          nextRemaining.push(idx);
+          nextRemaining.push(entry);
         }
       }
 
       if (!lockedAny) {
-        for (const idx of nextRemaining) {
-          heights[idx] = passVal > 0 ? (vals[idx] / passVal) * passBudget : 0;
+        for (const entry of nextRemaining) {
+          heights.set(entry.idx, passVal > 0 ? (entry.val / passVal) * passBudget : 0);
         }
         break;
       }
@@ -97,7 +97,7 @@ export function computeStackedBarLayout(
     let y = 0;
     const segs: StackedBarSegment[] = vals.map((v, idx) => {
       if (v <= 0) return { bottom: y, h: 0 };
-      const h = heights[idx];
+      const h = heights.get(idx) ?? 0;
       const seg = { bottom: y, h };
       y += h + segGap;
       return seg;
