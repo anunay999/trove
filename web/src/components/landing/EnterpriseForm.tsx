@@ -36,7 +36,7 @@ export function EnterpriseForm() {
       <label className="block">What do you want Trove to do?
         <textarea name="message" rows={3} maxLength={2000} required className={field + " resize-y"} />
       </label>
-      <Button type="submit" variant="outline" disabled={state === "sending"} className="h-11 w-full gap-3 font-semibold">
+      <Button type="submit" disabled={state === "sending"} className="h-12 w-full gap-3 bg-foreground text-base font-semibold text-background hover:bg-(--signal-strong)">
         {state === "sending" ? "Sending" : <>Contact us <ArrowRight aria-hidden /></>}
       </Button>
       <p role="alert" className="font-normal text-muted-foreground empty:hidden">

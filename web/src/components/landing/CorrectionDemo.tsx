@@ -39,8 +39,7 @@ const descriptions = {
   past: RULE.before + " This is what Trove returned before your edit.",
 };
 
-export function CorrectionDemo() {
-  const [corrected, setCorrected] = useState(false);
+export function CorrectionDemo({ corrected, onChange }: { corrected: boolean; onChange: (value: boolean) => void }) {
   const [stage, setStage] = useState<"pending" | "current" | "past">("pending");
   const mainAction = useRef<HTMLButtonElement>(null);
   const pending = corrected && stage === "pending";
@@ -49,7 +48,7 @@ export function CorrectionDemo() {
   const version = latest ? 2 : 1;
 
   function advance() {
-    if (!corrected) setCorrected(true);
+    if (!corrected) onChange(true);
     else setStage(stage === "current" ? "past" : "current");
   }
 
@@ -64,6 +63,7 @@ export function CorrectionDemo() {
           <Masthead label="Sample receipts" />
           <h2>{RULE.question}</h2>
           <section aria-live="polite" aria-atomic="true">
+            <p className="font-mono text-xs uppercase tracking-wide">Trove returned</p>
             <ul className="readers">
               {AGENTS.map((name, index) => {
                 const updated = latest && !(pending && index === 2);
@@ -71,7 +71,7 @@ export function CorrectionDemo() {
                   <li key={name} className="flex items-center gap-3">
                     <Agent index={index} />
                     {name}
-                    <strong key={String(updated)} className="ml-auto flex items-center gap-3 font-mono font-semibold">
+                    <strong key={String(updated)} className="ml-auto flex items-center gap-4">
                       {updated && <CrossedOut seed={index + 1} wait={180 + index * 160}>{String(POLICY[0].days)}</CrossedOut>}
                       {POLICY[updated ? 1 : 0].days} days
                     </strong>
@@ -97,7 +97,7 @@ export function CorrectionDemo() {
             </button>
             {corrected && (
               <button type="button" className="reset" aria-label="Reset sample" title="Reset sample"
-                onClick={() => { setStage("pending"); setCorrected(false); mainAction.current?.focus({ preventScroll: true }); }}>
+                onClick={() => { setStage("pending"); onChange(false); mainAction.current?.focus({ preventScroll: true }); }}>
                 <RotateCcw size={18} aria-hidden />
               </button>
             )}

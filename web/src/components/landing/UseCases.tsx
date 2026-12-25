@@ -13,6 +13,7 @@ function Source({ children }: { children: ReactNode }) {
 function Receipt({ use, className, children }: { use: Case; className: string; children: ReactNode }) {
   return (
     <article className={`paper receipt ${className}`}>
+      <small className="tag">Sample</small>
       <h3>{use.name}<span>{use.pitch}</span></h3>
       <figure aria-label={`Sample: ${use.name}`}>{children}</figure>
     </article>
@@ -44,23 +45,24 @@ function CompanyBrain() {
   );
 }
 
-const REPORTS = [["Weekly report", "5,140"], ["Board deck", "3,977"], ["Churn agent", null]] as const;
+const RECEIPTS = [{ day: "March 3", limit: 90 }, { day: "March 10", limit: 60 }] as const;
 
 function Audits() {
-  const [day, setDay] = useState(3);
-  const changed = day >= 9;
+  const [at, setAt] = useState(0);
+  const { day, limit } = RECEIPTS[at]!;
   return (
     <Receipt use={USE_CASES.audits} className="third carbon">
-      <output htmlFor="audit-day" className="versions">
-        <CrossedOut on={changed} seed={5} wait={0}>90 days</CrossedOut>
-        <b data-on={changed || undefined} aria-hidden={!changed}>60 days</b>
-      </output>
-      <label>
-        <span className="flex justify-between"><b>March {day}</b>Version {changed ? 2 : 1}</span>
-        <input id="audit-day" type="range" min={1} max={14} value={day} aria-valuetext={`March ${day}`}
-          onChange={(event) => setDay(Number(event.target.value))} />
-      </label>
-      <Source>{USE_CASES.support.note}</Source>
+      <p className="ask">&ldquo;How long can a customer pause?&rdquo;</p>
+      <p className="versions" aria-live="polite">
+        <CrossedOut on={at > 0} seed={5} wait={0}>90 days</CrossedOut>
+        {at > 0 && <b>{limit} days</b>}
+      </p>
+      <nav aria-label="Sample receipts">
+        {RECEIPTS.map((receipt, i) => (
+          <button type="button" key={receipt.day} aria-pressed={i === at} onClick={() => setAt(i)}>{receipt.day}</button>
+        ))}
+      </nav>
+      <Source>Receipt from {day}, version {at + 1}</Source>
     </Receipt>
   );
 }
@@ -99,20 +101,17 @@ export function UseCases() {
           </Receipt>
           <Receipt use={analytics} className="wide">
             <ul className="reports">
-              {REPORTS.map(([name, wrong], i) => (
-                <li key={name}>
-                  {name}
-                  {wrong && <CrossedOut seed={i + 7} wait={400 + i * 250}>{wrong}</CrossedOut>}
-                  <b>4,812</b>
-                </li>
-              ))}
+              <li>Weekly report <CrossedOut seed={7}>anyone who signed up</CrossedOut></li>
+              <li>Board deck <CrossedOut seed={8} wait={650}>any paid account</CrossedOut></li>
+              <li>Churn agent <b>paid and active in 30 days</b></li>
             </ul>
-            <p className="ask">{analytics.ask} {analytics.answer}</p>
+            <blockquote className="big">{analytics.answer}</blockquote>
             <Source>{analytics.note}</Source>
           </Receipt>
           <Receipt use={sales} className="narrow">
+            <p className="ask">&ldquo;{sales.ask}&rdquo;</p>
             <blockquote className="big">&ldquo;Sure, we&rsquo;ll <mark>keep your current pricing through June</mark> and check in every quarter.&rdquo;</blockquote>
-            <Source>{sales.note}</Source>
+            <Source>Saved from {sales.note}</Source>
           </Receipt>
           <Receipt use={support} className="third">
             <p className="ask">&ldquo;Can I pause my plan?&rdquo;</p>
@@ -123,7 +122,7 @@ export function UseCases() {
           <Receipt use={product} className="third">
             <p className="ask">Priya&rsquo;s report, every Monday</p>
             <p className="amount">&euro;48,210</p>
-            <p>One page, in euros, the way Priya asked for it.</p>
+            <p>One page, in euros, as Priya asked.</p>
             <Source>{product.note}</Source>
           </Receipt>
         </section>

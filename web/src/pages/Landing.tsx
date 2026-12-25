@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Grid } from "@astryxdesign/core/Grid";
 import { ArrowRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { Brand, SiteHeader } from "@/components/landing/SiteHeader";
 import { FAQ, SITE } from "@/content/landing";
 
 export function Landing() {
+  const [corrected, setCorrected] = useState(false);
   const { protocol, host } = window.location;
   const appUrl = `${protocol}//app.${host.replace(/^www\./, "")}/`;
   const signup = appUrl + "#signup";
@@ -33,7 +34,8 @@ export function Landing() {
       <SiteHeader appUrl={appUrl} page="home" />
       <section className="site-hero" aria-labelledby="hero-title">
         <article className="site-width">
-          <Stroke className="sweep" seed={3} wait={0} />
+          {/* Faint until the visitor crosses something out, then it repaints at full strength. */}
+          <Stroke key={String(corrected)} className={corrected ? "sweep lit" : "sweep"} seed={3} wait={0} />
           <header>
             <h1 id="hero-title">
               {SITE.tagline[0]} <em className="block text-primary not-italic">{SITE.tagline[1]}</em>
@@ -49,7 +51,7 @@ export function Landing() {
             </nav>
             <aside className="mt-3 text-sm text-muted-foreground"><CopyButton /></aside>
           </header>
-          <CorrectionDemo />
+          <CorrectionDemo corrected={corrected} onChange={setCorrected} />
         </article>
       </section>
       <UseCases />
@@ -85,7 +87,10 @@ export function Landing() {
       </section>
       <section className="last-call" aria-labelledby="last-heading">
         <article className="site-width">
-          <p className="poster" aria-hidden><CrossedOut seed={4}>30 days</CrossedOut> <b>14 days</b></p>
+          <figure>
+            <figcaption className="mb-6 text-muted-foreground">Sample refund policy</figcaption>
+            <p className="poster"><CrossedOut seed={4}>30 days</CrossedOut> <b>14 days</b></p>
+          </figure>
           <header>
             <h2 id="last-heading" className="site-heading">Cross it out once.</h2>
             <p>Every connected agent gets the new note on its next lookup.</p>

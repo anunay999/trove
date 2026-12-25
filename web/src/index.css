@@ -474,9 +474,9 @@ html {
   border-bottom: .1rem dashed currentColor;
   font-weight: 500;
 }
-.readers li { min-height: 2.55rem; white-space: nowrap; }
+.readers li { min-height: 2.75rem; white-space: nowrap; }
 .readers + p { white-space: nowrap; }
-.readers strong { font-size: 1.2rem; letter-spacing: -.05em; }
+.readers strong { font-family: var(--font-display); font-size: clamp(1.375rem, 2.1vw, 1.875rem); font-weight: 600; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
 .terms { display: grid; margin-block: .5rem 1rem; font-size: .9375rem; text-wrap: pretty; }
 .terms > p { grid-area: 1 / 1; }
 .terms > p[aria-hidden=true] { visibility: hidden; }
@@ -510,10 +510,12 @@ html {
 .crossed { position: relative; display: inline-block; white-space: nowrap; text-decoration: none; }
 .crossed[data-on] { color: #62645e; }
 .crossed > .stroke { inset: -18% -.35em; width: calc(100% + .7em); height: 136%; }
-.readers .crossed > .stroke { inset: -45% -.75em; width: calc(100% + 1.5em); height: 190%; }
+.readers .crossed > .stroke { inset: -30% -.5em; width: calc(100% + 1em); height: 160%; }
 :is(.carbon, .last-call) .stroke, .sweep { mix-blend-mode: screen; }
 :is(.carbon, .last-call) .crossed[data-on] { color: #9b9b9b; }
-.sweep { z-index: -1; left: 40%; top: 12%; width: 85vw; height: 76%; transform: rotate(-9deg); }
+.sweep { opacity: .3; z-index: -1; left: 40%; top: 12%; width: 85vw; height: 76%; transform: rotate(-9deg); }
+
+.sweep.lit { opacity: 1; }
 
 /* Every use case is its own receipt, torn at both ends. */
 .wall { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(1rem, 2vw, 1.75rem); margin-top: clamp(2rem, 4vw, 3.5rem); }
@@ -522,7 +524,8 @@ html {
   display: flex;
   flex-direction: column;
   gap: 2rem;
-  padding: clamp(1.75rem, 3vw, 2.75rem) clamp(1.25rem, 2.6vw, 2.5rem);
+  --edge: clamp(1.25rem, 2.6vw, 2.5rem);
+  padding: clamp(1.75rem, 3vw, 2.75rem) var(--edge);
   font-size: 1rem;
   line-height: 1.5;
 }
@@ -544,22 +547,21 @@ html {
 .swap, .amount, .versions { font-family: var(--font-display); font-size: clamp(2.75rem, 5vw, 4.5rem); font-weight: 600; line-height: 1; letter-spacing: -.06em; font-variant-numeric: tabular-nums; }
 blockquote.big { font-size: clamp(1.375rem, 2.1vw, 1.875rem); }
 .swap { display: grid; justify-items: start; }
-.versions { display: flex; flex-wrap: wrap; gap: 0 .35em; font-size: clamp(2.5rem, 3.5vw, 3.25rem); b { font-weight: 600; opacity: 0; transition: opacity .3s; } b[data-on] { opacity: 1; transition-delay: .3s; } }
-.receipt label { font-size: .9375rem; }
-.receipt input[type=range] { display: block; width: 100%; height: 2.75rem; accent-color: var(--primary); cursor: pointer; }
-.reports li { display: flex; align-items: baseline; gap: .75rem 1.5rem; padding-block: .6rem; border-top: .1rem dashed currentColor; font-weight: 500; }
-.reports :is(.crossed, b) { font-family: var(--font-display); font-size: clamp(1.75rem, 3.4vw, 3rem); font-weight: 600; line-height: 1; letter-spacing: -.055em; font-variant-numeric: tabular-nums; }
-.reports .crossed { margin-left: auto; }
-.reports li > b:nth-child(1) { margin-left: auto; }
+.versions { display: flex; flex-wrap: wrap; gap: 0 .35em; font-size: clamp(2.5rem, 3.5vw, 3.25rem); min-height: 2em; align-content: start; b { font-weight: 600; } }
+.tag { position: absolute; top: 1.35rem; right: var(--edge); font-size: .8125rem; opacity: .7; }
+.reports li { display: flex; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; padding-block: .85rem; border-top: .1rem dashed currentColor; font-weight: 500; }
+.reports li > :last-child { font-weight: 550; text-align: right; }
+.reports :is(.crossed, b) { font-size: clamp(1.125rem, 1.7vw, 1.5rem); letter-spacing: -.02em; }
 .days { display: grid; gap: 2rem; }
 .days li { display: flex; flex-direction: column; gap: .9rem; }
 .days .source { margin-top: auto; }
 .brain > section { display: grid; gap: 2rem; }
 .brain h3 { font-size: clamp(2rem, 3.6vw, 3.25rem); }
-.brain nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1.75rem; }
-.brain nav button { min-height: 2.75rem; padding-inline: 1rem; border: .0625rem solid var(--ink); font-weight: 550; }
-.brain nav button:hover { background: #0001; }
-.brain nav button[aria-pressed=true] { background: var(--ink); color: white; }
+.receipt nav { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.brain nav { width: fit-content; min-width: min(100%, 17rem); margin-top: 1.75rem; }
+.receipt nav button { min-height: 2.75rem; padding-inline: 1rem; border: .0625rem solid var(--ink); font-weight: 550; }
+.receipt nav button:hover { background: #0001; }
+.receipt nav button[aria-pressed=true] { background: var(--ink); color: var(--stock); }
 .brain figure { display: grid; align-content: center; gap: 1rem; min-height: 13rem; }
 .brain .ask { font-size: 1.125rem; }
 .brain blockquote { font-family: var(--font-display); font-size: clamp(1.5rem, 2.7vw, 2.5rem); font-weight: 500; line-height: 1.12; letter-spacing: -.045em; text-wrap: balance; }
@@ -572,6 +574,9 @@ blockquote.big { font-size: clamp(1.375rem, 2.1vw, 1.875rem); }
   .brain > section { grid-template-columns: 1fr 1fr; gap: 4rem; }
 }
 @media (width >= 64rem) {
+  /* Fill the first screen so the next heading is never sliced. */
+  .site-hero { display: grid; align-items: center; min-height: min(100svh - 4.8rem, 54rem); }
+  .brain nav { grid-template-columns: repeat(4, auto); }
   .wide { grid-column: span 7; }
   .narrow { grid-column: span 5; }
   .third, .third:last-child { grid-column: span 4; }
@@ -638,11 +643,16 @@ blockquote.big { font-size: clamp(1.375rem, 2.1vw, 1.875rem); }
   .plans { grid-template-columns: 1fr; }
   .plan + .plan { border: 0; border-top: .125rem dashed; }
   .plan ul { font-size: .9375rem; }
-  .site-hero > article { gap: 1.25rem; padding-block: 1.5rem 2.5rem; }
+  .site-hero > article { gap: 1rem; padding-block: 1.25rem 2.5rem; }
   .site-hero header > aside { display: none; }
-  .sweep { left: 5%; top: 42%; width: 130vw; height: 58%; }
+  .sweep { display: none; }
+  .receipt { gap: 1.25rem; padding-block: 1.6rem; }
+  .receipt > figure { gap: .7rem; }
+  .days { gap: 1.5rem; }
+  .brain > section { gap: 1.25rem; }
+  .brain figure { min-height: 11.5rem; align-content: start; }
   .printout { padding-block: 1.6rem 1.25rem; }
-  .printout h2 { margin-block: .8rem .5rem; text-wrap: pretty; }
+  .printout h2 { margin-block: .65rem .4rem; text-wrap: pretty; }
   .readers { padding-bottom: .6rem; margin-bottom: .75rem; }
   .readers li { min-height: 2.125rem; }
   .site-hero h1 + p { margin-block: 1rem; font-size: 1rem; text-wrap: pretty; }

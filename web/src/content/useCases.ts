@@ -32,14 +32,14 @@ export const USE_CASES = {
   },
   analytics: {
     name: "Analytics",
-    pitch: "Three reports. One number.",
+    pitch: "Three reports. One definition.",
     ask: "What counts as an active customer?",
     answer: "An active customer pays and signed in within the last 30 days.",
     note: "Active customer definition",
   },
   sales: {
     name: "Sales",
-    pitch: "Every promise, with the call it came from.",
+    pitch: "Find a saved promise and the call it came from.",
     ask: "What did we promise Acme?",
     answer: "Acme keeps current pricing through June, with a review every quarter.",
     note: "Acme renewal call",
