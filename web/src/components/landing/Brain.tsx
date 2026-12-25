@@ -137,8 +137,10 @@ function start(canvas: HTMLCanvasElement) {
 
   measure();
   for (let i = 0; i < count; i++) {
-    now.x[i] = random() * width;
-    now.y[i] = random() * height;
+    // A soft cloud, thinner toward the edge.
+    const [turn, reach] = [random() * Math.PI * 2, (random() + random()) * 0.25];
+    now.x[i] = width * (0.5 + Math.cos(turn) * reach);
+    now.y[i] = height * (0.45 + Math.sin(turn) * reach * 0.88);
   }
   // Turns a little as it assembles.
   yaw = -1.1;
