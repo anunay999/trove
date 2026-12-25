@@ -550,8 +550,8 @@ blockquote.big { font-size: clamp(1.375rem, 2.1vw, 1.875rem); }
 .versions { display: flex; flex-wrap: wrap; gap: 0 .35em; font-size: clamp(2.5rem, 3.5vw, 3.25rem); min-height: 2em; align-content: start; b { font-weight: 600; } }
 .tag { position: absolute; top: 1.35rem; right: var(--edge); font-size: .8125rem; opacity: .7; }
 .reports li { display: flex; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; padding-block: .85rem; border-top: .1rem dashed currentColor; font-weight: 500; }
-.reports li > :last-child { font-weight: 550; text-align: right; }
-.reports :is(.crossed, b) { font-size: clamp(1.125rem, 1.7vw, 1.5rem); letter-spacing: -.02em; }
+.reports .crossed > .stroke { width: calc(100% + 1.3em); }
+.reports .crossed { font-size: clamp(1.125rem, 1.7vw, 1.5rem); letter-spacing: -.02em; }
 .days { display: grid; gap: 2rem; }
 .days li { display: flex; flex-direction: column; gap: .9rem; }
 .days .source { margin-top: auto; }
@@ -655,5 +655,5 @@ blockquote.big { font-size: clamp(1.375rem, 2.1vw, 1.875rem); }
   .printout h2 { margin-block: .65rem .4rem; text-wrap: pretty; }
   .readers { padding-bottom: .6rem; margin-bottom: .75rem; }
   .readers li { min-height: 2.125rem; }
-  .site-hero h1 + p { margin-block: 1rem; font-size: 1rem; text-wrap: pretty; }
+  .site-hero h1 + p { margin-block: .7rem .85rem; font-size: 1rem; text-wrap: pretty; }
 }

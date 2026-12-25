@@ -78,7 +78,7 @@ function fallback(): string {
     `<p>${esc(SITE.lead)}</p>`,
     `<h2>Sample receipts</h2><p>${esc(RULE.question)} Before: ${esc(RULE.before)} After: ${esc(RULE.after)}</p>`,
     `<h2>What is Trove?</h2><p>${esc(DEFINITION)}</p>`,
-    `<h2>${esc(USE_CASES_HEADING)}</h2><p>Trove supplies the notes. Your model writes the answer. Every example here uses sample data.</p><ul>${examples.map((use) => li(`<strong>${esc("name" in use ? use.name : use.source)}.</strong> Ask: &ldquo;${esc(use.ask)}&rdquo; Trove returned: ${esc(use.answer)} Source: ${esc(use.note)}`)).join("")}</ul>`,
+    `<h2>${esc(USE_CASES_HEADING)}</h2><p>Trove supplies the notes. Your model writes the answer. Every example here uses sample data.</p><ul>${examples.map((use) => li(`<strong>${esc("name" in use ? use.name : use.source)}.</strong> ${"pitch" in use ? esc(use.pitch) + " " : ""}Ask: &ldquo;${esc(use.ask)}&rdquo; Trove returned: ${esc(use.answer)} Source: ${esc(use.note)}`)).join("")}</ul>`,
     `<h2>Common questions</h2>${FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}`,
     `<h2 id="pricing">Pricing</h2><ul>`,
     li(`Free includes ${limits(free)} for US$${free.priceUsdMonthly}.`),

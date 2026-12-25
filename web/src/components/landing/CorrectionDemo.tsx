@@ -80,7 +80,7 @@ export function CorrectionDemo({ corrected, onChange }: { corrected: boolean; on
               })}
             </ul>
             <p className="flex items-center justify-between gap-2 font-mono text-xs uppercase tracking-wide">
-              {past ? "Earlier lookups" : pending ? "Sales chat open" : latest ? "All agents updated" : "Annual refunds"}
+              {past ? "Earlier lookups" : pending ? "Sales chat open" : latest ? "All three checked again" : "Annual refunds"}
               <b>{pending ? "Still on v1" : `Version ${version}`}</b>
             </p>
             {/* Reserve the tallest message so the controls stay under the pointer. */}

@@ -52,7 +52,7 @@ function Audits() {
   const { day, limit } = RECEIPTS[at]!;
   return (
     <Receipt use={USE_CASES.audits} className="third carbon">
-      <p className="ask">&ldquo;How long can a customer pause?&rdquo;</p>
+      <p className="ask">&ldquo;{USE_CASES.audits.ask}&rdquo;</p>
       <p className="versions" aria-live="polite">
         <CrossedOut on={at > 0} seed={5} wait={0}>90 days</CrossedOut>
         {at > 0 && <b>{limit} days</b>}
@@ -103,8 +103,9 @@ export function UseCases() {
             <ul className="reports">
               <li>Weekly report <CrossedOut seed={7}>anyone who signed up</CrossedOut></li>
               <li>Board deck <CrossedOut seed={8} wait={650}>any paid account</CrossedOut></li>
-              <li>Churn agent <b>paid and active in 30 days</b></li>
+              <li>Churn agent <CrossedOut seed={9} wait={1050}>anyone who logged in</CrossedOut></li>
             </ul>
+            <p className="ask">Now all three look up one note:</p>
             <blockquote className="big">{analytics.answer}</blockquote>
             <Source>{analytics.note}</Source>
           </Receipt>

@@ -4,7 +4,7 @@ export const USE_CASES_HEADING = "Your company already knows the answer.";
 export const USE_CASES = {
   brain: {
     name: "Company brain",
-    pitch: "Ask it anything your company has decided.",
+    pitch: "Ask it anything your company has written down.",
     ask: "Who approves a 25% discount?",
     answer: "Finance approves any discount over 20%. Sales leads approve the rest.",
     note: "Discount policy",
@@ -47,9 +47,9 @@ export const USE_CASES = {
   audits: {
     name: "Audits",
     pitch: "See what Trove returned that day.",
-    ask: "What was the bot told about pauses on March 3?",
-    answer: "It was given version 1, which allowed 90 days. Version 2 set the limit to 60 on March 9.",
-    note: "Receipt from March 3",
+    ask: "How long can a customer pause?",
+    answer: "The March 3 receipt shows version 1, 90 days. The March 10 receipt shows version 2, 60 days.",
+    note: "Receipts from March 3 and March 10",
   },
   product: {
     name: "Your product",
