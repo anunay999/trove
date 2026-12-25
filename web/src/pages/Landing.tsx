@@ -1,28 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Grid } from "@astryxdesign/core/Grid";
-import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
+import { ArrowRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/landing/CopyButton";
 import { CorrectionDemo } from "@/components/landing/CorrectionDemo";
+import { CrossedOut, Stroke } from "@/components/landing/Stroke";
 import { Pricing } from "@/components/landing/Pricing";
 import { UseCases } from "@/components/landing/UseCases";
 import { Brand, SiteHeader } from "@/components/landing/SiteHeader";
 import { FAQ, SITE } from "@/content/landing";
 
-// Fine lines like the security printing on a banknote.
-function Engraving() {
-  return (
-    <svg className="engraving" viewBox="0 0 1200 760" preserveAspectRatio="none" fill="none" aria-hidden>
-      {Array.from({ length: 70 }, (_, i) => (
-        <path key={i} d={`M${-200 + i * 4} 940 C ${170 + i * 2} ${410 - i * 5}, ${670 - i * 4} ${1050 - i * 6}, ${700 - i * 3} 425 C ${730 - i * 2} ${130 - i * 3}, 970 ${330 + i * 4}, 1400 ${-300 + i * 7}`}
-          stroke="currentColor" strokeWidth={i % 9 === 1 ? 1.6 : 0.8} />
-      ))}
-    </svg>
-  );
-}
-
 export function Landing() {
-  const [corrected, setCorrected] = useState(false);
   const { protocol, host } = window.location;
   const appUrl = `${protocol}//app.${host.replace(/^www\./, "")}/`;
   const signup = appUrl + "#signup";
@@ -45,7 +33,7 @@ export function Landing() {
       <SiteHeader appUrl={appUrl} page="home" />
       <section className="site-hero" aria-labelledby="hero-title">
         <article className="site-width">
-          <Engraving />
+          <Stroke className="sweep" seed={3} wait={0} />
           <header>
             <h1 id="hero-title">
               {SITE.tagline[0]} <em className="block text-primary not-italic">{SITE.tagline[1]}</em>
@@ -56,27 +44,30 @@ export function Landing() {
                 <a href={signup}>Start free <ArrowRight aria-hidden /></a>
               </Button>
               <a href="#enterprise" className="inline-flex min-h-11 items-center gap-2 font-medium hover:text-primary">
-                Talk to us <ArrowUpRight className="size-4" aria-hidden />
+                Contact Enterprise
               </a>
             </nav>
+            <aside className="mt-3 text-sm text-muted-foreground"><CopyButton /></aside>
           </header>
-          <CorrectionDemo corrected={corrected} onChange={setCorrected} />
+          <CorrectionDemo />
         </article>
       </section>
-      <UseCases key={String(corrected)} corrected={corrected} />
-      <section id="features" className="site-width setup">
+      <UseCases />
+      <section id="features" className="site-width setup" aria-labelledby="setup-heading">
         <header>
-          <h2 className="site-heading">Connect your agents.</h2>
-          <p>Claude Code, Codex, Cursor and your own apps can read and write the same notes over MCP or HTTP.</p>
+          <h2 id="setup-heading" className="site-heading">Swap the agent.<br />Keep the brain.</h2>
+          <p>Claude Code, Codex and Cursor connect over MCP. Your own apps use HTTP. The notes, sources and history stay yours.</p>
         </header>
-        <aside className="flex flex-wrap items-center gap-x-6 text-sm">
-          <CopyButton />
-          <a href={SITE.api} className="inline-flex items-center gap-2 text-primary hover:underline">
-            Try the API example <ArrowUpRight aria-hidden className="size-4" />
-          </a>
+        <aside>
+          <pre className="font-mono text-sm">{SITE.connect}</pre>
+          <footer className="flex flex-wrap items-center gap-x-6">
+            <CopyButton text={SITE.connect} />
+            <a href={SITE.docs}>Codex and Cursor setup</a>
+            <a href={SITE.api}>API example</a>
+          </footer>
         </aside>
       </section>
-      <Pricing signup={signup} artwork={<Engraving />} />
+      <Pricing signup={signup} />
       <section id="faq" className="site-width border-t py-10 sm:py-16" aria-labelledby="faq-heading">
         <Grid columns={{ minWidth: 330, max: 2 }} gap={6}>
           <h2 id="faq-heading" className="site-heading">Common questions</h2>
@@ -92,10 +83,14 @@ export function Landing() {
           </article>
         </Grid>
       </section>
-      <section className="last-call" aria-label="Get started">
-        <article className="site-width flex flex-wrap items-center justify-between gap-6">
-          <h2 className="site-heading">Give your agents a company brain.</h2>
-          <a href={signup} className="ink-button px-6">Start free <ArrowRight size={18} aria-hidden /></a>
+      <section className="last-call" aria-labelledby="last-heading">
+        <article className="site-width">
+          <p className="poster" aria-hidden><CrossedOut seed={4}>30 days</CrossedOut> <b>14 days</b></p>
+          <header>
+            <h2 id="last-heading" className="site-heading">Cross it out once.</h2>
+            <p>Every connected agent gets the new note on its next lookup.</p>
+            <Button asChild className="h-12 gap-5 px-6 text-base font-semibold"><a href={signup}>Start free <ArrowRight aria-hidden /></a></Button>
+          </header>
         </article>
       </section>
       <footer className="site-width flex flex-wrap items-center justify-between gap-6 border-t py-8">

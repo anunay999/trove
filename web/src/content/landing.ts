@@ -4,7 +4,7 @@ export const SITE = {
   name: "Trove",
   tagline: ["Your AI agents learn.", "Your company keeps the intelligence."],
   title: "Trove: the open-source company brain for AI agents",
-  lead: "Trove is an open-source company brain. Correct one note and every agent gets the update on its next lookup.",
+  lead: "Trove is an open-source company brain for Claude Code, Codex, Cursor and your own apps. Correct a note once and every agent gets it on its next lookup.",
   description: "Trove is an open-source company brain. Claude Code, Codex, Cursor and your own AI agents share one memory you can correct, trace and keep.",
   github: "https://github.com/anunay999/trove",
   contact: "a@mytrove.in",

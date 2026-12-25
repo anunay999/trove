@@ -2,7 +2,7 @@
 
 ## Overview
 
-Trove helps developers share knowledge across AI agents and see which version each agent retrieved. The homepage shows three agents giving the same wrong answer until someone corrects the rule they share. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
+Trove helps developers share knowledge across AI agents and see which version each agent retrieved. The homepage prints lookup receipts and crosses out the answers that changed. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
 
 ## Colors and corners
 
@@ -32,8 +32,9 @@ On the homepage, `--signal` highlights the current value in green. In the dashbo
 
 ## Components
 
-- **Correction demo** (`web/src/components/landing/CorrectionDemo.tsx`) shows three agents repeating an outdated rule. One correction changes all three answers, then the visitor can check that an earlier customer keeps the old terms. Every state shares a grid cell so the card stays the same height.
-- **Use cases** (`web/src/components/landing/UseCases.tsx`) shows eight jobs as working scenes. The company brain leads on solid `--primary`: the paths in the logo become lines that carry each kind of knowledge into one mark. `--signal-strong` and `--deep` (#003826) each fill one other scene. Keep the rest on `--card`. Copy lives in `web/src/content/useCases.ts`, and `tests/web-use-cases.test.ts` runs every question through the API.
+- **Receipt printer** (`web/src/components/landing/CorrectionDemo.tsx`) is the homepage hero. Crossing out a rule updates two agents. The third keeps the old answer until its next lookup, and the earlier receipt stays readable.
+- **Brush mark** (`Stroke.tsx`, painted by `paint.ts`) crosses out an answer that was replaced. Use it only for that. The one exception is the large stroke behind the hero printer.
+- **Use cases** (`UseCases.tsx`) are paper receipts on a `--primary` field, all visible. Company brain leads. `.carbon` receipts are black. Copy lives in `web/src/content/useCases.ts`, and `tests/web-use-cases.test.ts` runs every question through the API.
 - **Dashboard charts** (`web/src/components/bencho/`) use shared dark surfaces and retain distinct colors for data categories.
 - **Rings** (`web/src/components/Rings.tsx`) places the selected memory at the center of a radial tree. Drag to turn the dial or use the controls to step through the first ring.
 - **Ask the graph** (`web/src/components/GraphChat.tsx`) numbers citations in order of first appearance. Hovering a citation shows its source and points to the node.

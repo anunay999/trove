@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Grid } from "@astryxdesign/core/Grid";
 import { ArrowRight, ArrowUpRight, Check, Server } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ function Plan({ plan, annual, signup }: { plan: typeof free | typeof pro; annual
   const yearly = paid && annual;
   return (
     <article className="plan flex flex-col p-5 sm:p-8 lg:p-10">
-      <h3 className="flex items-center justify-between text-2xl font-medium tracking-tight">{plan.name} <i aria-hidden className="barcode" /></h3>
+      <h3 className="flex items-center justify-between text-2xl font-medium tracking-tight">{plan.name}</h3>
       <p className="mt-1 text-pretty text-sm text-muted-foreground">
         {paid ? "Handle more lookups as your app grows." : "Try shared memory in your app."}
       </p>
@@ -45,14 +45,14 @@ function Plan({ plan, annual, signup }: { plan: typeof free | typeof pro; annual
           {format(plan.monthlyChatLimit)} AI graph chats per month
         </li>
       </ul>
-      <Button asChild className="ink-button mt-auto gap-3 font-semibold">
+      <Button asChild className={`mt-auto h-12 gap-3 text-base font-semibold ${paid ? "ink-button" : "bg-(--signal) text-black hover:bg-(--signal-strong)"}`}>
         <a href={signup}>{paid ? "Start free, then upgrade" : "Start free"} <ArrowRight aria-hidden /></a>
       </Button>
     </article>
   );
 }
 
-export function Pricing({ signup, artwork }: { signup: string; artwork: ReactNode }) {
+export function Pricing({ signup }: { signup: string }) {
   const [annual, setAnnual] = useState(false);
   return (
     <section id="pricing" className="site-width border-t py-10 sm:py-16" aria-labelledby="pricing-heading">
@@ -79,8 +79,7 @@ export function Pricing({ signup, artwork }: { signup: string; artwork: ReactNod
       <p className="mt-5 text-pretty text-sm leading-relaxed text-muted-foreground">
         A lookup is one question an agent asks Trove. Each AI graph chat uses one too. Monthly limits reset on the first at midnight UTC.
       </p>
-      <article id="enterprise" className="relative isolate mt-10 overflow-clip border bg-card p-5 sm:p-7 lg:p-10" aria-labelledby="enterprise-heading">
-        {artwork}
+      <article id="enterprise" className="mt-10 border bg-card p-5 sm:p-7 lg:p-10" aria-labelledby="enterprise-heading">
         <Grid columns={{ minWidth: 300, max: 2 }} gap={8}>
           <header>
             <h3 id="enterprise-heading" className="text-xl font-medium tracking-tight">Enterprise</h3>
@@ -101,7 +100,7 @@ export function Pricing({ signup, artwork }: { signup: string; artwork: ReactNod
             <Server className="size-4 text-muted-foreground" aria-hidden /> Self-host Trove
           </h3>
           <p className="mt-1 text-pretty text-sm text-muted-foreground">
-            Run it on your own PostgreSQL database. The MIT license is free. You cover hosting, storage and model costs.
+            Run it free on your own PostgreSQL database under the MIT license, with a separate graph for each customer if you need one. You cover hosting, storage and model costs.
           </p>
         </header>
         <a className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline" href={SITE.github + "/blob/main/docs/deployment.md"}>

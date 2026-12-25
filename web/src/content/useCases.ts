@@ -1,5 +1,5 @@
 // Sample questions and notes. tests/web-use-cases.test.ts runs each one through the API.
-export const USE_CASES_HEADING = "Ask the company brain.";
+export const USE_CASES_HEADING = "Your company already knows the answer.";
 
 export const USE_CASES = {
   brain: {
@@ -25,7 +25,7 @@ export const USE_CASES = {
   },
   support: {
     name: "Customer support",
-    pitch: "Check the policy before replying.",
+    pitch: "Your bot checks the policy before it replies.",
     ask: "Can a customer pause their plan?",
     answer: "Customers can pause a plan once a year, for up to 60 days.",
     note: "Plan pause policy",
@@ -46,21 +46,21 @@ export const USE_CASES = {
   },
   audits: {
     name: "Audits",
-    pitch: "See what your agent knew that day.",
+    pitch: "See what Trove returned that day.",
     ask: "What was the bot told about pauses on March 3?",
     answer: "It was given version 1, which allowed 90 days. Version 2 set the limit to 60 on March 9.",
     note: "Receipt from March 3",
   },
   product: {
     name: "Your product",
-    pitch: "An app that remembers each customer.",
+    pitch: "Remember how each customer likes things.",
     ask: "How does Priya like her report?",
     answer: "Priya wants her report on one page, in euros, every Monday.",
     note: "Priya's report preferences",
   },
 } as const;
 
-/** What feeds the company brain in the lead scene. Each one answers its own question. */
+/** Questions for the lead receipt. */
 export const SOURCES = [
   { source: "Policies", ...USE_CASES.brain },
   {
@@ -74,5 +74,11 @@ export const SOURCES = [
     ask: "Who owns the churn emails?",
     answer: "Customer success has owned the churn emails since August.",
     note: "Email ownership",
+  },
+  {
+    source: "Security",
+    ask: "Where do we store customer data?",
+    answer: "We store customer data in Frankfurt, with backups in the same region.",
+    note: "Data storage policy",
   },
 ] as const;

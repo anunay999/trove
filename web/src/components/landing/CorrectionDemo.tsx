@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { ArrowRight, History, RotateCcw } from "lucide-react";
 import { AGENTS, POLICY, RULE } from "@/content/policy";
+import { CrossedOut } from "./Stroke";
 
 // Each agent has a distinct pixel silhouette, like a tiny thermal print.
 const shapes = [
@@ -38,7 +39,8 @@ const descriptions = {
   past: RULE.before + " This is what Trove returned before your edit.",
 };
 
-export function CorrectionDemo({ corrected, onChange }: { corrected: boolean; onChange: (value: boolean) => void }) {
+export function CorrectionDemo() {
+  const [corrected, setCorrected] = useState(false);
   const [stage, setStage] = useState<"pending" | "current" | "past">("pending");
   const mainAction = useRef<HTMLButtonElement>(null);
   const pending = corrected && stage === "pending";
@@ -47,7 +49,7 @@ export function CorrectionDemo({ corrected, onChange }: { corrected: boolean; on
   const version = latest ? 2 : 1;
 
   function advance() {
-    if (!corrected) onChange(true);
+    if (!corrected) setCorrected(true);
     else setStage(stage === "current" ? "past" : "current");
   }
 
@@ -69,7 +71,8 @@ export function CorrectionDemo({ corrected, onChange }: { corrected: boolean; on
                   <li key={name} className="flex items-center gap-3">
                     <Agent index={index} />
                     {name}
-                    <strong key={String(updated)} data-new={updated} className="ml-auto font-mono font-semibold">
+                    <strong key={String(updated)} className="ml-auto flex items-center gap-3 font-mono font-semibold">
+                      {updated && <CrossedOut seed={index + 1} wait={180 + index * 160}>{String(POLICY[0].days)}</CrossedOut>}
                       {POLICY[updated ? 1 : 0].days} days
                     </strong>
                   </li>
@@ -89,17 +92,16 @@ export function CorrectionDemo({ corrected, onChange }: { corrected: boolean; on
           </section>
           <footer className="flex gap-2">
             <button type="button" ref={mainAction} className="ink-button grow" onClick={advance}>
-              {pending ? "Run sales lookup" : latest ? "Earlier receipts" : past ? "Latest receipts" : "Correct to 14 days"}
+              {pending ? "Run sales lookup" : latest ? "Earlier receipts" : past ? "Latest receipts" : "Cross out 30 days"}
               {latest && !pending ? <History size={18} aria-hidden /> : <ArrowRight aria-hidden size={19} />}
             </button>
             {corrected && (
               <button type="button" className="reset" aria-label="Reset sample" title="Reset sample"
-                onClick={() => { setStage("pending"); onChange(false); mainAction.current?.focus({ preventScroll: true }); }}>
+                onClick={() => { setStage("pending"); setCorrected(false); mainAction.current?.focus({ preventScroll: true }); }}>
                 <RotateCcw size={18} aria-hidden />
               </button>
             )}
           </footer>
-          <hr className="barcode" />
         </article>
       </section>
     </figure>
