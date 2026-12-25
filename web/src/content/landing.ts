@@ -3,9 +3,9 @@ export const SITE = {
   url: "https://mytrove.in/",
   name: "Trove",
   tagline: ["Your AI agents learn.", "Your company keeps the intelligence."],
-  title: "Trove: the open-source company brain for AI agents",
-  lead: "Trove is an open-source company brain for Claude Code, Codex, Cursor and your own apps. Correct a note once and every agent gets it on its next lookup.",
-  description: "Trove is an open-source company brain. Claude Code, Codex, Cursor and your own AI agents share one memory you can correct, trace and keep.",
+  title: "Trove: the company brain for AI agents",
+  lead: "Trove is the company brain for AI agents. What one learns, the next one can use.",
+  description: "Trove is a company brain for AI agents. What one agent learns, Claude Code, Codex, Cursor and your own apps can look up, correct and trace.",
   github: "https://github.com/anunay999/trove",
   contact: "a@mytrove.in",
   docs: "/docs/",
@@ -19,39 +19,28 @@ export const SETUP_PROMPT =
   "Ask before changing global settings or adding a startup reminder. Do not upload code or chats.";
 
 export const DEFINITION =
-  "Trove is an open-source company brain: one shared memory that Claude Code, Codex, Cursor and your own apps read and write over MCP or HTTP. Your team corrects it in one place, each lookup keeps a receipt, and earlier versions stay on record.";
+  "Trove is a company brain: one shared memory that Claude Code, Codex, Cursor and your own apps read and write. Your team can correct it in one place, and earlier versions stay on record.";
 
 export const FAQ = [
+  { q: "What is Trove?", a: DEFINITION },
   {
-    q: "What is a company brain for AI agents?",
-    a: "A company brain is a shared memory of what your company knows, such as policies, decisions and past fixes, that people and AI agents can look up. Trove stores it as short notes that can quote their source, so you can check an answer and correct it.",
-  },
-  {
-    q: "How do I share memory between Claude Code, Codex and Cursor?",
-    a: "Connect each tool to the same Trove account over MCP. A note saved in one is available to the others on their next lookup. A chat that is already open keeps the old version until it looks again.",
+    q: "How do agents share what they learn?",
+    a: "Connect each one to the same Trove account over MCP or HTTP. When one saves a note, the others can find it on their next lookup. Trove supplies the notes, and your model writes the answer.",
   },
   {
     q: "How is Trove different from RAG or a vector database?",
-    a: "Those search your documents. Trove also keeps the facts you settled on, so you can correct one fact, see which version an agent was given and read what it said before. It runs on PostgreSQL and works with keyword search, semantic search or both.",
-  },
-  {
-    q: "Do agents learn on their own?",
-    a: "They can save notes as they work and report which notes helped or misled them, which changes how those notes rank. Your team can correct any note. Trove does not train or fine-tune a model.",
+    a: "Those search your documents. Trove also keeps the facts you settled on, so you can correct one fact, see which version an agent was given and read what it said before.",
   },
   {
     q: "Can I see why an agent got something wrong?",
-    a: "Each lookup saves a receipt of the notes and versions Trove returned. It can show that a rule was out of date. It can't tell you what the model used to write its answer.",
+    a: "Each lookup saves a receipt of the notes and versions Trove returned, so you can tell if a rule was out of date. It can't tell you what the model used to write its answer.",
   },
   {
     q: "Can my whole team use it?",
-    a: "Yes. Each person keeps private notes next to a shared team space. You can create teams yourself when you self-host. On hosted Trove, ask us through the Enterprise form.",
+    a: "Yes. Each person keeps private notes next to a shared team space. On hosted Trove, ask us through the Enterprise form. You can create teams yourself when you self-host.",
   },
   {
-    q: "What happens if I run out of lookups?",
-    a: "New lookups and graph chats pause until the monthly reset at midnight UTC on the first of the month, or until you upgrade. You can still read notes, search by text, open existing receipts and export your data.",
-  },
-  {
-    q: "Can I self-host Trove and take my data with me?",
-    a: "Yes. Trove is MIT licensed and runs on your own PostgreSQL database. You can also export your notes as Markdown, with the links between them, to an Obsidian vault.",
+    q: "Can I leave with my data?",
+    a: "Yes. Export your notes and their links as Markdown at any time, or run Trove on your own servers.",
   },
 ] as const;

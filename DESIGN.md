@@ -2,7 +2,7 @@
 
 ## Overview
 
-Trove helps developers share knowledge across AI agents and see which version each agent retrieved. The homepage prints lookup receipts and crosses out the answers that changed. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
+Trove helps developers share knowledge across AI agents and see which version each agent retrieved. The homepage shows a company brain made of dots that spells the answer when an agent asks. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
 
 ## Colors and corners
 
@@ -32,9 +32,8 @@ On the homepage, `--signal` highlights the current value in green. In the dashbo
 
 ## Components
 
-- **Receipt printer** (`web/src/components/landing/CorrectionDemo.tsx`) is the homepage hero. Crossing out a rule updates two agents. The third keeps the old answer until its next lookup, and the earlier receipt stays readable.
-- **Brush mark** (`Stroke.tsx`, painted by `paint.ts`) crosses out an answer that was replaced. Use it only for that. The one exception is the large stroke behind the hero printer.
-- **Use cases** (`UseCases.tsx`) are paper receipts on a `--primary` field, all visible. Company brain leads. `.carbon` receipts are black. Copy lives in `web/src/content/useCases.ts`, and `tests/web-use-cases.test.ts` runs every question through the API.
+- **Company brain** (`web/src/components/landing/Brain.tsx`, shape in `brainShape.ts`) is the homepage hero. It is one set of dots on a 2D canvas. It rests as a brain and flies apart to spell the answer to a sample question. The first question plays once. With reduced motion it changes instantly.
+- **Halftone tiles** (`UseCases.tsx`, `Halftone.tsx`) show one use case each: a picture printed in dots, a name and one short line. Copy lives in `web/src/content/useCases.ts`, and `tests/web-use-cases.test.ts` runs an example of each claim through the API.
 - **Dashboard charts** (`web/src/components/bencho/`) use shared dark surfaces and retain distinct colors for data categories.
 - **Rings** (`web/src/components/Rings.tsx`) places the selected memory at the center of a radial tree. Drag to turn the dial or use the controls to step through the first ring.
 - **Ask the graph** (`web/src/components/GraphChat.tsx`) numbers citations in order of first appearance. Hovering a citation shows its source and points to the node.

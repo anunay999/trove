@@ -3,7 +3,7 @@ import { ArrowRight, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SITE } from "@/content/landing";
 
-const field = "mt-2 w-full rounded-md border border-input bg-background px-3 py-2.5 text-base text-foreground";
+const field = "mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-base text-foreground";
 
 export function EnterpriseForm() {
   const [state, setState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
@@ -30,11 +30,11 @@ export function EnterpriseForm() {
     </p>
   );
   return (
-    <form onSubmit={send} className="space-y-4 text-sm font-medium">
+    <form onSubmit={send} className="mt-auto space-y-3 text-sm font-medium">
       <label className="block">Work email<input name="email" type="email" autoComplete="email" maxLength={254} required className={field} /></label>
       <label className="block">Company<input name="company" autoComplete="organization" maxLength={120} required className={field} /></label>
-      <label className="block">What do you want Trove to do?
-        <textarea name="message" rows={3} maxLength={2000} required className={field + " resize-y"} />
+      <label className="block">What do you need?
+        <textarea name="message" rows={2} maxLength={2000} required className={field + " resize-y"} />
       </label>
       <Button type="submit" disabled={state === "sending"} className="h-12 w-full gap-3 bg-foreground text-base font-semibold text-background hover:bg-(--signal-strong)">
         {state === "sending" ? "Sending" : <>Contact us <ArrowRight aria-hidden /></>}

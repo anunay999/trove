@@ -3,13 +3,18 @@ import { randomUUID } from "node:crypto";
 import { it } from "node:test";
 import { createApp } from "../src/server.js";
 import { InMemoryGraphStore } from "../src/store.js";
-import { AGENTS, RULE } from "../web/src/content/policy.js";
 import { withEnv } from "./helpers.js";
+
+const AGENTS = ["Support bot", "Billing copilot", "Sales assistant"];
+const RULE = {
+  before: "Annual plans have a 30-day refund window.",
+  after: "Annual plans renewed on or after December 1 have a 14-day refund window. Earlier renewals keep 30 days.",
+};
 
 type Note = { node: { id: string; summary: string; revisionId: string } };
 type Lookup = { atoms: Note[]; receiptId: string };
 
-it("one correction on the homepage reaches every agent's next lookup and keeps the old version", async (t) => {
+it("one correction reaches every agent's next lookup and keeps the old version", async (t) => {
   const editor = randomUUID();
   const readers = AGENTS.map(() => randomUUID());
   const tokens = [`${editor}|editor|graph:read,graph:write`, ...readers.map((token, i) => `${token}|agent-${i}|graph:read`)];

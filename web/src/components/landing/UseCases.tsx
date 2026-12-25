@@ -1,133 +1,149 @@
-import { useState, type ReactNode } from "react";
-import { FileText } from "lucide-react";
-import { SOURCES, USE_CASES, USE_CASES_HEADING } from "@/content/useCases";
-import { Agent, Masthead } from "./CorrectionDemo";
-import { CrossedOut } from "./Stroke";
+import { USE_CASES, USE_CASES_HEADING } from "@/content/useCases";
+import { Halftone, type Drawing } from "./Halftone";
 
-type Case = (typeof USE_CASES)[keyof typeof USE_CASES];
+const gray = (light: number) => `rgb(${light * 255} ${light * 255} ${light * 255})`;
 
-function Source({ children }: { children: ReactNode }) {
-  return <p className="source"><FileText aria-hidden />{children}</p>;
+/** A left-to-right or top-to-bottom fade, so flat shapes print with depth. */
+function fade(pen: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, a: number, b: number) {
+  const ink = pen.createLinearGradient(x0, y0, x1, y1);
+  ink.addColorStop(0, gray(a));
+  ink.addColorStop(1, gray(b));
+  return ink;
 }
 
-function Receipt({ use, className, children }: { use: Case; className: string; children: ReactNode }) {
-  return (
-    <article className={`paper receipt ${className}`}>
-      <small className="tag">Sample</small>
-      <h3>{use.name}<span>{use.pitch}</span></h3>
-      <figure aria-label={`Sample: ${use.name}`}>{children}</figure>
-    </article>
-  );
-}
+const moon: Drawing = (pen, w, h) => {
+  const r = Math.min(w * 0.4, h * 0.4);
+  const [x, y] = [w * 0.55, h * 0.45];
+  const page = pen.createImageData(w, h);
+  const craters = [[-0.3, -0.42, 0.2], [0.2, -0.12, 0.13], [-0.42, 0.18, 0.15], [0.02, 0.46, 0.22], [-0.62, -0.14, 0.09], [0.32, 0.3, 0.09], [-0.08, -0.72, 0.09]] as const;
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const [dx, dy] = [(i - x) / r, (j - y) / r];
+    const d = dx * dx + dy * dy;
+    if (d > 1) continue;
+    const z = Math.sqrt(1 - d);
+    let light = 0.075 + 0.95 * Math.max(0, dx * -0.88 + dy * -0.2 + z * 0.3);
+    for (const [cx, cy, size] of craters) {
+      const away = Math.hypot(dx - cx, dy - cy) / size;
+      if (away < 1) light *= 0.45 + away * 0.35;
+      else if (away < 1.25) light *= 1.22;
+    }
+    const at = (j * Math.floor(w) + i) * 4;
+    page.data.fill(Math.max(20, Math.min(255, light * 255)), at, at + 3);
+    page.data[at + 3] = 255;
+  }
+  pen.putImageData(page, 0, 0);
+};
 
-function CompanyBrain() {
-  const [at, setAt] = useState(0);
-  const { ask, answer, note } = SOURCES[at]!;
-  return (
-    <article className="paper receipt brain">
-      <Masthead label="Sample lookup" />
-      <section>
-        <header>
-          <h3>{USE_CASES.brain.name}<span>{USE_CASES.brain.pitch}</span></h3>
-          <nav aria-label="What to ask about">
-            {SOURCES.map(({ source }, i) => (
-              <button type="button" key={source} aria-pressed={i === at} onClick={() => setAt(i)}>{source}</button>
-            ))}
-          </nav>
-        </header>
-        <figure key={at} aria-live="polite">
-          <p className="ask">&ldquo;{ask}&rdquo;</p>
-          <blockquote>{answer}</blockquote>
-          <Source>{note}</Source>
-        </figure>
-      </section>
-    </article>
-  );
-}
+const prompt: Drawing = (pen, w, h) => {
+  const s = Math.min(w, h);
+  pen.lineWidth = s * 0.15;
+  pen.strokeStyle = fade(pen, w / 2 - s * 0.4, 0, w / 2 + s * 0.4, 0, 0.2, 1);
+  pen.beginPath();
+  pen.moveTo(w / 2 - s * 0.32, h / 2 - s * 0.27);
+  pen.lineTo(w / 2 - s * 0.04, h / 2);
+  pen.lineTo(w / 2 - s * 0.32, h / 2 + s * 0.27);
+  pen.moveTo(w / 2 + s * 0.04, h / 2 + s * 0.27);
+  pen.lineTo(w / 2 + s * 0.38, h / 2 + s * 0.27);
+  pen.stroke();
+};
 
-const RECEIPTS = [{ day: "March 3", limit: 90 }, { day: "March 10", limit: 60 }] as const;
+const bubble: Drawing = (pen, w, h) => {
+  const s = Math.min(w, h);
+  pen.fillStyle = fade(pen, 0, h / 2 - s * 0.35, 0, h / 2 + s * 0.4, 1, 0.22);
+  pen.beginPath();
+  pen.roundRect(w / 2 - s * 0.4, h / 2 - s * 0.35, s * 0.8, s * 0.54, s * 0.13);
+  pen.moveTo(w / 2 - s * 0.22, h / 2 + s * 0.15);
+  pen.lineTo(w / 2 - s * 0.22, h / 2 + s * 0.4);
+  pen.lineTo(w / 2 + s * 0.06, h / 2 + s * 0.15);
+  pen.fill();
+  pen.globalCompositeOperation = "destination-out";
+  for (const x of [-0.19, 0, 0.19]) {
+    pen.beginPath();
+    pen.arc(w / 2 + s * x, h / 2 - s * 0.08, s * 0.052, 0, 7);
+    pen.fill();
+  }
+};
 
-function Audits() {
-  const [at, setAt] = useState(0);
-  const { day, limit } = RECEIPTS[at]!;
-  return (
-    <Receipt use={USE_CASES.audits} className="third carbon">
-      <p className="ask">&ldquo;{USE_CASES.audits.ask}&rdquo;</p>
-      <p className="versions" aria-live="polite">
-        <CrossedOut on={at > 0} seed={5} wait={0}>90 days</CrossedOut>
-        {at > 0 && <b>{limit} days</b>}
-      </p>
-      <nav aria-label="Sample receipts">
-        {RECEIPTS.map((receipt, i) => (
-          <button type="button" key={receipt.day} aria-pressed={i === at} onClick={() => setAt(i)}>{receipt.day}</button>
-        ))}
-      </nav>
-      <Source>Receipt from {day}, version {at + 1}</Source>
-    </Receipt>
-  );
-}
+const quote: Drawing = (pen, w, h) => {
+  const s = Math.min(w, h);
+  pen.font = `800 ${s * 1.75}px "Geologica Variable", sans-serif`;
+  pen.textAlign = "center";
+  pen.fillStyle = fade(pen, 0, h * 0.2, 0, h * 0.85, 1, 0.25);
+  pen.fillText("\u201c", w / 2, h / 2 + s * 0.98);
+};
+
+const bars: Drawing = (pen, w, h) => {
+  const s = Math.min(w, h);
+  [-0.38, -0.1, 0.18].forEach((x, i) => {
+    pen.fillStyle = fade(pen, 0, h / 2 - s * 0.36, 0, h / 2 + s * 0.38, 1, 0.12 + i * 0.12);
+    pen.fillRect(w / 2 + s * x, h / 2 - s * 0.36, s * 0.2, s * 0.74);
+  });
+};
+
+const clock: Drawing = (pen, w, h) => {
+  const s = Math.min(w, h);
+  pen.lineWidth = s * 0.1;
+  const sweep = pen.createConicGradient(-Math.PI / 2, w / 2, h / 2);
+  sweep.addColorStop(0, gray(0.08));
+  sweep.addColorStop(1, gray(1));
+  pen.strokeStyle = sweep;
+  pen.beginPath();
+  pen.arc(w / 2, h / 2, s * 0.35, 0, 7);
+  pen.stroke();
+  pen.strokeStyle = "white";
+  pen.beginPath();
+  pen.moveTo(w / 2, h / 2 - s * 0.22);
+  pen.lineTo(w / 2, h / 2);
+  pen.lineTo(w / 2 - s * 0.15, h / 2 + s * 0.09);
+  pen.stroke();
+};
+
+const tick: Drawing = (pen, w, h) => {
+  const s = Math.min(w, h);
+  pen.lineWidth = s * 0.17;
+  pen.strokeStyle = fade(pen, w / 2 - s * 0.36, 0, w / 2 + s * 0.36, 0, 0.18, 1);
+  pen.beginPath();
+  pen.moveTo(w / 2 - s * 0.36, h / 2 + s * 0.02);
+  pen.lineTo(w / 2 - s * 0.1, h / 2 + s * 0.27);
+  pen.lineTo(w / 2 + s * 0.36, h / 2 - s * 0.27);
+  pen.stroke();
+};
+
+const person: Drawing = (pen, w, h) => {
+  const s = Math.min(w, h);
+  const ball = (x: number, y: number, r: number) => {
+    const ink = pen.createRadialGradient(x - r * 0.45, y - r * 0.5, r * 0.05, x, y, r * 1.15);
+    ink.addColorStop(0, gray(1));
+    ink.addColorStop(1, gray(0.1));
+    pen.fillStyle = ink;
+    pen.beginPath();
+    pen.arc(x, y, r, 0, 7);
+    pen.fill();
+  };
+  ball(w * 0.72, h + s * 0.12, s * 0.5);
+  pen.globalCompositeOperation = "destination-out";
+  pen.beginPath();
+  pen.arc(w * 0.72, h * 0.4, s * 0.28, 0, 7);
+  pen.fill();
+  pen.globalCompositeOperation = "source-over";
+  ball(w * 0.72, h * 0.4, s * 0.235);
+};
+
+const ART = { onCall: moon, coding: prompt, support: bubble, sales: quote, analytics: bars, product: person, audits: clock, fix: tick };
 
 export function UseCases() {
-  const { coding, onCall, analytics, sales, support, product } = USE_CASES;
   return (
-    <section id="use-cases" className="examples" aria-labelledby="case-heading">
-      <article className="site-width">
-        <header>
-          <h2 id="case-heading">{USE_CASES_HEADING}</h2>
-          <p>Trove supplies the notes. Your model writes the answer. All examples are samples.</p>
-        </header>
-        <section className="wall">
-          <CompanyBrain />
-          <Receipt use={coding} className="wide">
-            <ol className="days">
-              <li>
-                <p className="who"><Agent index={1} /> Claude Code, Monday</p>
-                <p className="swap"><CrossedOut seed={2}>ORM</CrossedOut> SQL</p>
-                <p>{coding.answer}</p>
-                <Source>Saved as {coding.note}</Source>
-              </li>
-              <li>
-                <p className="who"><Agent index={2} /> Codex, Tuesday</p>
-                <p className="ask">Speed up the revenue report</p>
-                <p className="big">I&rsquo;ll tune the SQL. Your team already ruled out the ORM.</p>
-                <Source>{coding.note}</Source>
-              </li>
-            </ol>
-          </Receipt>
-          <Receipt use={onCall} className="narrow carbon">
-            <p className="log">02:14:07 checkout slow<br />02:14:09 <mark>POOL_TIMEOUT</mark></p>
-            <p className="big">The nightly export held every connection. Move it to the replica.</p>
-            <Source>{onCall.note}</Source>
-          </Receipt>
-          <Receipt use={analytics} className="wide">
-            <ul className="reports">
-              <li>Weekly report <CrossedOut seed={7}>anyone who signed up</CrossedOut></li>
-              <li>Board deck <CrossedOut seed={8} wait={650}>any paid account</CrossedOut></li>
-              <li>Churn agent <CrossedOut seed={9} wait={1050}>anyone who logged in</CrossedOut></li>
-            </ul>
-            <p className="ask">Now all three look up one note:</p>
-            <blockquote className="big">{analytics.answer}</blockquote>
-            <Source>{analytics.note}</Source>
-          </Receipt>
-          <Receipt use={sales} className="narrow">
-            <p className="ask">&ldquo;{sales.ask}&rdquo;</p>
-            <blockquote className="big">&ldquo;Sure, we&rsquo;ll <mark>keep your current pricing through June</mark> and check in every quarter.&rdquo;</blockquote>
-            <Source>Saved from {sales.note}</Source>
-          </Receipt>
-          <Receipt use={support} className="third">
-            <p className="ask">&ldquo;Can I pause my plan?&rdquo;</p>
-            <p className="big">Yes. Once a year, for up to 60 days.</p>
-            <Source>{support.note}</Source>
-          </Receipt>
-          <Audits />
-          <Receipt use={product} className="third">
-            <p className="ask">Priya&rsquo;s report, every Monday</p>
-            <p className="amount">&euro;48,210</p>
-            <p>One page, in euros, as Priya asked.</p>
-            <Source>{product.note}</Source>
-          </Receipt>
-        </section>
-      </article>
+    <section id="use-cases" className="uses" aria-labelledby="case-heading">
+      <h2 id="case-heading" className="site-width">{USE_CASES_HEADING[0]}<br />{USE_CASES_HEADING[1]}</h2>
+      <ul className="tiles">
+        {Object.entries(USE_CASES).map(([key, { name, pitch }]) => (
+          <li key={key} className={key}>
+            <Halftone draw={ART[key as keyof typeof ART]} />
+            <h3>{name}</h3>
+            <p>{pitch}</p>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
