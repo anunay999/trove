@@ -4,7 +4,7 @@
 
 <h1 align="center">Trove</h1>
 
-<p align="center"><strong>The open-source company brain for AI agents.</strong><br />One shared memory for Claude Code, Codex, Cursor and your own apps, over MCP or HTTP.</p>
+<p align="center"><strong>The open-source company brain for agents.</strong><br />One shared memory for Claude Code, Codex, Cursor and your own apps, over MCP or HTTP.</p>
 
 <p align="center">
   <a href="https://github.com/anunay999/trove/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/anunay999/trove/actions/workflows/ci.yml/badge.svg" /></a>
@@ -27,7 +27,7 @@
 
 ---
 
-Trove gives your AI agents long-term memory they can read, write, and verify across sessions. Instead of losing context when a chat ends, agents save raw documents and distilled facts into one inspectable knowledge graph — with every memory linked back to the exact source passage that justifies it.
+Trove gives your agents long-term memory they can read, write, and verify across sessions. Instead of losing context when a chat ends, agents save raw documents and distilled facts into one inspectable knowledge graph — with every memory linked back to the exact source passage that justifies it.
 
 Use it hosted at **[mytrove.in](https://mytrove.in)** or self-host it for free in 60 seconds with Docker.
 

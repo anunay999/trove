@@ -25,7 +25,7 @@ export function EnterpriseForm() {
   }
 
   if (state === "sent") return (
-    <p role="status" className="flex items-center gap-3 self-center text-lg">
+    <p role="status" className="flex items-center gap-3 text-lg">
       <Check aria-hidden className="size-5 shrink-0 text-primary" /> Thanks. We'll reply by email.
     </p>
   );

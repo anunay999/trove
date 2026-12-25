@@ -2,7 +2,7 @@
 
 ## Overview
 
-Trove helps developers share knowledge across AI agents and see which version each agent retrieved. The homepage shows a company brain made of dots that spells the answer when an agent asks. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
+Trove helps developers share knowledge across agents and see which version each agent retrieved. The homepage shows a company brain made of dots that spells the answer when an agent asks. The dashboard lets developers inspect their own memory graph, connect agents and review activity.
 
 ## Colors and corners
 

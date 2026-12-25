@@ -446,7 +446,7 @@ html {
   .site-hero { min-height: min(100svh - 4.8rem, 56rem); }
   .site-hero > article { grid-template: 1fr auto / minmax(0, 5fr) minmax(0, 7fr); padding-top: 0; row-gap: 0; column-gap: 2rem; }
   .site-hero header { align-self: center; padding-block: 3rem; }
-  .site-hero h1 { font-size: clamp(3rem, 4.7vw, 4.75rem); }
+  .site-hero h1 { font-size: clamp(2.625rem, 4.2vw, 3.9rem); }
   .site-hero h1 + p { margin-block: 1.75rem 2.25rem; }
   .brain { height: auto; min-height: 30rem; }
   .brain canvas { inset: 0 -4vw 0 -4vw; width: calc(100% + 8vw); }

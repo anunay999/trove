@@ -12,7 +12,8 @@ import { foundingOffer, MB, OFFERS } from "./src/content/pricing.js";
  * - the page as plain text inside #root. Most AI crawlers never run the bundle
  *   and drop <noscript>, so without this they receive only the title.
  */
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+  .replace(/[^\x00-\x7f]/gu, (c) => `&#${c.codePointAt(0)};`);
 
 function jsonLd(): string {
   const graph = {
@@ -41,13 +42,13 @@ function jsonLd(): string {
         description: DEFINITION,
         url: SITE.url,
         applicationCategory: "DeveloperApplication",
-        applicationSubCategory: "Company brain and shared memory for AI agents",
+        applicationSubCategory: "Company brain and shared memory for agents",
         operatingSystem: "Any",
         license: "https://opensource.org/licenses/MIT",
         isAccessibleForFree: true,
         codeRepository: SITE.github,
         featureList: Object.values(USE_CASES).map((use) => `${use.name}: ${use.pitch}`),
-        keywords: "company brain, AI agent memory, shared memory, context API, retrieval receipts, source citations, knowledge graph, MCP server, Claude Code, Codex, Cursor",
+        keywords: "company brain, agent memory, shared memory, context API, retrieval receipts, source citations, knowledge graph, MCP server, Claude Code, Codex, Cursor",
         publisher: { "@id": `${SITE.url}#org` },
       },
       {
