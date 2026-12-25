@@ -12,6 +12,7 @@ export const AGENTS = ["Support bot", "Billing copilot", "Sales assistant"] as c
 
 // The homepage demo corrects one note. Its API test runs the same edit.
 export const RULE = {
+  question: "I renewed on Dec 1. What's my refund window?",
   before: "Annual plans have a 30-day refund window.",
   after: "Annual plans renewed on or after December 1 have a 14-day refund window. Earlier renewals keep 30 days.",
 } as const;

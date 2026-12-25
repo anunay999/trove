@@ -1,7 +1,8 @@
 import type { Plugin } from "vite";
-import { DEFINITION, FAQ, LOOP, LOOP_HEADING, SITE } from "./src/content/landing.js";
-import { USE_CASES, USE_CASES_HEADING } from "./src/content/useCases.js";
-import { foundingOffer, OFFERS } from "./src/content/pricing.js";
+import { DEFINITION, FAQ, SITE } from "./src/content/landing.js";
+import { RULE } from "./src/content/policy.js";
+import { SOURCES, USE_CASES, USE_CASES_HEADING } from "./src/content/useCases.js";
+import { foundingOffer, MB, OFFERS } from "./src/content/pricing.js";
 
 /**
  * Writes the landing's search and answer-engine layer into index.html at
@@ -67,17 +68,21 @@ function jsonLd(): string {
 function fallback(): string {
   const li = (s: string) => `<li>${s}</li>`;
   const { free, pro } = OFFERS;
+  const examples = [...SOURCES, ...Object.values(USE_CASES).slice(1)];
+  const limits = (plan: typeof free | typeof pro) =>
+    `${plan.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups, ${plan.monthlyChatLimit.toLocaleString("en-US")} monthly AI graph chats, ` +
+    `${plan.noteLimit.toLocaleString("en-US")} active notes and ${plan.importBytesLimit / MB} MB of imported text`;
   return [
     `<main class="page-text">`,
     `<h1>${esc(SITE.tagline.join(" "))}</h1>`,
     `<p>${esc(SITE.lead)}</p>`,
+    `<h2>Sample receipts</h2><p>${esc(RULE.question)} Before: ${esc(RULE.before)} After: ${esc(RULE.after)}</p>`,
     `<h2>What is Trove?</h2><p>${esc(DEFINITION)}</p>`,
-    `<h2>${esc(USE_CASES_HEADING.join(" "))}</h2><p>Every example here uses sample data.</p><ul>${Object.values(USE_CASES).map((use) => li(`<strong>${esc(use.name)}.</strong> ${esc(use.pitch)} Ask: &ldquo;${esc(use.ask)}&rdquo; Answer: ${esc(use.answer)}`)).join("")}</ul>`,
-    `<h2>${esc(LOOP_HEADING)}</h2><ul>${LOOP.map((row) => li(`<strong>${esc(row.when)}</strong> Trove: ${esc(row.trove)} Your team: ${esc(row.team)}`)).join("")}</ul>`,
+    `<h2>${esc(USE_CASES_HEADING)}</h2><p>Trove supplies the notes. Your model writes the answer. Every example here uses sample data.</p><ul>${examples.map((use) => li(`<strong>${esc("name" in use ? use.name : use.source)}.</strong> Ask: &ldquo;${esc(use.ask)}&rdquo; Trove returned: ${esc(use.answer)} Source: ${esc(use.note)}`)).join("")}</ul>`,
     `<h2>Common questions</h2>${FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}`,
     `<h2 id="pricing">Pricing</h2><ul>`,
-    li(`Free includes ${free.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups for US$${free.priceUsdMonthly}.`),
-    li(`Pro includes ${pro.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups for US$${pro.priceUsdMonthly} per month or US$${pro.priceUsdYearly} per year. Paid plans renew until cancelled. Tax is calculated at checkout.`),
+    li(`Free includes ${limits(free)} for US$${free.priceUsdMonthly}.`),
+    li(`Pro includes ${limits(pro)} for US$${pro.priceUsdMonthly} per month or US$${pro.priceUsdYearly} per year. Paid plans renew until cancelled. Tax is calculated at checkout.`),
     li("Enterprise is custom, for shared team spaces, higher limits or help with self-hosting. Send an enquiry from the pricing section."),
     li(esc(foundingOffer)),
     li("Self-host the MIT-licensed server on your own PostgreSQL database."),

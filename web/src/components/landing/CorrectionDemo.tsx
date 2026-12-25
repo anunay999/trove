@@ -1,104 +1,106 @@
 import { useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { ArrowRight, Check, CreditCard, FileText, Headset, RotateCcw, Store, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { AGENTS, RULE } from "@/content/policy";
+import { ArrowRight, History, RotateCcw } from "lucide-react";
+import { AGENTS, POLICY, RULE } from "@/content/policy";
 
-const ICONS = [Headset, CreditCard, Store];
-// Sample answers. Under the corrected rule, only renewals from December 1 change.
-const RENEWALS = [
-  { label: "Nov 29", days: 30 },
-  { label: "Dec 1", days: 14 },
-] as const;
+// Each agent has a distinct pixel silhouette, like a tiny thermal print.
+const shapes = [
+  "M5 1h4v1H8v2h3v1h1v2h2v4h-2v1H2v-1H0V7h2V5h1V4h3V2H5zM4 7v3h2V7zm4 0v3h2V7z",
+  "M2 1h2v2h6V1h2v4h1v1h1v5h-2V9h-1v3H9v-2H5v2H3V9H2v2H0V6h1V5h1zm2 4v2h2V5zm4 0v2h2V5z",
+  "M5 1h4v1h2v2h1v2h1v4h1v2h-3v-2H9v2H5v-2H3v2H0v-2h1V6h1V4h1V2h2zM4 5v3h2V5zm4 0v3h2V5z",
+];
 
-export function CorrectionDemo() {
-  const [corrected, setCorrected] = useState(false);
-  const [renewal, setRenewal] = useState<(typeof RENEWALS)[number]>(RENEWALS[1]);
-  const days = corrected ? renewal.days : 30;
-  const right = days === renewal.days;
-  const Mark = right ? Check : X;
+export function Agent({ index }: { index: number }) {
+  return (
+    <svg viewBox="0 0 14 13" aria-hidden className="agent" fill="currentColor" fillRule="evenodd">
+      <path d={shapes[index % shapes.length]} />
+    </svg>
+  );
+}
 
-  const card = useRef<HTMLElement>(null);
+export function Masthead({ label }: { label: string }) {
+  return (
+    <header className="flex items-center justify-between gap-2">
+      <strong className="inline-flex items-center gap-1 font-display text-xl font-semibold tracking-tighter">
+        <svg viewBox="0 0 48 48" className="size-5" fill="none" aria-hidden>
+          <path stroke="currentColor" strokeWidth="16" d="M2 15h9a13 13 0 0 1 13 13v13M46 15h-9a13 13 0 0 0-13 13v13" />
+        </svg>
+        Trove
+      </strong>
+      <small className="font-mono text-xs uppercase tracking-wider">{label}</small>
+    </header>
+  );
+}
 
-  // Each button removes itself, so hand keyboard focus to the control that replaces it.
-  function show(next: boolean) {
-    flushSync(() => {
-      setCorrected(next);
-      setRenewal(RENEWALS[1]);
-    });
-    card.current?.querySelector<HTMLElement>(next ? "[aria-pressed=true]" : "[data-correct]")?.focus({ preventScroll: true });
+const descriptions = {
+  initial: "The note says 30 days. Annual renewals from Dec 1 now get 14.",
+  pending: "Support and billing got version 2. Sales still has the old note until it checks again.",
+  current: RULE.after,
+  past: RULE.before + " This is what Trove returned before your edit.",
+};
+
+export function CorrectionDemo({ corrected, onChange }: { corrected: boolean; onChange: (value: boolean) => void }) {
+  const [stage, setStage] = useState<"pending" | "current" | "past">("pending");
+  const mainAction = useRef<HTMLButtonElement>(null);
+  const pending = corrected && stage === "pending";
+  const past = stage === "past";
+  const latest = corrected && !past;
+  const version = latest ? 2 : 1;
+
+  function advance() {
+    if (!corrected) onChange(true);
+    else setStage(stage === "current" ? "past" : "current");
   }
 
   return (
-    <figure ref={card} id="correction-demo" aria-label="Sample: correct a refund rule" className="demo relative min-w-0 rounded-lg border border-input bg-card">
-      <figcaption className="flex min-h-12 items-center gap-2 border-b px-4 text-xs text-muted-foreground sm:px-7 sm:text-sm">
-        Sample customer question
-        <button type="button" onClick={() => show(false)} disabled={!corrected}
-          className="ml-auto flex min-h-11 items-center gap-1.5 font-medium hover:text-primary disabled:invisible">
-          <RotateCcw className="size-3.5" aria-hidden /> Reset
-        </button>
+    <figure id="correction-demo" className="printer" aria-label="Sample refund policy and lookup receipts">
+      <figcaption className="housing" aria-hidden>
+        <i />
+        <i />
       </figcaption>
-      <section className="px-4 pt-5 pb-2 sm:px-7 sm:pt-6" aria-labelledby="demo-question">
-        <h2 id="demo-question" className="grid text-balance text-xl font-medium tracking-tight sm:text-2xl">
-          {RENEWALS.map((choice) => (
-            <span key={choice.label} aria-hidden={choice !== renewal} className="col-start-1 row-start-1 aria-hidden:invisible">
-              &ldquo;I renewed on {choice.label}. What&rsquo;s my refund window?&rdquo;
-            </span>
-          ))}
-        </h2>
-        <ul className="mt-3 divide-y sm:mt-4">
-          {AGENTS.map((name, i) => {
-            const Icon = ICONS[i]!;
-            return (
-              <li key={name} className="flex items-center justify-between gap-4 py-2 text-sm sm:py-2.5">
-                <p className="flex items-center gap-2 text-muted-foreground"><Icon aria-hidden className="size-4" />{name}</p>
-                {/* Remounting replays the settle animation as the correction reaches each agent. */}
-                <p key={`${corrected}-${renewal.label}`} data-settle={corrected ? i : undefined}
-                  className={`flex items-center gap-2.5 font-display text-2xl font-medium tracking-tight tabular-nums ${right ? "text-primary" : "text-foreground"}`}>
-                  {days} days
-                  <Mark className={`size-4 ${right ? "" : "text-muted-foreground"}`} role="img" aria-label={right ? "Right" : "Wrong"} />
-                </p>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-      <section className="border-t px-4 pt-4 pb-4 text-sm sm:px-7 sm:pt-5 sm:pb-6" aria-label="Refund rule">
-        <p className="flex items-center gap-2 text-xs text-muted-foreground sm:text-sm">
-          <FileText aria-hidden className="size-4" /> Refund rule
-          <small className="ml-auto text-xs whitespace-nowrap">{corrected ? "Version 2. Version 1 kept." : "Version 1, out of date"}</small>
-        </p>
-        {/* Both states share a grid cell so the card keeps its height. */}
-        <section className="mt-2 grid leading-relaxed" aria-live="polite">
-          {[RULE.before, RULE.after].map((text, version) => {
-            const shown = corrected === Boolean(version);
-            return (
-              <p key={text} aria-hidden={!shown} data-settle={shown && corrected ? 0 : undefined}
-                className="col-start-1 row-start-1 text-pretty aria-hidden:invisible">
-                {text}
-                {!version && <span className="block text-muted-foreground">You changed it to 14 days from December 1.</span>}
-              </p>
-            );
-          })}
-        </section>
-        {corrected ? (
-          <fieldset className="mt-4 flex min-h-11 items-center justify-between gap-3">
-            <legend className="sr-only">Customer renewed on</legend>
-            <small aria-hidden className="text-xs text-muted-foreground sm:text-sm">Customer renewed</small>
-            <section className="flex rounded-md border border-input bg-muted p-0.5">
-              {RENEWALS.map((choice) => (
-                <button type="button" key={choice.label} aria-pressed={choice === renewal} onClick={() => setRenewal(choice)}
-                  className="min-h-9 rounded-sm px-3 text-xs font-medium hover:bg-card aria-pressed:bg-background aria-pressed:text-primary sm:px-4 sm:text-sm">
-                  {choice.label}
-                </button>
+      <section className="feed" aria-label="Lookup results">
+        <article className="paper printout" data-print={corrected ? stage : undefined}>
+          <Masthead label="Sample receipts" />
+          <h2>{RULE.question}</h2>
+          <section aria-live="polite" aria-atomic="true">
+            <ul className="readers">
+              {AGENTS.map((name, index) => {
+                const updated = latest && !(pending && index === 2);
+                return (
+                  <li key={name} className="flex items-center gap-3">
+                    <Agent index={index} />
+                    {name}
+                    <strong key={String(updated)} data-new={updated} className="ml-auto font-mono font-semibold">
+                      {POLICY[updated ? 1 : 0].days} days
+                    </strong>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="flex items-center justify-between gap-2 font-mono text-xs uppercase tracking-wide">
+              {past ? "Earlier lookups" : pending ? "Sales chat open" : latest ? "All agents updated" : "Annual refunds"}
+              <b>{pending ? "Still on v1" : `Version ${version}`}</b>
+            </p>
+            {/* Reserve the tallest message so the controls stay under the pointer. */}
+            <section className="terms">
+              {Object.entries(descriptions).map(([key, text]) => (
+                <p key={key} aria-hidden={key !== (corrected ? stage : "initial")}>{text}</p>
               ))}
             </section>
-          </fieldset>
-        ) : (
-          <Button data-correct variant="outline" onClick={() => show(true)} className="mt-4 h-11 w-full gap-2 font-semibold">
-            Correct the rule <ArrowRight aria-hidden />
-          </Button>
-        )}
+          </section>
+          <footer className="flex gap-2">
+            <button type="button" ref={mainAction} className="ink-button grow" onClick={advance}>
+              {pending ? "Run sales lookup" : latest ? "Earlier receipts" : past ? "Latest receipts" : "Correct to 14 days"}
+              {latest && !pending ? <History size={18} aria-hidden /> : <ArrowRight aria-hidden size={19} />}
+            </button>
+            {corrected && (
+              <button type="button" className="reset" aria-label="Reset sample" title="Reset sample"
+                onClick={() => { setStage("pending"); onChange(false); mainAction.current?.focus({ preventScroll: true }); }}>
+                <RotateCcw size={18} aria-hidden />
+              </button>
+            )}
+          </footer>
+          <hr className="barcode" />
+        </article>
       </section>
     </figure>
   );

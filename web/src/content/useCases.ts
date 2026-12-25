@@ -1,5 +1,5 @@
 // Sample questions and notes. tests/web-use-cases.test.ts runs each one through the API.
-export const USE_CASES_HEADING = ["Your company already knows the answer.", "Now your agents do too."] as const;
+export const USE_CASES_HEADING = "Ask the company brain.";
 
 export const USE_CASES = {
   brain: {
@@ -25,7 +25,7 @@ export const USE_CASES = {
   },
   support: {
     name: "Customer support",
-    pitch: "One policy, not three versions of it.",
+    pitch: "Check the policy before replying.",
     ask: "Can a customer pause their plan?",
     answer: "Customers can pause a plan once a year, for up to 60 days.",
     note: "Plan pause policy",
@@ -75,7 +75,4 @@ export const SOURCES = [
     answer: "Customer success has owned the churn emails since August.",
     note: "Email ownership",
   },
-  { source: "Incidents", ...USE_CASES.onCall },
-  { source: "Call notes", ...USE_CASES.sales },
-  { source: "Metrics", ...USE_CASES.analytics },
 ] as const;

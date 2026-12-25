@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Grid } from "@astryxdesign/core/Grid";
 import { ArrowRight, ArrowUpRight, Check, Server } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,8 +15,8 @@ function Plan({ plan, annual, signup }: { plan: typeof free | typeof pro; annual
   const paid = plan.id === "pro";
   const yearly = paid && annual;
   return (
-    <article className={`flex flex-col rounded-lg border p-5 sm:p-7 ${paid ? "border-input bg-card" : ""}`}>
-      <h3 className="text-xl font-medium tracking-tight">{plan.name}</h3>
+    <article className="plan flex flex-col p-5 sm:p-8 lg:p-10">
+      <h3 className="flex items-center justify-between text-2xl font-medium tracking-tight">{plan.name} <i aria-hidden className="barcode" /></h3>
       <p className="mt-1 text-pretty text-sm text-muted-foreground">
         {paid ? "Handle more lookups as your app grows." : "Try shared memory in your app."}
       </p>
@@ -45,14 +45,14 @@ function Plan({ plan, annual, signup }: { plan: typeof free | typeof pro; annual
           {format(plan.monthlyChatLimit)} AI graph chats per month
         </li>
       </ul>
-      <Button asChild variant={paid ? "outline" : "default"} className="mt-auto h-11 gap-3 font-semibold">
+      <Button asChild className="ink-button mt-auto gap-3 font-semibold">
         <a href={signup}>{paid ? "Start free, then upgrade" : "Start free"} <ArrowRight aria-hidden /></a>
       </Button>
     </article>
   );
 }
 
-export function Pricing({ signup }: { signup: string }) {
+export function Pricing({ signup, artwork }: { signup: string; artwork: ReactNode }) {
   const [annual, setAnnual] = useState(false);
   return (
     <section id="pricing" className="site-width border-t py-10 sm:py-16" aria-labelledby="pricing-heading">
@@ -73,17 +73,18 @@ export function Pricing({ signup }: { signup: string }) {
           ))}
         </fieldset>
       </header>
-      <Grid columns={{ minWidth: 310, max: 2 }} gap={5}>
+      <section className="paper plans" aria-label="Hosted plans">
         {plans.map((plan) => <Plan key={plan.id} plan={plan} annual={annual} signup={signup} />)}
-      </Grid>
+      </section>
       <p className="mt-5 text-pretty text-sm leading-relaxed text-muted-foreground">
         A lookup is one question an agent asks Trove. Each AI graph chat uses one too. Monthly limits reset on the first at midnight UTC.
       </p>
-      <article id="enterprise" className="mt-10 rounded-lg border bg-card p-5 sm:p-7 lg:p-10" aria-labelledby="enterprise-heading">
+      <article id="enterprise" className="relative isolate mt-10 overflow-clip border bg-card p-5 sm:p-7 lg:p-10" aria-labelledby="enterprise-heading">
+        {artwork}
         <Grid columns={{ minWidth: 300, max: 2 }} gap={8}>
           <header>
             <h3 id="enterprise-heading" className="text-xl font-medium tracking-tight">Enterprise</h3>
-            <p className="mt-6 font-display text-4xl font-medium tracking-tighter">Custom</p>
+            <p className="mt-4 font-display text-5xl font-medium tracking-tighter text-primary">Custom</p>
             <p className="mt-4 max-w-sm text-pretty text-muted-foreground">
               For companies that want shared team spaces, higher limits or help running Trove on their own servers.
             </p>

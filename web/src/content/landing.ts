@@ -4,7 +4,7 @@ export const SITE = {
   name: "Trove",
   tagline: ["Your AI agents learn.", "Your company keeps the intelligence."],
   title: "Trove: the open-source company brain for AI agents",
-  lead: "Trove is an open-source company brain for AI agents. Correct it once and every agent gets the new answer.",
+  lead: "Trove is an open-source company brain. Correct one note and every agent gets the update on its next lookup.",
   description: "Trove is an open-source company brain. Claude Code, Codex, Cursor and your own AI agents share one memory you can correct, trace and keep.",
   github: "https://github.com/anunay999/trove",
   contact: "a@mytrove.in",
@@ -20,31 +20,6 @@ export const SETUP_PROMPT =
 
 export const DEFINITION =
   "Trove is an open-source company brain: one shared memory that Claude Code, Codex, Cursor and your own apps read and write over MCP or HTTP. Your team corrects it in one place, each lookup keeps a receipt, and earlier versions stay on record.";
-
-export const LOOP_HEADING = "Trove does the upkeep. Your team makes the calls.";
-
-export const LOOP = [
-  {
-    when: "A rule changes",
-    trove: "Saves the new version and keeps the old one.",
-    team: "Edit it once. Every agent gets it on the next lookup.",
-  },
-  {
-    when: "An answer goes wrong",
-    trove: "Shows which notes the agent was given.",
-    team: "Fix the note, or find out the agent never looked.",
-  },
-  {
-    when: "Two notes disagree",
-    trove: "Replaces a clearly outdated note and flags the rest.",
-    team: "Pick the right one, or undo the change.",
-  },
-  {
-    when: "You switch models",
-    trove: "Keeps your notes, sources and history.",
-    team: "Connect the new agent and carry on.",
-  },
-] as const;
 
 export const FAQ = [
   {
@@ -65,7 +40,7 @@ export const FAQ = [
   },
   {
     q: "Can I see why an agent got something wrong?",
-    a: "Each API or MCP lookup saves a receipt of the notes Trove returned and their versions, so you can tell whether the agent had an outdated rule. Your app's logs show what reached the model and what it said.",
+    a: "Each lookup saves a receipt of the notes and versions Trove returned. It can show that a rule was out of date. It can't tell you what the model used to write its answer.",
   },
   {
     q: "Can my whole team use it?",

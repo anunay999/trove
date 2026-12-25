@@ -1,73 +1,28 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { Grid } from "@astryxdesign/core/Grid";
-import { HStack } from "@astryxdesign/core/Stack";
-import { ArrowDown, ArrowRight, ArrowUpRight, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/landing/CopyButton";
 import { CorrectionDemo } from "@/components/landing/CorrectionDemo";
 import { Pricing } from "@/components/landing/Pricing";
 import { UseCases } from "@/components/landing/UseCases";
 import { Brand, SiteHeader } from "@/components/landing/SiteHeader";
-import { FAQ, LOOP, LOOP_HEADING, SITE } from "@/content/landing";
+import { FAQ, SITE } from "@/content/landing";
 
-function Hero({ signup }: { signup: string }) {
-  const hero = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    const surface = hero.current!;
-    const motion = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
-    function reset() {
-      surface.removeAttribute("data-lit");
-    }
-    function move(event: PointerEvent) {
-      if (!motion.matches || event.pointerType !== "mouse") return reset();
-      const bounds = surface.getBoundingClientRect();
-      surface.style.setProperty("--light-x", `${event.clientX - bounds.left}px`);
-      surface.style.setProperty("--light-y", `${event.clientY - bounds.top}px`);
-      surface.setAttribute("data-lit", "");
-    }
-    surface.addEventListener("pointermove", move);
-    surface.addEventListener("pointerleave", reset);
-    window.addEventListener("scroll", reset);
-    return () => {
-      surface.removeEventListener("pointermove", move);
-      surface.removeEventListener("pointerleave", reset);
-      window.removeEventListener("scroll", reset);
-    };
-  }, []);
-
+// Fine lines like the security printing on a banknote.
+function Engraving() {
   return (
-    <section ref={hero} className="site-hero relative isolate overflow-clip" aria-labelledby="hero-title">
-      <article className="site-width">
-        <Grid columns={{ minWidth: 365, max: 2 }} gap={10} align="center">
-          <header>
-            <h1 id="hero-title" className="text-balance font-medium tracking-tighter">
-              {SITE.tagline[0]} <em className="text-primary not-italic sm:block">{SITE.tagline[1]}</em>
-            </h1>
-            <p className="mt-4 max-w-lg text-pretty leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">{SITE.lead}</p>
-            <section className="mt-6 text-xs sm:mt-8 sm:text-sm" aria-label="Get started">
-              <HStack gap={4} align="center" wrap="wrap">
-                <Button asChild className="h-11 gap-2 px-3 text-xs font-semibold sm:px-4 sm:text-sm lg:gap-3 lg:px-5">
-                  <a href={signup}>Start building free <ArrowRight aria-hidden /></a>
-                </Button>
-                <a href="#use-cases" className="inline-flex min-h-11 items-center gap-1.5 font-medium hover:text-primary">
-                  See what it can do <ArrowDown className="size-4" aria-hidden />
-                </a>
-              </HStack>
-            </section>
-            <aside className="mt-3 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground sm:mt-5 sm:text-sm">
-              <a className="hover:underline" href="/docs/#connect">Claude Code, Codex or Cursor?</a>
-              <CopyButton />
-            </aside>
-          </header>
-          <CorrectionDemo />
-        </Grid>
-      </article>
-    </section>
+    <svg className="engraving" viewBox="0 0 1200 760" preserveAspectRatio="none" fill="none" aria-hidden>
+      {Array.from({ length: 70 }, (_, i) => (
+        <path key={i} d={`M${-200 + i * 4} 940 C ${170 + i * 2} ${410 - i * 5}, ${670 - i * 4} ${1050 - i * 6}, ${700 - i * 3} 425 C ${730 - i * 2} ${130 - i * 3}, 970 ${330 + i * 4}, 1400 ${-300 + i * 7}`}
+          stroke="currentColor" strokeWidth={i % 9 === 1 ? 1.6 : 0.8} />
+      ))}
+    </svg>
   );
 }
 
 export function Landing() {
+  const [corrected, setCorrected] = useState(false);
   const { protocol, host } = window.location;
   const appUrl = `${protocol}//app.${host.replace(/^www\./, "")}/`;
   const signup = appUrl + "#signup";
@@ -86,33 +41,42 @@ export function Landing() {
   }, []);
 
   return (
-    <main className="landing-shell antialiased">
+    <main className="landing-shell press antialiased">
       <SiteHeader appUrl={appUrl} page="home" />
-      <Hero signup={signup} />
-      <UseCases />
-      <section id="features" className="site-width border-t py-10 sm:py-16" aria-labelledby="loop-heading">
-        <header className="mb-6 flex flex-wrap items-end justify-between gap-3 sm:mb-8">
-          <h2 id="loop-heading" className="site-heading max-w-md text-balance">{LOOP_HEADING}</h2>
-          <a href={SITE.api} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-primary">
-            Run the API example <ArrowUpRight aria-hidden className="size-4" />
-          </a>
-        </header>
-        <table className="loop w-full text-left">
-          <thead className="text-sm text-muted-foreground">
-            <tr><th scope="col"><span className="sr-only">When</span></th><th scope="col">Trove</th><th scope="col">Your team</th></tr>
-          </thead>
-          <tbody>
-            {LOOP.map((row) => (
-              <tr key={row.when}>
-                <th scope="row" className="text-lg font-medium tracking-tight">{row.when}</th>
-                <td data-who="Trove" className="text-pretty text-muted-foreground">{row.trove}</td>
-                <td data-who="Your team" className="text-pretty">{row.team}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <section className="site-hero" aria-labelledby="hero-title">
+        <article className="site-width">
+          <Engraving />
+          <header>
+            <h1 id="hero-title">
+              {SITE.tagline[0]} <em className="block text-primary not-italic">{SITE.tagline[1]}</em>
+            </h1>
+            <p>{SITE.lead}</p>
+            <nav aria-label="Get started" className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              <Button asChild className="h-12 gap-5 px-6 text-base font-semibold">
+                <a href={signup}>Start free <ArrowRight aria-hidden /></a>
+              </Button>
+              <a href="#enterprise" className="inline-flex min-h-11 items-center gap-2 font-medium hover:text-primary">
+                Talk to us <ArrowUpRight className="size-4" aria-hidden />
+              </a>
+            </nav>
+          </header>
+          <CorrectionDemo corrected={corrected} onChange={setCorrected} />
+        </article>
       </section>
-      <Pricing signup={signup} />
+      <UseCases key={String(corrected)} corrected={corrected} />
+      <section id="features" className="site-width setup">
+        <header>
+          <h2 className="site-heading">Connect your agents.</h2>
+          <p>Claude Code, Codex, Cursor and your own apps can read and write the same notes over MCP or HTTP.</p>
+        </header>
+        <aside className="flex flex-wrap items-center gap-x-6 text-sm">
+          <CopyButton />
+          <a href={SITE.api} className="inline-flex items-center gap-2 text-primary hover:underline">
+            Try the API example <ArrowUpRight aria-hidden className="size-4" />
+          </a>
+        </aside>
+      </section>
+      <Pricing signup={signup} artwork={<Engraving />} />
       <section id="faq" className="site-width border-t py-10 sm:py-16" aria-labelledby="faq-heading">
         <Grid columns={{ minWidth: 330, max: 2 }} gap={6}>
           <h2 id="faq-heading" className="site-heading">Common questions</h2>
@@ -127,6 +91,12 @@ export function Landing() {
             ))}
           </article>
         </Grid>
+      </section>
+      <section className="last-call" aria-label="Get started">
+        <article className="site-width flex flex-wrap items-center justify-between gap-6">
+          <h2 className="site-heading">Give your agents a company brain.</h2>
+          <a href={signup} className="ink-button px-6">Start free <ArrowRight size={18} aria-hidden /></a>
+        </article>
       </section>
       <footer className="site-width flex flex-wrap items-center justify-between gap-6 border-t py-8">
         <Brand />
