@@ -230,6 +230,7 @@ html {
 .landing-shell {
   --signal: var(--primary);
   --signal-strong: #b6ffe1;
+  --deep: #003826;
   --site-gutter: clamp(1rem, 5vw, 5rem);
   --site-width: 72rem;
   --site-title: clamp(2.125rem, 3.9vw, 3.25rem);
@@ -295,6 +296,58 @@ html {
   }
   .site-hero[data-lit]::before { opacity: 1; }
 }
+.landing-shell #use-cases h2 {
+  font-size: clamp(2.125rem, 4.7vw, 3.75rem);
+  line-height: 1.05;
+}
+.scene { min-width: 0; }
+.brain h3 {
+  font-size: clamp(2rem, 4.4vw, 3.5rem);
+  line-height: 1.05;
+}
+/* Source names, joining lines, the mark, then the answer. Phones put the answer underneath. */
+.brain-flow {
+  display: grid;
+  grid-template-columns: auto minmax(2rem, 1fr) auto;
+  align-items: center;
+  margin-top: 2rem;
+  li { height: 2.75rem; }
+  button { @apply h-full pr-3 text-left font-medium opacity-60 hover:opacity-100 aria-pressed:opacity-100; }
+  button[aria-pressed="true"] { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.3em; }
+  button:focus-visible { outline-color: currentColor; }
+  /* The list sets the height, so each line starts level with its source. */
+  > svg:not(.brain-mark) { width: 100%; height: 0; min-height: 100%; }
+  path { vector-effect: non-scaling-stroke; }
+  g path { stroke-width: 1.25; opacity: 0.45; }
+  g .flow { stroke-width: 5; stroke-dasharray: 9 63; opacity: 1; }
+  g[data-on] path { stroke-width: 3; opacity: 1; }
+  g[data-on] .flow { stroke-width: 9; }
+  figcaption { grid-column: 1 / -1; margin-top: 1.5rem; min-height: 17rem; }
+}
+.brain-mark {
+  @apply rounded-lg bg-background text-primary;
+  width: clamp(4rem, 8vw, 6rem);
+  padding: 0.75rem;
+}
+@media (width >= 64rem) {
+  .brain-flow {
+    grid-template-columns: auto minmax(8rem, 1fr) auto minmax(0, 27rem);
+    li { height: 2.9rem; }
+    figcaption { grid-column: auto; margin: 0 0 0 1.25rem; }
+  }
+}
+/* Both figures share a cell, so the reports can agree without moving. */
+.reports span {
+  grid-area: 1 / 1;
+  transition: opacity 500ms cubic-bezier(0.22, 1, 0.36, 1), transform 500ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.reports [aria-hidden="true"] { opacity: 0; transform: translateY(0.4em); }
+@media (prefers-reduced-motion: no-preference) {
+  .brain-flow .flow { animation: brain-flow 1.8s linear infinite; }
+  .brain-flow g:nth-child(even) .flow { animation-duration: 2.4s; }
+  .brain-flow figcaption > * { animation: demo-settle 320ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+}
+@keyframes brain-flow { to { stroke-dashoffset: -72; } }
 .landing-shell .loop :is(th, td) {
   @apply border-b py-5 pr-8 align-top font-normal;
   width: 37%;
@@ -314,6 +367,12 @@ html {
     td { @apply mt-2.5 grid gap-x-3 text-sm leading-relaxed; grid-template-columns: 4.75rem 1fr; }
     td::before { @apply text-muted-foreground; content: attr(data-who); }
   }
+}
+/* Crawlers and readers without JavaScript get the page as plain text. React replaces it. */
+.page-text { @apply mx-auto max-w-prose space-y-4 px-5 py-10; }
+.page-text :is(h1, h2) { @apply text-2xl font-medium; }
+@media (scripting: enabled) {
+  .page-text { visibility: hidden; }
 }
 /* A correction lands on one agent after another. */
 @media (prefers-reduced-motion: no-preference) {

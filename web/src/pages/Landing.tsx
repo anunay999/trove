@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/landing/CopyButton";
 import { CorrectionDemo } from "@/components/landing/CorrectionDemo";
 import { Pricing } from "@/components/landing/Pricing";
+import { UseCases } from "@/components/landing/UseCases";
 import { Brand, SiteHeader } from "@/components/landing/SiteHeader";
 import { FAQ, LOOP, LOOP_HEADING, SITE } from "@/content/landing";
 
@@ -43,14 +44,14 @@ function Hero({ signup }: { signup: string }) {
             <h1 id="hero-title" className="text-balance font-medium tracking-tighter">
               {SITE.tagline[0]} <em className="text-primary not-italic sm:block">{SITE.tagline[1]}</em>
             </h1>
-            <p className="mt-4 max-w-lg text-pretty leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">{SITE.description}</p>
+            <p className="mt-4 max-w-lg text-pretty leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">{SITE.lead}</p>
             <section className="mt-6 text-xs sm:mt-8 sm:text-sm" aria-label="Get started">
               <HStack gap={4} align="center" wrap="wrap">
                 <Button asChild className="h-11 gap-2 px-3 text-xs font-semibold sm:px-4 sm:text-sm lg:gap-3 lg:px-5">
                   <a href={signup}>Start building free <ArrowRight aria-hidden /></a>
                 </Button>
-                <a href="#features" className="inline-flex min-h-11 items-center gap-1.5 font-medium hover:text-primary">
-                  See how it works <ArrowDown className="size-4" aria-hidden />
+                <a href="#use-cases" className="inline-flex min-h-11 items-center gap-1.5 font-medium hover:text-primary">
+                  See what it can do <ArrowDown className="size-4" aria-hidden />
                 </a>
               </HStack>
             </section>
@@ -88,6 +89,7 @@ export function Landing() {
     <main className="landing-shell antialiased">
       <SiteHeader appUrl={appUrl} page="home" />
       <Hero signup={signup} />
+      <UseCases />
       <section id="features" className="site-width border-t py-10 sm:py-16" aria-labelledby="loop-heading">
         <header className="mb-6 flex flex-wrap items-end justify-between gap-3 sm:mb-8">
           <h2 id="loop-heading" className="site-heading max-w-md text-balance">{LOOP_HEADING}</h2>

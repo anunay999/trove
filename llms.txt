@@ -1,6 +1,6 @@
 # Trove
 
-> Trove is an open-source MCP memory server: one shared memory for Claude Code, Codex, Cursor and any other MCP client. Every fact shows its source, and stale facts get replaced. Hosted at https://mytrove.in, or self-host it (MIT).
+> Trove is an open-source company brain for AI agents: one shared memory that Claude Code, Codex, Cursor and your own apps read and write over MCP or HTTP. Correct a note once and every agent gets the new version on its next lookup. Hosted at https://mytrove.in, or self-host it (MIT).
 
 Agents load what is known with `recall`, `grep` and `read`, and save or correct it with `remember`, `ingest`, `connect` and `forget`.
 

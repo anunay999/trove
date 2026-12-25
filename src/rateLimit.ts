@@ -29,7 +29,7 @@ export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   billing: { limit: 10, windowMs: 60_000 },
   keys: { limit: 10, windowMs: 60_000 },
   webhook: { limit: 120, windowMs: 60_000 },
-  // Public landing form: a person joins once; a burst is a script.
+  // Public landing forms: a person sends one once; a burst is a script.
   waitlist: { limit: 5, windowMs: 60_000 },
   // Destructive account actions (memory reset, account deletion).
   danger: { limit: 5, windowMs: 60_000 },

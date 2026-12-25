@@ -4,7 +4,7 @@
 
 <h1 align="center">Trove</h1>
 
-<p align="center"><strong>Context that keeps getting better.</strong><br />Open-source persistent memory server: one shared, sourced knowledge graph for Claude Code, Codex, Cursor, and any MCP or HTTP client.</p>
+<p align="center"><strong>The open-source company brain for AI agents.</strong><br />One shared memory for Claude Code, Codex, Cursor and your own apps, over MCP or HTTP.</p>
 
 <p align="center">
   <a href="https://github.com/anunay999/trove/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/anunay999/trove/actions/workflows/ci.yml/badge.svg" /></a>

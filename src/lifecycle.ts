@@ -25,6 +25,7 @@
  * tested without the network.
  */
 
+import { randomUUID } from "node:crypto";
 import type { AppUser } from "./users.js";
 import type { BillingAccount, Plan, LimitMetric } from "./billing.js";
 import {
@@ -41,6 +42,8 @@ export const LIFECYCLE_EVENTS = {
   waitlistJoined: "waitlist_joined",
   /** The operator invited a waitlisted email; carries `inviteUrl`. */
   waitlistInvited: "waitlist_invited",
+  /** Sent the Enterprise form on the pricing section. */
+  enterpriseLead: "enterprise_lead",
   /** A renewal charge failed; the plan is in its grace period. */
   paymentFailed: "payment_failed",
   /** Cancelled, or set to cancel at the end of the period. */
@@ -119,9 +122,9 @@ export class Lifecycle {
     return { fetchImpl: this.fetchImpl, logError: this.log, ...this.loopsOptions };
   }
 
-  /** Record an event on a contact (creating or updating the contact). Never throws. */
-  async track(contact: LifecycleContact, event: LifecycleEvent): Promise<void> {
-    if (!this.config.loops) return;
+  /** Record an event on a contact (creating or updating the contact). Never throws; false when it was not recorded. */
+  async track(contact: LifecycleContact, event: LifecycleEvent): Promise<boolean> {
+    if (!this.config.loops) return false;
     try {
       const result = await sendLoopsEvent(this.config.loops, {
         email: contact.email,
@@ -132,8 +135,10 @@ export class Lifecycle {
         idempotencyKey: event.idempotencyKey,
       }, this.requestOptions);
       if (!result.ok) this.log(`loops ${event.name} failed: ${result.error ?? result.status ?? "unknown"}`);
+      return result.ok;
     } catch (error) {
       this.log(`loops ${event.name} failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
   }
 
@@ -181,6 +186,21 @@ export class Lifecycle {
         `New waitlist entry: ${email}\nInvite them: ${PUBLIC_ORIGIN}/admin?invite=${encodeURIComponent(email)}`,
       ),
     ]);
+  }
+
+  /** Someone asked about Enterprise. False means Loops has no record, so the form must not say it was sent. */
+  async enterpriseLead(lead: { email: string; company: string; message: string }): Promise<boolean> {
+    const { email, company, message } = lead;
+    // Visitors write these fields. Escaping stops a message from paging a whole Slack channel.
+    const plain = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const [recorded] = await Promise.all([
+      this.track(
+        { email, properties: { enterpriseLead: true, company, leadMessage: message } },
+        { name: LIFECYCLE_EVENTS.enterpriseLead, properties: { company, message }, idempotencyKey: randomUUID() },
+      ),
+      this.notify(`New Enterprise enquiry: ${plain(email)}, ${plain(company)}\n${plain(message)}`),
+    ]);
+    return recorded;
   }
 
   /** The operator invited a waitlisted email to create an account. */

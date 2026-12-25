@@ -33,6 +33,7 @@ On the homepage, `--signal` highlights the current value in green. In the dashbo
 ## Components
 
 - **Correction demo** (`web/src/components/landing/CorrectionDemo.tsx`) shows three agents repeating an outdated rule. One correction changes all three answers, then the visitor can check that an earlier customer keeps the old terms. Every state shares a grid cell so the card stays the same height.
+- **Use cases** (`web/src/components/landing/UseCases.tsx`) shows eight jobs as working scenes. The company brain leads on solid `--primary`: the paths in the logo become lines that carry each kind of knowledge into one mark. `--signal-strong` and `--deep` (#003826) each fill one other scene. Keep the rest on `--card`. Copy lives in `web/src/content/useCases.ts`, and `tests/web-use-cases.test.ts` runs every question through the API.
 - **Dashboard charts** (`web/src/components/bencho/`) use shared dark surfaces and retain distinct colors for data categories.
 - **Rings** (`web/src/components/Rings.tsx`) places the selected memory at the center of a radial tree. Drag to turn the dial or use the controls to step through the first ring.
 - **Ask the graph** (`web/src/components/GraphChat.tsx`) numbers citations in order of first appearance. Hovering a citation shows its source and points to the node.
