@@ -267,6 +267,11 @@ const checkoutInputSchema = z.object({
 
 const waitlistInputSchema = z.object({ email: z.string().trim().toLowerCase().email().max(254) });
 
+const leadInputSchema = waitlistInputSchema.extend({
+  company: z.string().trim().min(1).max(120),
+  message: z.string().trim().min(1).max(2000),
+});
+
 const updateBillingPlanInputSchema = z.object({
   name: z.string().trim().min(1).max(64).optional(),
   noteLimit: z.number().int().min(0).nullable().optional(),
@@ -2522,6 +2527,16 @@ app.post("/v1/waitlist", async (context) => {
   const input = await parseJsonOrThrow(context.req.json(), waitlistInputSchema);
   await lifecycle.waitlistJoined(input.email);
   return context.json({ joined: true });
+});
+
+// The Enterprise form on the pricing section. Unlike the waitlist, a lead that Loops did
+// not record is an error, so the form can offer the email address instead.
+app.post("/v1/leads", async (context) => {
+  if (!lifecycle.emailsEnabled) return context.json({ error: "leads_disabled" }, 404);
+  enforceRateLimit(undefined, "waitlist", context.req.raw.headers);
+  const lead = await parseJsonOrThrow(context.req.json(), leadInputSchema);
+  if (!await lifecycle.enterpriseLead(lead)) return context.json({ error: "lead_not_recorded" }, 502);
+  return context.json({ received: true });
 });
 
 // Let a waitlisted email in. An existing account is approved on the spot (the

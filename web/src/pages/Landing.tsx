@@ -1,70 +1,12 @@
-import { useEffect, useRef } from "react";
-import { Grid } from "@astryxdesign/core/Grid";
-import { HStack } from "@astryxdesign/core/Stack";
-import { ArrowDown, ArrowRight, ArrowUpRight, Plus } from "lucide-react";
+import { useEffect } from "react";
+import { ArrowRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Brain } from "@/components/landing/Brain";
 import { CopyButton } from "@/components/landing/CopyButton";
-import { CorrectionDemo } from "@/components/landing/CorrectionDemo";
 import { Pricing } from "@/components/landing/Pricing";
+import { UseCases } from "@/components/landing/UseCases";
 import { Brand, SiteHeader } from "@/components/landing/SiteHeader";
-import { FAQ, LOOP, LOOP_HEADING, SITE } from "@/content/landing";
-
-function Hero({ signup }: { signup: string }) {
-  const hero = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    const surface = hero.current!;
-    const motion = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
-    function reset() {
-      surface.removeAttribute("data-lit");
-    }
-    function move(event: PointerEvent) {
-      if (!motion.matches || event.pointerType !== "mouse") return reset();
-      const bounds = surface.getBoundingClientRect();
-      surface.style.setProperty("--light-x", `${event.clientX - bounds.left}px`);
-      surface.style.setProperty("--light-y", `${event.clientY - bounds.top}px`);
-      surface.setAttribute("data-lit", "");
-    }
-    surface.addEventListener("pointermove", move);
-    surface.addEventListener("pointerleave", reset);
-    window.addEventListener("scroll", reset);
-    return () => {
-      surface.removeEventListener("pointermove", move);
-      surface.removeEventListener("pointerleave", reset);
-      window.removeEventListener("scroll", reset);
-    };
-  }, []);
-
-  return (
-    <section ref={hero} className="site-hero relative isolate overflow-clip" aria-labelledby="hero-title">
-      <article className="site-width">
-        <Grid columns={{ minWidth: 365, max: 2 }} gap={10} align="center">
-          <header>
-            <h1 id="hero-title" className="text-balance font-medium tracking-tighter">
-              {SITE.tagline[0]} <em className="text-primary not-italic sm:block">{SITE.tagline[1]}</em>
-            </h1>
-            <p className="mt-4 max-w-lg text-pretty leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">{SITE.description}</p>
-            <section className="mt-6 text-xs sm:mt-8 sm:text-sm" aria-label="Get started">
-              <HStack gap={4} align="center" wrap="wrap">
-                <Button asChild className="h-11 gap-2 px-3 text-xs font-semibold sm:px-4 sm:text-sm lg:gap-3 lg:px-5">
-                  <a href={signup}>Start building free <ArrowRight aria-hidden /></a>
-                </Button>
-                <a href="#features" className="inline-flex min-h-11 items-center gap-1.5 font-medium hover:text-primary">
-                  See how it works <ArrowDown className="size-4" aria-hidden />
-                </a>
-              </HStack>
-            </section>
-            <aside className="mt-3 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground sm:mt-5 sm:text-sm">
-              <a className="hover:underline" href="/docs/#connect">Claude Code, Codex or Cursor?</a>
-              <CopyButton />
-            </aside>
-          </header>
-          <CorrectionDemo />
-        </Grid>
-      </article>
-    </section>
-  );
-}
+import { FAQ, SITE } from "@/content/landing";
 
 export function Landing() {
   const { protocol, host } = window.location;
@@ -85,48 +27,56 @@ export function Landing() {
   }, []);
 
   return (
-    <main className="landing-shell antialiased">
+    <main className="landing-shell press antialiased">
       <SiteHeader appUrl={appUrl} page="home" />
-      <Hero signup={signup} />
-      <section id="features" className="site-width border-t py-10 sm:py-16" aria-labelledby="loop-heading">
-        <header className="mb-6 flex flex-wrap items-end justify-between gap-3 sm:mb-8">
-          <h2 id="loop-heading" className="site-heading max-w-md text-balance">{LOOP_HEADING}</h2>
-          <a href={SITE.api} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-primary">
-            Run the API example <ArrowUpRight aria-hidden className="size-4" />
-          </a>
-        </header>
-        <table className="loop w-full text-left">
-          <thead className="text-sm text-muted-foreground">
-            <tr><th scope="col"><span className="sr-only">When</span></th><th scope="col">Trove</th><th scope="col">Your team</th></tr>
-          </thead>
-          <tbody>
-            {LOOP.map((row) => (
-              <tr key={row.when}>
-                <th scope="row" className="text-lg font-medium tracking-tight">{row.when}</th>
-                <td data-who="Trove" className="text-pretty text-muted-foreground">{row.trove}</td>
-                <td data-who="Your team" className="text-pretty">{row.team}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <section className="site-hero" aria-labelledby="hero-title">
+        <article className="site-width">
+          <header>
+            <h1 id="hero-title">
+              {SITE.tagline[0]} <em className="block text-primary not-italic">{SITE.tagline[1]}</em>
+            </h1>
+            <p>{SITE.lead}</p>
+            <Button asChild className="h-12 gap-5 px-6 text-base font-semibold">
+              <a href={signup}>Start free <ArrowRight aria-hidden /></a>
+            </Button>
+          </header>
+          <Brain />
+        </article>
+      </section>
+      <UseCases />
+      <section id="features" className="site-width setup" aria-labelledby="setup-heading">
+        <h2 id="setup-heading">Swap the agent.<br />Keep the brain.</h2>
+        <aside>
+          <pre className="font-mono text-sm">{SITE.connect}</pre>
+          <footer className="mt-2 flex flex-wrap items-center gap-x-6 text-sm">
+            <CopyButton text={SITE.connect} />
+            <a href={SITE.docs}>Codex, Cursor and more</a>
+          </footer>
+        </aside>
       </section>
       <Pricing signup={signup} />
-      <section id="faq" className="site-width border-t py-10 sm:py-16" aria-labelledby="faq-heading">
-        <Grid columns={{ minWidth: 330, max: 2 }} gap={6}>
-          <h2 id="faq-heading" className="site-heading">Common questions</h2>
-          <article>
-            {FAQ.map(({ q, a }) => (
-              <details key={q} name="questions" className="group border-b">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 font-medium">
-                  {q} <Plus aria-hidden className="size-4 shrink-0 group-open:rotate-45" />
-                </summary>
-                <p className="pb-5 text-muted-foreground">{a}</p>
-              </details>
-            ))}
-          </article>
-        </Grid>
+      <section id="faq" className="site-width grid gap-8 pt-16 sm:pt-28 lg:grid-cols-2" aria-labelledby="faq-heading">
+        <h2 id="faq-heading">Questions</h2>
+        <article className="border-t">
+          {FAQ.map(({ q, a }) => (
+            <details key={q} name="questions" className="group border-b">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-5 text-lg font-medium tracking-tight">
+                {q} <Plus aria-hidden className="size-4 shrink-0 group-open:rotate-45" />
+              </summary>
+              <p className="max-w-prose pb-6 text-pretty text-muted-foreground">{a}</p>
+            </details>
+          ))}
+        </article>
       </section>
-      <footer className="site-width flex flex-wrap items-center justify-between gap-6 border-t py-8">
+      <section className="last-call" aria-labelledby="last-heading">
+        <article className="site-width">
+          <h2 id="last-heading">Give your next agent<br />a head start.</h2>
+          <Button asChild className="h-14 gap-5 bg-black px-7 text-lg font-semibold text-white hover:bg-(--deep)">
+            <a href={signup}>Start free <ArrowRight aria-hidden /></a>
+          </Button>
+        </article>
+      </section>
+      <footer className="site-width flex flex-wrap items-center justify-between gap-6 py-10">
         <Brand />
         <nav aria-label="Footer" className="flex flex-wrap gap-x-5 gap-y-3 text-sm text-muted-foreground">
           <a href={SITE.docs}>Docs</a>

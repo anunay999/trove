@@ -34,6 +34,7 @@ All workflows live in the Loops group **Trove lifecycle** (created as drafts —
 | 10 | Re-engage: gone quiet | `went_quiet` | 6-hourly pass: 14 days with no activity | `daysQuiet`, `notes` |
 | 11 | Billing: annual renewal reminder | `renewal_upcoming` | 6-hourly pass: annual plan renews in 7 days | `renewsOn` |
 | 12 | Founding: free Pro is ending | `founding_ending` | 6-hourly pass: 30 and 7 days before founding Pro ends | `endsOn`, `daysLeft` |
+| - | *(no workflow yet)* | `enterprise_lead` | Enterprise form in the pricing section (`POST /v1/leads`) | `company`, `message` |
 | 13 | Weekly memory digest | `weekly_digest` | Weekly digest job (for opted-in accounts) | Digest stats (`src/weeklyDigest.ts`) |
 
 - `metric` is human-readable: `notes`, `imported text`, `recalls this month`, or `graph-chat answers this month`.
@@ -54,6 +55,8 @@ Updated on every event and during the 6-hourly sync pass:
 | `planRenewsAt` | Next renewal date |
 | `notesCount` | Live note count |
 | `agentConnected` | `true` once an API key is used or the account has notes |
+| `enterpriseLead` | `true` once someone sends the Enterprise form. Filter the Loops audience on it to see every lead, and exclude it from product campaigns |
+| `company`, `leadMessage` | What they wrote in their latest enquiry |
 | `lastActiveAt` | Timestamp of last graph event or API key use |
 
 ---
@@ -62,6 +65,7 @@ Updated on every event and during the 6-hourly sync pass:
 
 When `TROVE_SLACK_WEBHOOK_URL` is set, Trove sends a short alert for:
 
+- Every Enterprise enquiry, with the company and message
 - Every new sign-up (with an `/admin` approval link if `TROVE_WAITLIST=1` is active)
 - New Pro subscriptions (monthly/yearly and founding status)
 - Failed renewal payments

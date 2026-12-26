@@ -1,6 +1,7 @@
 import type { Plugin } from "vite";
-import { DEFINITION, FAQ, LOOP, LOOP_HEADING, SITE } from "./src/content/landing.js";
-import { foundingOffer, OFFERS } from "./src/content/pricing.js";
+import { DEFINITION, FAQ, SITE } from "./src/content/landing.js";
+import { MOMENTS, USE_CASES, USE_CASES_HEADING } from "./src/content/useCases.js";
+import { foundingOffer, MB, OFFERS } from "./src/content/pricing.js";
 
 /**
  * Writes the landing's search and answer-engine layer into index.html at
@@ -8,11 +9,11 @@ import { foundingOffer, OFFERS } from "./src/content/pricing.js";
  *
  * - title and description
  * - JSON-LD: Organization, WebSite, SoftwareApplication and FAQPage
- * - a full-text fallback inside <noscript>, so a crawler that never runs the
- *   bundle still reads the definition, what Trove and the team each do and every
- *   FAQ answer.
+ * - the page as plain text inside #root. Most AI crawlers never run the bundle
+ *   and drop <noscript>, so without this they receive only the title.
  */
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+  .replace(/[^\x00-\x7f]/gu, (c) => `&#${c.codePointAt(0)};`);
 
 function jsonLd(): string {
   const graph = {
@@ -41,13 +42,13 @@ function jsonLd(): string {
         description: DEFINITION,
         url: SITE.url,
         applicationCategory: "DeveloperApplication",
-        applicationSubCategory: "Shared memory API for AI agents",
+        applicationSubCategory: "Company brain and shared memory for agents",
         operatingSystem: "Any",
         license: "https://opensource.org/licenses/MIT",
         isAccessibleForFree: true,
         codeRepository: SITE.github,
-        featureList: LOOP.map((row) => row.trove),
-        keywords: "AI agent memory, context API, retrieval receipts, source citations, knowledge graph, MCP server, Claude Code, Codex, Cursor",
+        featureList: Object.values(USE_CASES).map((use) => `${use.name}: ${use.pitch}`),
+        keywords: "company brain, agent memory, shared memory, context API, retrieval receipts, source citations, knowledge graph, MCP server, Claude Code, Codex, Cursor",
         publisher: { "@id": `${SITE.url}#org` },
       },
       {
@@ -67,18 +68,22 @@ function jsonLd(): string {
 function fallback(): string {
   const li = (s: string) => `<li>${s}</li>`;
   const { free, pro } = OFFERS;
+  const limits = (plan: typeof free | typeof pro) =>
+    `${plan.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups, ${plan.monthlyChatLimit.toLocaleString("en-US")} monthly AI graph chats, ` +
+    `${plan.noteLimit.toLocaleString("en-US")} active notes and ${plan.importBytesLimit / MB} MB of imported text`;
   return [
-    `<main>`,
+    `<main class="page-text">`,
     `<h1>${esc(SITE.tagline.join(" "))}</h1>`,
-    `<p>${esc(SITE.description)}</p>`,
-    `<h2>What is Trove?</h2><p>${esc(DEFINITION)}</p>`,
-    `<h2>${esc(LOOP_HEADING)}</h2><ul>${LOOP.map((row) => li(`<strong>${esc(row.when)}</strong> Trove: ${esc(row.trove)} Your team: ${esc(row.team)}`)).join("")}</ul>`,
-    `<h2>Questions, answered</h2>${FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}`,
+    `<p>${esc(SITE.lead)}</p>`,
+    `<h2>Ask the company brain</h2><ul>${MOMENTS.map((m) => li(`${esc(m.who)} asks: &ldquo;${esc(m.ask)}&rdquo; Answer: ${esc(m.word)}. ${esc(m.from)} (Sample.)`)).join("")}</ul>`,
+    `<h2>${esc(USE_CASES_HEADING.join(" "))}</h2><ul>${Object.values(USE_CASES).map((use) => li(`<strong>${esc(use.name)}.</strong> ${esc(use.pitch)}`)).join("")}</ul>`,
+    `<h2>Common questions</h2>${FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}`,
     `<h2 id="pricing">Pricing</h2><ul>`,
-    li(`Free includes ${free.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups for US$${free.priceUsdMonthly}.`),
-    li(`Pro includes ${pro.monthlyRecallLimit.toLocaleString("en-US")} monthly lookups for US$${pro.priceUsdMonthly} per month or US$${pro.priceUsdYearly} per year. Paid plans renew until cancelled. Tax is calculated at checkout.`),
+    li(`Free includes ${limits(free)} for US$${free.priceUsdMonthly}.`),
+    li(`Pro includes ${limits(pro)} for US$${pro.priceUsdMonthly} per month or US$${pro.priceUsdYearly} per year. Paid plans renew until cancelled. Tax is calculated at checkout.`),
+    li("Enterprise is custom, for shared team spaces, higher limits or help with self-hosting. Send an enquiry from the pricing section."),
     li(esc(foundingOffer)),
-    li("Self-host the MIT-licensed server on your own PostgreSQL database."),
+    li("You can also run Trove on your own servers."),
     `</ul>`,
     `<h2>Connect Claude Code</h2><pre><code>${esc(SITE.connect)}</code></pre>`,
     `<ul>${li(`<a href="${SITE.github}">Source code on GitHub</a>`)}${li(`<a href="${SITE.docs}">Docs</a>`)}${li(`<a href="${SITE.api}">API reference</a>`)}${li(`<a href="/llms.txt">llms.txt</a>`)}</ul>`,
